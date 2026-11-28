@@ -1,0 +1,20 @@
+# Если на сервере Caddy вместо nginx. Caddy сам получит сертификат.
+# Без своего домена подойдёт адрес вида 46-226-161-9.sslip.io (IP через дефисы).
+reports.example.com {
+	log {
+		output discard
+	}
+	request_body {
+		max_size 300KB
+	}
+	handle /v1/report {
+		reverse_proxy 127.0.0.1:8087 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+	handle /v1/healthz {
+		rewrite * /healthz
+		reverse_proxy 127.0.0.1:8087
+	}
+	respond 404
+}

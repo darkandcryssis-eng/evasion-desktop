@@ -3,7 +3,7 @@ import { UpdateCard } from "../Update";
 import { useEffect, useId, useMemo, useState } from "react";
 import { ClipboardSetText } from "../../wailsjs/runtime/runtime";
 import {
-  api, type AppState, type CustomIPs, type DiagnosticItem, type DiagnosticTone, type DoctorCheck, type GameFilterSettings, type GameFilterView,
+  api, type AppState, type CustomIPs, type DiagnosticItem, type DiagnosticTone, type DoctorCheck, type ErrorReportsState, type GameFilterSettings, type GameFilterView,
   type NetworkTuningView, type PortfolioView, type ServiceDiagnostic, type SpeedSample, type TargetGroup, type TelegramRoute, type TelegramState,
 } from "../api";
 import { loadOptions } from "../preferences";
@@ -312,11 +312,12 @@ export function DiagnosticsScreen({ state }: { state: AppState | null }) {
   const [open, setOpen] = useState<string | null>(null);
   const [checks, setChecks] = useState<DoctorCheck[] | null>(null);
   const [services, setServices] = useState<ServiceDiagnostic[]>([]);
-  const [busy, setBusy] = useState<"" | "services" | "doctor" | "export">("");
+  const [busy, setBusy] = useState<"" | "services" | "doctor" | "export" | "send">("");
   const [notice, setNotice] = useState("");
+  const [canSend, setCanSend] = useState(false);
   const load = async () => { try { setItems(await api.getDiagnostics()); setServices((await api.getServiceDiagnostics()) || []); } catch (e) { setNotice(String(e)); } };
-  useEffect(() => { void load(); }, []);
-  const run = async (kind: "services" | "doctor" | "export", fn: () => Promise<void>) => { setBusy(kind); setNotice(""); try { await fn(); } catch (e) { setNotice(String(e)); } finally { setBusy(""); } };
+  useEffect(() => { void load(); void api.getErrorReports().then((r) => setCanSend(r.available)).catch(() => {}); }, []);
+  const run = async (kind: "services" | "doctor" | "export" | "send", fn: () => Promise<void>) => { setBusy(kind); setNotice(""); try { await fn(); } catch (e) { setNotice(String(e)); } finally { setBusy(""); } };
   return (
     <div className="page-body">
       <PageHead kicker="Если что-то не работает" title="Проверка связи" note="Проверим подключение и подскажем, что можно исправить."
@@ -354,6 +355,7 @@ export function DiagnosticsScreen({ state }: { state: AppState | null }) {
         <span className="guard__mark"><Icon name="shield" size={20} /></span>
         <div><strong>Отчёт без секретов</strong><p>Результаты, состояния маршрутов и счётчики. Без ключей, ссылок прокси, конфигов, журналов и личных путей.</p></div>
         <Button icon="download" disabled={busy !== ""} onClick={() => void run("export", async () => { const path = await api.exportDiagnosticReport(); if (path) { setNotice(`Отчёт сохранён: ${fileName(path)}`); await load(); } })}>{busy === "export" ? "Сохранение…" : "Экспорт JSON"}</Button>
+        {canSend && <Button icon="up" disabled={busy !== ""} onClick={() => void run("send", async () => { await api.sendErrorReport(); setNotice("Отчёт отправлен разработчикам. Спасибо!"); })}>{busy === "send" ? "Отправка…" : "Отправить разработчикам"}</Button>}
       </Glass>
       <Glass className="card">
         <header className="card-head"><span className="kicker">Готовность приложения</span><Button kind="ghost" icon="pulse" disabled={busy !== ""} onClick={() => void run("doctor", async () => setChecks(await api.runDoctor()))}>{busy === "doctor" ? "Проверка…" : "Проверить движок"}</Button></header>
@@ -386,6 +388,8 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir }
   const [auto, setAuto] = useState(false);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
+  const [reports, setReports] = useState<ErrorReportsState | null>(null);
+  useEffect(() => { void api.getErrorReports().then(setReports).catch(() => {}); }, []);
   useEffect(() => { let alive = true; void api.getAutoStart().then((v) => { if (alive) setAuto(v); }).catch((e) => { if (alive) setError(String(e)); }).finally(() => { if (alive) setBusy(false); }); return () => { alive = false; }; }, []);
   const change = async (fn: () => Promise<void>) => { setBusy(true); setError(""); try { await fn(); } catch (e) { setError(String(e)); } finally { setBusy(false); } };
   const health = tuning.value?.health;
@@ -414,6 +418,7 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir }
       <Glass className="card" aria-busy={busy}>
         <header className="card-head"><span className="kicker">Система</span></header>
         {!isMac && <Row title="Автозапуск с Windows" note="Запускать Evasion после входа и сразу подключаться"><Toggle label="Автозапуск с Windows" checked={auto} disabled={busy} onChange={(v) => void change(async () => { await api.setAutoStart(v, loadOptions()); setAuto(await api.getAutoStart()); })} /></Row>}
+        {reports?.available && <Row title="Отчёты об ошибках" note="Если обход не помогает или приложение падает, отправлять разработчику отчёт с журналом подключения. IP-адреса, ключи и личные пути вырезаются."><Toggle label="Отправлять отчёты об ошибках" checked={reports.enabled} disabled={busy} onChange={(v) => void change(async () => setReports(await api.setErrorReports(v)))} /></Row>}
         <Row title="Папка данных" note={<span className="path">{baseDir || "%LOCALAPPDATA%\\Evasion"}</span>}><Button icon="folder" onClick={() => void api.openDataFolder()}>Открыть</Button></Row>
         {(error || tuning.error) && <Note tone="warn" icon="alert">{error || tuning.error}</Note>}
       </Glass>

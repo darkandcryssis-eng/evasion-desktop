@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Установка/обновление report-relay на сервере (Ubuntu, systemd).
+# Запуск на сервере из каталога с файлами: sudo bash install.sh
+set -euo pipefail
+cd "$(dirname "$0")"
+
+install -d -m 755 /opt/evasion-report-relay
+install -m 755 report-relay /opt/evasion-report-relay/report-relay
+install -m 644 evasion-report-relay.service /etc/systemd/system/evasion-report-relay.service
+
+if [ ! -f /etc/evasion-report-relay.env ]; then
+  install -m 600 evasion-report-relay.env.example /etc/evasion-report-relay.env
+  echo "Заполните /etc/evasion-report-relay.env (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID) и запустите install.sh ещё раз."
+  exit 0
+fi
+chmod 600 /etc/evasion-report-relay.env
+
+systemctl daemon-reload
+systemctl enable evasion-report-relay >/dev/null
+systemctl restart evasion-report-relay
+sleep 1
+systemctl --no-pager --lines=5 status evasion-report-relay
+curl -fsS http://127.0.0.1:8087/healthz

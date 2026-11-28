@@ -1,0 +1,146 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type fakeTelegram struct {
+	mu       sync.Mutex
+	messages []string
+	docs     []fakeDoc
+	fail     bool
+}
+
+type fakeDoc struct{ caption, name, body string }
+
+func newFakeTelegram(t *testing.T) (*fakeTelegram, *telegram) {
+	f := &fakeTelegram{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.fail {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"ok":false,"description":"boom"}`))
+			return
+		}
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/bottok/sendMessage"):
+			var in struct{ Text, ChatID string }
+			b, _ := io.ReadAll(r.Body)
+			var raw map[string]any
+			_ = json.Unmarshal(b, &raw)
+			in.Text, _ = raw["text"].(string)
+			if raw["chat_id"] != "42" {
+				t.Errorf("chat_id = %v", raw["chat_id"])
+			}
+			f.messages = append(f.messages, in.Text)
+		case strings.HasSuffix(r.URL.Path, "/bottok/sendDocument"):
+			_, params, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			mr := multipart.NewReader(r.Body, params["boundary"])
+			var d fakeDoc
+			for {
+				p, err := mr.NextPart()
+				if err != nil {
+					break
+				}
+				v, _ := io.ReadAll(p)
+				switch p.FormName() {
+				case "caption":
+					d.caption = string(v)
+				case "document":
+					d.name, d.body = p.FileName(), string(v)
+				}
+			}
+			f.docs = append(f.docs, d)
+		default:
+			t.Errorf("unexpected %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(srv.Close)
+	return f, &telegram{base: srv.URL, token: "tok", chat: "42", client: srv.Client()}
+}
+
+func reportWithLogs(kind, summary, install string) string {
+	b, _ := json.Marshal(map[string]any{
+		"schema": 1, "kind": kind, "at": "2026-11-28T10:00:00Z", "version": "1.4.120", "build": "0123456789ab",
+		"platform": "windows/amd64", "install": install, "summary": summary,
+		"logs":   "10:00:01 WARN discord gateway: tls handshake timeout to 162.159.135.232:443\n10:00:02 INFO стратегия по группе группа=discord_gateway",
+		"report": map[string]any{"schema": 1, "enginePhase": "running"},
+	})
+	return string(b)
+}
+
+func TestTelegramOnlyDelivery(t *testing.T) {
+	ft, tg := newFakeTelegram(t)
+	r, err := newRelay(nil, tg, t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	r.now = func() time.Time { return now }
+	h := r.routes()
+
+	if w := post(h, reportWithLogs("bypass_broken", "Не работает дольше 8 мин: Discord · API", "aaaaaaaaaaaaaaaa")); w.Code != http.StatusAccepted {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	if len(ft.docs) != 1 || len(ft.messages) != 0 {
+		t.Fatalf("docs=%d messages=%d", len(ft.docs), len(ft.messages))
+	}
+	d := ft.docs[0]
+	if !strings.HasPrefix(d.name, "evasion-bypass_broken-") || !strings.Contains(d.caption, "Обход не помогает") || !strings.Contains(d.caption, "#bypass_broken") {
+		t.Fatalf("caption/name: %q %q", d.name, d.caption)
+	}
+	if !strings.Contains(d.body, "tls handshake timeout") || !strings.Contains(d.body, "discord_gateway") || strings.Contains(d.body, "162.159") {
+		t.Fatalf("file body: %s", d.body)
+	}
+
+	// Повтор в течение часа — только счётчик, без сообщения.
+	now = now.Add(10 * time.Minute)
+	post(h, reportWithLogs("bypass_broken", "Не работает дольше 8 мин: Discord · API", "bbbbbbbbbbbbbbbb"))
+	if len(ft.docs) != 1 || len(ft.messages) != 0 {
+		t.Fatalf("repeat within hour: docs=%d messages=%d", len(ft.docs), len(ft.messages))
+	}
+	// Через час — сводка о повторах.
+	now = now.Add(time.Hour)
+	post(h, reportWithLogs("bypass_broken", "Не работает дольше 8 мин: Discord · API", "cccccccccccccccc"))
+	if len(ft.messages) != 1 || !strings.Contains(ft.messages[0], "Всего: 3") || !strings.Contains(ft.messages[0], "установок: 3") {
+		t.Fatalf("summary: %v", ft.messages)
+	}
+}
+
+func TestTelegramFailureAsksClientToRetry(t *testing.T) {
+	ft, tg := newFakeTelegram(t)
+	r, _ := newRelay(nil, tg, t.TempDir(), false)
+	h := r.routes()
+	ft.fail = true
+	if w := post(h, reportWithLogs("engine_gave_up", "движок падает", "aaaaaaaaaaaaaaaa")); w.Code != http.StatusBadGateway {
+		t.Fatalf("status %d", w.Code)
+	}
+	ft.fail = false
+	if w := post(h, reportWithLogs("engine_gave_up", "движок падает", "aaaaaaaaaaaaaaaa")); w.Code != http.StatusAccepted || len(ft.docs) != 1 {
+		t.Fatalf("retry: status %d docs %d", w.Code, len(ft.docs))
+	}
+}
+
+func TestUnknownKindAndHugeLogsRejected(t *testing.T) {
+	_, tg := newFakeTelegram(t)
+	r, _ := newRelay(nil, tg, t.TempDir(), false)
+	h := r.routes()
+	if w := post(h, reportWithLogs("rm_rf", "x", "aaaaaaaaaaaaaaaa")); w.Code != http.StatusBadRequest {
+		t.Fatalf("kind: %d", w.Code)
+	}
+	big, _ := json.Marshal(map[string]any{"schema": 1, "kind": "manual", "version": "1.4.120", "platform": "windows/amd64", "install": "aaaaaaaaaaaaaaaa", "logs": strings.Repeat("x", maxLogs+1)})
+	if w := post(h, string(big)); w.Code != http.StatusBadRequest {
+		t.Fatalf("logs: %d", w.Code)
+	}
+}

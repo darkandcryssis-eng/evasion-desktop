@@ -1,0 +1,222 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fakeGitHub хранит задачи и комментарии в памяти.
+type fakeGitHub struct {
+	mu       sync.Mutex
+	issues   map[int]*fakeIssue
+	next     int
+	comments map[int][]string
+	auth     string
+	fail     bool
+}
+
+type fakeIssue struct {
+	Title, Body, State string
+	Labels             []string
+}
+
+func newFakeGitHub(t *testing.T) (*fakeGitHub, *httptest.Server) {
+	f := &fakeGitHub{issues: map[int]*fakeIssue{}, next: 1, comments: map[int][]string{}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.auth = r.Header.Get("Authorization")
+		if f.fail {
+			http.Error(w, "boom", http.StatusBadGateway)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		p := strings.TrimPrefix(r.URL.Path, "/repos/me/logs")
+		var n int
+		switch {
+		case strings.HasPrefix(p, "/labels"):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodPost && p == "/issues":
+			var in struct {
+				Title, Body string
+				Labels      []string
+			}
+			_ = json.Unmarshal(body, &in)
+			n = f.next
+			f.next++
+			f.issues[n] = &fakeIssue{Title: in.Title, Body: in.Body, State: "open", Labels: in.Labels}
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"number":%d,"state":"open","html_url":"https://gh/%d"}`, n, n)
+		case r.Method == http.MethodGet && sscan(p, "/issues/%d", &n):
+			is, ok := f.issues[n]
+			if !ok {
+				http.Error(w, `{}`, http.StatusNotFound)
+				return
+			}
+			fmt.Fprintf(w, `{"number":%d,"state":%q}`, n, is.State)
+		case r.Method == http.MethodPost && sscan(p, "/issues/%d/comments", &n):
+			var in struct{ Body string }
+			_ = json.Unmarshal(body, &in)
+			f.comments[n] = append(f.comments[n], in.Body)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			http.Error(w, "unexpected "+r.Method+" "+p, http.StatusTeapot)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return f, srv
+}
+
+func sscan(s, format string, n *int) bool {
+	var tail string
+	c, _ := fmt.Sscanf(s+" end", format+" %s", n, &tail)
+	return c == 2 && tail == "end"
+}
+
+func testRelay(t *testing.T) (*relay, *fakeGitHub, http.Handler) {
+	f, srv := newFakeGitHub(t)
+	gh := &github{base: srv.URL, repo: "me/logs", token: "secret", client: srv.Client()}
+	r, err := newRelay(gh, nil, t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r, f, r.routes()
+}
+
+const crashStack = `panic: runtime error: index out of range [5] with length 3
+
+goroutine 42 [running]:
+github.com/fitting-1c/evasion/internal/proxy.(*Server).handle(0xc000123456, {0x7ff6, 0xc0001})
+	github.com/fitting-1c/evasion/internal/proxy/handle.go:88 +0x1a5
+created by github.com/fitting-1c/evasion/internal/proxy.(*Server).Serve in goroutine 1
+	C:/Users/Ivan/go/src/evasion/internal/proxy/server.go:40 +0x5d`
+
+func post(h http.Handler, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/v1/report", strings.NewReader(body))
+	req.RemoteAddr = "203.0.113.7:5555"
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w
+}
+
+func report(kind, summary, install string) string {
+	b, _ := json.Marshal(map[string]any{
+		"schema": 1, "kind": kind, "at": "2026-11-28T10:00:00Z", "version": "1.4.120", "build": "0123456789ab",
+		"platform": "windows/amd64", "install": install, "summary": summary, "stack": crashStack,
+		"report": map[string]any{"schema": 1, "enginePhase": "failed"},
+	})
+	return string(b)
+}
+
+func TestNewErrorCreatesIssueAndRepeatComments(t *testing.T) {
+	_, f, h := testRelay(t)
+	if w := post(h, report("engine_crash", "движок упал на 10.0.0.5:443", "aaaaaaaaaaaaaaaa")); w.Code != http.StatusAccepted {
+		t.Fatalf("первый отчёт: %d %s", w.Code, w.Body)
+	}
+	if f.auth != "Bearer secret" {
+		t.Fatalf("токен не передан: %q", f.auth)
+	}
+	if len(f.issues) != 1 {
+		t.Fatalf("ожидалась одна задача, есть %d", len(f.issues))
+	}
+	is := f.issues[1]
+	for _, leak := range []string{"10.0.0.5", "Ivan", "0xc000123456"} {
+		if strings.Contains(is.Body, leak) || strings.Contains(is.Title, leak) {
+			t.Fatalf("в задачу попало %q:\n%s", leak, is.Body)
+		}
+	}
+	if !strings.Contains(is.Body, "proxy.(*Server).handle(...)") || !strings.Contains(is.Body, "evasion/internal/proxy/server.go:40") {
+		t.Fatalf("стек потерян:\n%s", is.Body)
+	}
+	// Та же ошибка с другой машины и другим числом в тексте — комментарий, не новая задача.
+	if w := post(h, report("engine_crash", "движок упал на 10.0.0.9:443", "bbbbbbbbbbbbbbbb")); w.Code != http.StatusAccepted {
+		t.Fatalf("повтор: %d %s", w.Code, w.Body)
+	}
+	if len(f.issues) != 1 || len(f.comments[1]) != 1 || !strings.Contains(f.comments[1][0], "установок: 2") {
+		t.Fatalf("повтор должен стать комментарием: issues=%d comments=%v", len(f.issues), f.comments)
+	}
+}
+
+func TestClosedIssueGetsNewOne(t *testing.T) {
+	_, f, h := testRelay(t)
+	post(h, report("app_crash", "", "aaaaaaaaaaaaaaaa"))
+	f.issues[1].State = "closed"
+	post(h, report("app_crash", "", "aaaaaaaaaaaaaaaa"))
+	if len(f.issues) != 2 || !strings.Contains(f.issues[2].Body, "#1") {
+		t.Fatalf("после закрытия нужна новая задача со ссылкой: %+v", f.issues)
+	}
+}
+
+func TestRejectsBadReports(t *testing.T) {
+	_, f, h := testRelay(t)
+	for name, body := range map[string]string{
+		"не json":    "{",
+		"чужой kind": strings.Replace(report("engine_crash", "", "aaaaaaaaaaaaaaaa"), "engine_crash", "rm -rf", 1),
+		"плохой id":  report("engine_crash", "", "XYZ"),
+		"схема":      strings.Replace(report("engine_crash", "", "aaaaaaaaaaaaaaaa"), `"schema":1,"stack"`, `"schema":2,"stack"`, 1),
+		"огромный":   `{"schema":1,"summary":"` + strings.Repeat("a", maxBody) + `"}`,
+	} {
+		if w := post(h, body); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: ожидался 400, получено %d", name, w.Code)
+		}
+	}
+	if len(f.issues) != 0 {
+		t.Fatal("плохие отчёты не должны создавать задачи")
+	}
+}
+
+func TestUpstreamFailureAsksClientToRetry(t *testing.T) {
+	r, f, h := testRelay(t)
+	f.fail = true
+	if w := post(h, report("engine_crash", "", "aaaaaaaaaaaaaaaa")); w.Code != http.StatusBadGateway {
+		t.Fatalf("ожидался 502, получено %d", w.Code)
+	}
+	if len(r.state) != 0 {
+		t.Fatal("неудачная отправка не должна попадать в состояние")
+	}
+}
+
+func TestRateLimit(t *testing.T) {
+	l := newLimiter()
+	now := time.Now()
+	for i := 0; i < l.perIP; i++ {
+		if !l.allow("1.1.1.1", now) {
+			t.Fatalf("отклонён %d-й отчёт", i)
+		}
+	}
+	if l.allow("1.1.1.1", now) {
+		t.Fatal("лимит на адрес не сработал")
+	}
+	if !l.allow("2.2.2.2", now) {
+		t.Fatal("другой адрес не должен страдать")
+	}
+	if !l.allow("1.1.1.1", now.Add(l.window)) {
+		t.Fatal("окно не освободилось")
+	}
+}
+
+func TestScrub(t *testing.T) {
+	in := `dial tcp 162.159.135.232:443: lookup gateway.discord.gg on [2a01:e5c0:6574::1]:53 at https://x.y/z?k=1 by me@mail.ru in C:\Users\Ivan\AppData\x via router.home.lan.example.org token AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA main.go 12:30:45`
+	out := scrub(in, 1000)
+	for _, leak := range []string{"162.159", "2a01", "x.y", "mail.ru", "Ivan", "example.org", "AAAAAAAA"} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("утечка %q в %q", leak, out)
+		}
+	}
+	// Домены сервисов обхода остаются: без них журнал бесполезен.
+	if !strings.Contains(out, "gateway.discord.gg") || !strings.Contains(out, "main.go") || !strings.Contains(out, "12:30:45") {
+		t.Fatalf("вычищено лишнее: %q", out)
+	}
+	if allowedHost("evil-discord.com") || !allowedHost("cdn.discordapp.com") {
+		t.Fatal("allowedHost: неверная граница домена")
+	}
+}

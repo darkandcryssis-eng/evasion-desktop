@@ -54,6 +54,7 @@ type App struct {
 	conflicts       conflictReport
 	gameArmed       atomic.Bool
 	updates         *updater
+	reports         *autoReporter
 }
 
 func NewApp() *App {
@@ -89,6 +90,7 @@ func (a *App) startup(ctx context.Context) {
 	go a.watchGames(ctx)
 	go a.restoreTelegramProxy()
 	a.startUpdater(ctx)
+	a.startAutoReports(ctx)
 	if r, ok := parseResume(os.Args[1:]); ok {
 		var autoCtx context.Context
 		autoCtx, a.cancelAutoStart = context.WithCancel(ctx)
@@ -190,7 +192,11 @@ func (a *App) StartEngine(opts StartOptions) error {
 	if a.cancelAutoStart != nil {
 		a.cancelAutoStart()
 	}
-	return a.startEngine(opts)
+	err := a.startEngine(opts)
+	if err != nil {
+		go a.reportStartFailure(err)
+	}
+	return err
 }
 
 func (a *App) startEngine(opts StartOptions) error {

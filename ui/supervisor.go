@@ -39,6 +39,7 @@ func (a *App) superviseEngine(ctx context.Context) {
 	ticker := time.NewTicker(reviveTick)
 	defer ticker.Stop()
 	var history []time.Time
+	var reported time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -49,6 +50,12 @@ func (a *App) superviseEngine(ctx context.Context) {
 		if !ok {
 			continue
 		}
+		if !crashedAt.Equal(reported) {
+			reported = crashedAt
+			// Журнал снимаем сейчас: автоподъём ниже начнёт его заново.
+			summary, stack := a.engineCrashDetails()
+			go a.autoReport(reportKindEngineCrash, summary, stack)
+		}
 		revive, wait, recent := reviveDecision(time.Now(), crashedAt, history)
 		history = recent
 		if wait {
@@ -56,6 +63,7 @@ func (a *App) superviseEngine(ctx context.Context) {
 		}
 		if !revive {
 			a.engine.giveUp(fmt.Sprintf("Движок падал %d раза за 10 минут — автоподъём приостановлен. Откройте диагностику.", reviveLimit))
+			go a.autoReport(reportKindGaveUp, fmt.Sprintf("движок падал %d раза за 10 минут", reviveLimit), "")
 			continue
 		}
 		a.lifecycle.Lock()
@@ -68,6 +76,7 @@ func (a *App) superviseEngine(ctx context.Context) {
 		a.lifecycle.Unlock()
 		if err != nil {
 			a.engine.giveUp("Автоподъём не удался: " + err.Error())
+			go a.autoReport(reportKindGaveUp, "автоподъём не удался: "+err.Error(), "")
 			continue
 		}
 		a.engine.noteRevived()

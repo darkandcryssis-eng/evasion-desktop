@@ -87,6 +87,9 @@ type udpEndpoint struct {
 type udpOwnerSnapshot struct {
 	tg    map[udpEndpoint]bool
 	other map[udpEndpoint]bool
+	// none — Telegram не запущен: ни один порт не может быть его, и
+	// перечитывать таблицы ради незнакомого порта незачем.
+	none bool
 }
 
 func (s udpOwnerSnapshot) Owns(localIP netip.Addr, localPort uint16) bool {
@@ -110,6 +113,26 @@ func (s udpOwnerSnapshot) Owns(localIP netip.Addr, localPort uint16) bool {
 		return s.tg[udpEndpoint{addr: netip.IPv6Unspecified(), port: localPort}]
 	}
 	return s.tg[udpEndpoint{addr: netip.IPv6Unspecified(), port: localPort}]
+}
+
+// Known сообщает, есть ли локальный адрес в снимке вообще — за Telegram или за
+// другим процессом. Порт, уже известный как чужой (игра, браузер), не требует
+// срочно перечитывать таблицу процессов на каждом пакете.
+func (s udpOwnerSnapshot) Known(localIP netip.Addr, localPort uint16) bool {
+	if !localIP.IsValid() || localPort == 0 {
+		return false
+	}
+	if s.none {
+		return true
+	}
+	localIP = localIP.Unmap()
+	for _, addr := range []netip.Addr{localIP, netip.IPv4Unspecified(), netip.IPv6Unspecified()} {
+		ep := udpEndpoint{addr: addr, port: localPort}
+		if s.tg[ep] || s.other[ep] {
+			return true
+		}
+	}
+	return false
 }
 
 // telegramFlowKey identifies an outbound UDP 5-tuple for bounded legacy

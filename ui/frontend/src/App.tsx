@@ -26,6 +26,8 @@ export default function App() {
   const [theme, setTheme] = useState<Theme>(() => readPreference("evasion-ui-theme") === "light" ? "light" : "black");
   const [closing, setClosing] = useState(false);
   const [pending, setPending] = useState<StartOptions | null>(null);
+  // Разовый вопрос про отчёты об ошибках: показывается, пока пользователь не ответил.
+  const [askReports, setAskReports] = useState(false);
   const engine = useEngine();
   const viewport = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -67,6 +69,13 @@ export default function App() {
     const timer = window.setTimeout(() => setBooting(false), 1500);
     return () => window.clearTimeout(timer);
   }, []);
+  useEffect(() => {
+    if (booting) return;
+    let alive = true;
+    const timer = window.setTimeout(() => { void api.getErrorReports().then((r) => { if (alive && r.available && !r.asked) setAskReports(true); }).catch(() => {}); }, 1200);
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [booting]);
+  const answerReports = (enabled: boolean) => { setAskReports(false); void api.setErrorReports(enabled).catch(() => {}); };
   useLayoutEffect(() => { if (viewport.current) viewport.current.scrollTop = 0; }, [page]);
   const requestConnect = useCallback((options: StartOptions) => {
     const mode = telegramMode();
@@ -117,6 +126,7 @@ export default function App() {
       {booting && <div className="boot" aria-live="polite"><svg viewBox="0 0 120 120" aria-hidden="true"><circle className="boot__ring" cx="60" cy="60" r="44" pathLength="1" /><circle className="boot__dot" cx="60" cy="60" r="5" /></svg><span>evasion</span></div>}
       <Dialog open={closing} onClose={() => setClosing(false)} icon="power" title="Остаться на связи?" text="Сверните Evasion в трей, чтобы соединение продолжало работать."><button type="button" className="choice" onClick={() => { setClosing(false); void api.minimiseToTray(); }}><Icon name="tray" size={20} /><span><strong>Свернуть в трей</strong><small>Оставить обход работать в фоне</small></span></button><button type="button" className="choice choice--quit" onClick={() => void api.exitApplication()}><Icon name="power" size={20} /><span><strong>Завершить работу</strong><small>Остановить движок и выйти</small></span></button></Dialog>
       <Dialog open={pending !== null} onClose={() => setPending(null)} icon="send" title="Telegram — тоже?" text="Включить встроенный прокси вместе с обходом? При первом запуске подтвердите подключение в Telegram."><Button kind="ghost" onClick={() => { const options = pending; setPending(null); if (options) void engine.connect(options, false); }}>Только обход</Button><Button kind="solid" data-autofocus onClick={() => { const options = pending; setPending(null); if (options) void engine.connect(options, true); }}>Включить Telegram</Button></Dialog>
+      <Dialog open={askReports && !closing && pending === null} onClose={() => setAskReports(false)} icon="shield" title="Помочь исправлять сбои?" text="Если обход перестанет работать, а подключение будет висеть, или Evasion упадёт, приложение само отправит разработчику отчёт: версию, тип сбоя, журнал подключения и результаты проверок. IP-адреса, ключи, ссылки и личные пути вырезаются, мелкие разовые ошибки не отправляются. Выбор можно изменить в «Настройках»."><Button kind="ghost" onClick={() => answerReports(false)}>Не отправлять</Button><Button kind="solid" data-autofocus onClick={() => answerReports(true)}>Отправлять отчёты</Button></Dialog>
       <Tips />
     </main>
   );

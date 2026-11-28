@@ -1,0 +1,141 @@
+package main
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/fitting-1c/evasion-ui/internal/netcheck"
+)
+
+// Сторож исправности обхода: раз в healthInterval, пока обход включён,
+// проверяет Discord, YouTube и прокси Telegram. Если сервис не работает
+// дольше healthPersist, а обычный интернет при этом есть, уходит отчёт
+// reportKindBypassBroken с журналом — разработчик видит «бесконечное
+// подключение» без просьб к пользователю. Правила — в health_rules.go.
+
+// Контрольные сайты не блокируются: если не отвечают и они, пропал интернет.
+var healthControls = []netcheck.Endpoint{
+	{ID: "control-ya", Name: "Контроль · ya.ru", Host: "ya.ru", Path: "/"},
+	{ID: "control-vk", Name: "Контроль · vk.com", Host: "vk.com", Path: "/"},
+}
+
+func (a *App) watchHealth(ctx context.Context) {
+	var (
+		tracker   healthTracker
+		runningAt time.Time
+		lastTG    *telegramCounters
+	)
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	var next time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if a.reports == nil || !a.reports.state().Enabled {
+			continue
+		}
+		now := time.Now()
+		if a.engine.snapshot().Phase != phaseRunning {
+			runningAt, lastTG, next = time.Time{}, nil, time.Time{}
+			tracker.reset()
+			continue
+		}
+		if runningAt.IsZero() {
+			runningAt = now
+			next = now.Add(healthWarmup)
+		}
+		if now.Before(next) {
+			continue
+		}
+		next = now.Add(healthInterval)
+
+		sample := a.healthSample(ctx, &lastTG)
+		if ctx.Err() != nil || a.engine.snapshot().Phase != phaseRunning {
+			continue
+		}
+		broken := tracker.observe(sample, healthPersist)
+		if len(broken) == 0 {
+			continue
+		}
+		head := tracker.healthDetails(broken, sample.At)
+		// Свежая полная диагностика попадёт в «отчёт без секретов».
+		_, _ = a.RunServiceDiagnostics()
+		a.autoReportDetails(reportKindBypassBroken, healthSummary(broken, healthPersist), "", head)
+		// Об этой поломке уже сообщили: следующий отчёт — только если она
+		// продержится ещё healthPersist (антиспам клиента и сервера склеит повторы).
+		tracker.reset()
+	}
+}
+
+// healthSample проверяет сервисы один раз.
+func (a *App) healthSample(ctx context.Context, lastTG **telegramCounters) healthSample {
+	s := healthSample{At: time.Now(), Failing: map[string]string{}}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	fail := func(id, detail string) {
+		mu.Lock()
+		s.Failing[id] = detail
+		mu.Unlock()
+	}
+	for _, ep := range healthControls {
+		wg.Add(1)
+		go func(ep netcheck.Endpoint) {
+			defer wg.Done()
+			if healthCheckFailed(netcheck.Check(ctx, ep)) == "" {
+				mu.Lock()
+				s.Network = true
+				mu.Unlock()
+			}
+		}(ep)
+	}
+	for _, ep := range []netcheck.Endpoint{netcheck.DiscordAPI, netcheck.DiscordGateway} {
+		wg.Add(1)
+		go func(ep netcheck.Endpoint) {
+			defer wg.Done()
+			if detail := healthCheckFailed(netcheck.Check(ctx, ep)); detail != "" {
+				fail(ep.ID, detail)
+			}
+		}(ep)
+	}
+	wg.Wait()
+
+	// YouTube: движок сам проверяет видеосервер; «unavailable» значит, что ни
+	// один проверенный способ не помог.
+	if yt := a.youTubeHealth(); yt.Phase == "unavailable" {
+		fail("youtube", "проверенные способы обхода не помогли (phase=unavailable, профиль "+yt.Profile+")")
+	}
+
+	// Telegram: клиент подключается к прокси, а данных нет.
+	if tg := a.GetTelegramState(); tg.Running {
+		cur := telegramCounters{Connections: tg.Connections, BytesDown: tg.BytesDown, Failures: tg.Failures}
+		if *lastTG != nil && telegramStuck(**lastTG, cur) {
+			detail := "клиент подключается к прокси, данных нет (phase=" + tg.Phase
+			if tg.Error != "" {
+				detail += ", ошибка: " + tg.Error
+			}
+			fail("telegram", detail+")")
+		}
+		*lastTG = &cur
+	} else {
+		*lastTG = nil
+	}
+	return s
+}
+
+// healthCheckFailed возвращает, что не прошло, или "" — сервис работает.
+// Ответ сервера с кодом HTTP (429, 403…) — это работающая сеть, не сбой обхода.
+func healthCheckFailed(r netcheck.Result) string {
+	if r.Status != "fail" || len(r.Steps) == 0 {
+		return ""
+	}
+	last := r.Steps[len(r.Steps)-1]
+	if strings.HasPrefix(last.Code, "http_") {
+		return ""
+	}
+	return strings.ToUpper(last.ID) + ": " + last.Code + " — " + last.Detail
+}

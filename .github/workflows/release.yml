@@ -20,9 +20,19 @@ env:
   WINDIVERT_DLL_SHA: c1e060ee19444a259b2162f8af0f3fe8c4428a1c6f694dce20de194ac8d7d9a2
   WINDIVERT_SYS_SHA: 8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2
   WAILS_VER: v2.17.0
+  # Адрес сервиса отчётов об ошибках (server/report-relay, ставится
+  # server/report-relay/deploy/setup.sh). Переопределяется переменной
+  # репозитория Settings → Secrets and variables → Actions → Variables →
+  # REPORT_ENDPOINT; пустая строка там выключает автоотправку.
+  REPORT_ENDPOINT: ${{ vars.REPORT_ENDPOINT || 'https://46-226-161-9.sslip.io/v1/report' }}
 
 jobs:
+  # Тесты движка, оболочки, фронтенда и relay. Упали — релиза нет.
+  test:
+    uses: ./.github/workflows/test.yml
+
   release:
+    needs: test
     runs-on: windows-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -31,6 +41,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-go@v5
         with:
@@ -77,7 +89,7 @@ jobs:
           # tray_windows.go встраивает icon.ico, а wails создаёт его позже, чем
           # компилирует приложение ради привязок.
           cp assets/tray.ico build/windows/icon.ico
-          wails build -trimpath -ldflags "-X main.appVersion=$VERSION -X main.appBuild=$GITHUB_SHA"
+          wails build -trimpath -ldflags "-X main.appVersion=$VERSION -X main.appBuild=$GITHUB_SHA -X main.reportEndpoint=$REPORT_ENDPOINT"
           cd build/bin
           sha256sum Evasion.exe > Evasion.exe.sha256
           cat Evasion.exe.sha256
@@ -86,8 +98,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Описание релиза — верхняя запись CHANGELOG.md, если её обновили в
+          # этом пуше; иначе только автоматический список изменений.
+          notes=()
+          before="${{ github.event.before }}"
+          if [ -f CHANGELOG.md ] && [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ] \
+            && git diff --name-only "$before" "$GITHUB_SHA" 2>/dev/null | grep -qx CHANGELOG.md; then
+            awk 'BEGIN{n=0} /^## /{n++; if(n==2) exit} n==1 && !/^## /{print}' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+            title=$(grep -m1 '^## ' CHANGELOG.md | sed 's/^## *//')
+            notes=(--notes-file "$RUNNER_TEMP/notes.md")
+          fi
           gh release create "v$VERSION" ui/build/bin/Evasion.exe ui/build/bin/Evasion.exe.sha256 \
-            --target "$GITHUB_SHA" --title "Evasion $VERSION" --generate-notes --latest
+            --target "$GITHUB_SHA" --title "Evasion $VERSION${title:+ — $title}" "${notes[@]}" --generate-notes --latest
 
   # Сборка для macOS добавляется к уже опубликованному релизу: её сбой не
   # задерживает Evasion.exe.

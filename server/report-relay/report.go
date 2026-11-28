@@ -1,0 +1,239 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// Report — конверт, который присылает Evasion. Контракт описан в
+// ui/autoreport.go (autoReportPayload); поля здесь проверяются заново:
+// сервер не доверяет клиенту, даже своему.
+type Report struct {
+	Schema   int             `json:"schema"`
+	Kind     string          `json:"kind"`
+	At       string          `json:"at"`
+	Version  string          `json:"version"`
+	Build    string          `json:"build"`
+	Platform string          `json:"platform"`
+	Install  string          `json:"install"`
+	Summary  string          `json:"summary"`
+	Stack    string          `json:"stack"`
+	Logs     string          `json:"logs"`
+	Report   json.RawMessage `json:"report"`
+}
+
+const (
+	maxBody    = 256 << 10
+	maxSummary = 400
+	maxStack   = 16 << 10
+	maxDetails = 200 << 10
+	maxLogs    = 64 << 10
+	maxLogLine = 600
+)
+
+var kinds = map[string]string{
+	"app_crash":           "Падение приложения",
+	"engine_crash":        "Падение движка",
+	"engine_gave_up":      "Движок не поднимается",
+	"engine_start_failed": "Не удалось запустить обход",
+	"bypass_broken":       "Обход не помогает",
+	"manual":              "Отчёт от пользователя",
+}
+
+var (
+	versionRe  = regexp.MustCompile(`^(dev|\d{1,4}\.\d{1,4}\.\d{1,6})$`)
+	buildRe    = regexp.MustCompile(`^([0-9a-f]{12}|[0-9a-f]{40})?$`)
+	platformRe = regexp.MustCompile(`^(windows|darwin|linux)/(amd64|arm64|386)$`)
+	installRe  = regexp.MustCompile(`^[0-9a-f]{16}$`)
+)
+
+func (r *Report) validate() error {
+	if r.Schema != 1 {
+		return errors.New("schema")
+	}
+	if _, ok := kinds[r.Kind]; !ok {
+		return errors.New("kind")
+	}
+	if !versionRe.MatchString(r.Version) || !buildRe.MatchString(r.Build) || !platformRe.MatchString(r.Platform) || !installRe.MatchString(r.Install) {
+		return errors.New("meta")
+	}
+	if !utf8.ValidString(r.Summary) || !utf8.ValidString(r.Stack) || len(r.Summary) > maxSummary*4 || len(r.Stack) > maxStack {
+		return errors.New("text")
+	}
+	if !utf8.ValidString(r.Logs) || len(r.Logs) > maxLogs {
+		return errors.New("logs")
+	}
+	if len(r.Report) > 0 {
+		if len(r.Report) > maxDetails {
+			return errors.New("report size")
+		}
+		if t := bytes.TrimSpace(r.Report); len(t) == 0 || t[0] != '{' || !json.Valid(t) {
+			return errors.New("report")
+		}
+	}
+	r.Summary = scrub(r.Summary, maxSummary)
+	r.Stack = scrubStack(r.Stack)
+	r.Logs = scrubLogs(r.Logs)
+	return nil
+}
+
+// scrubLogs вычищает журнал построчно теми же правилами, что и текст.
+func scrubLogs(s string) string {
+	if s == "" {
+		return ""
+	}
+	lines := strings.Split(s, "\n")
+	out := make([]string, 0, len(lines))
+	for _, l := range lines {
+		if l = scrub(l, maxLogLine); l != "" {
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// Вторая линия защиты: клиент уже вычищает адреса и пути, но сервер
+// повторяет это сам, чтобы старая или подделанная сборка не принесла в
+// репозиторий IP или домашний каталог пользователя.
+var scrubbers = []struct {
+	re   *regexp.Regexp
+	with string
+}{
+	{regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{1,15}://\S+`), "<url>"},
+	{regexp.MustCompile(`[\w.+-]+@[\w-]+(\.[\w-]+)+`), "<email>"},
+	{regexp.MustCompile(`\b(\d{1,3}\.){3}\d{1,3}(:\d{1,5})?\b`), "<ip>"},
+	{regexp.MustCompile(`\[?\b[0-9a-fA-F]{0,4}(:[0-9a-fA-F]{0,4}){3,7}\b\]?(:\d{1,5})?`), "<ip>"},
+	{regexp.MustCompile(`[A-Za-z]:\\[^\s"'<>|]*`), "<path>"},
+	{regexp.MustCompile(`/(Users|home|root|private|var/folders)/[^\s"'<>]*`), "<path>"},
+	{regexp.MustCompile(`[A-Za-z0-9+/_=-]{40,}`), "<token>"},
+}
+
+var hostRe = regexp.MustCompile(`(?i)\b([a-z0-9-]{1,63}\.)+[a-z]{2,24}\b`)
+
+// serviceDomains — домены сервисов, ради которых работает обход. Они не
+// говорят ничего о пользователе, а без них по журналу не понять, что сломалось.
+// Список совпадает с ui/autoreport_scrub.go.
+var serviceDomains = []string{
+	"discord.com", "discord.gg", "discord.media", "discordapp.com", "discordapp.net", "discord.co",
+	"youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "ggpht.com", "google.com", "gstatic.com", "googleapis.com",
+	"telegram.org", "t.me", "telegra.ph", "cdn-telegram.org",
+	"cloudflare.com", "cloudflareclient.com", "cloudflare-dns.com", "ya.ru", "vk.com",
+}
+
+func allowedHost(h string) bool {
+	h = strings.ToLower(strings.TrimSuffix(h, "."))
+	for _, d := range serviceDomains {
+		if h == d || strings.HasSuffix(h, "."+d) {
+			return true
+		}
+	}
+	return false
+}
+
+func scrub(s string, limit int) string {
+	s = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' {
+			return ' '
+		}
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+	for _, x := range scrubbers {
+		s = x.re.ReplaceAllString(s, x.with)
+	}
+	s = hostRe.ReplaceAllStringFunc(s, func(h string) string {
+		if strings.HasSuffix(strings.ToLower(h), ".go") || allowedHost(h) {
+			return h
+		}
+		return "<host>"
+	})
+	s = strings.TrimSpace(s)
+	if utf8.RuneCountInString(s) > limit {
+		s = string([]rune(s)[:limit]) + "…"
+	}
+	return s
+}
+
+var (
+	goroutineRe = regexp.MustCompile(`^goroutine \d+ \[[^\]]{1,80}\]:$`)
+	funcRe      = regexp.MustCompile(`^([A-Za-z0-9_./*()\[\]{},:~-]{1,300})\([^()]*\)$`)
+	createdRe   = regexp.MustCompile(`^created by [A-Za-z0-9_./*()\[\]{},:~-]{1,300}( in goroutine \d+)?$`)
+	fileRe      = regexp.MustCompile(`^(\S{1,400}\.(go|s)):(\d{1,7})( \+0x[0-9a-f]+)?$`)
+)
+
+// scrubStack оставляет из стека Go только форму: строки panic, заголовки
+// горутин, имена функций без аргументов и файл:строку без абсолютных путей.
+func scrubStack(s string) string {
+	var out []string
+	size := 0
+	for _, raw := range strings.Split(s, "\n") {
+		line := strings.TrimSpace(raw)
+		var keep string
+		switch {
+		case line == "":
+			continue
+		case strings.HasPrefix(line, "panic:") || strings.HasPrefix(line, "fatal error:"):
+			keep = scrub(line, 300)
+		case goroutineRe.MatchString(line), createdRe.MatchString(line):
+			keep = line
+		case fileRe.MatchString(line):
+			m := fileRe.FindStringSubmatch(line)
+			keep = "\t" + trimSourcePath(m[1]) + ":" + m[3]
+		case funcRe.MatchString(line):
+			keep = funcRe.FindStringSubmatch(line)[1] + "(...)"
+		default:
+			continue
+		}
+		if size+len(keep) > maxStack || len(out) >= 200 {
+			break
+		}
+		out = append(out, keep)
+		size += len(keep) + 1
+	}
+	return strings.Join(out, "\n")
+}
+
+func trimSourcePath(p string) string {
+	p = strings.ReplaceAll(p, `\`, "/")
+	if i := strings.Index(p, "/evasion/"); i >= 0 && (strings.Contains(p[:i], ":") || strings.HasPrefix(p, "/")) {
+		return "evasion/" + p[i+len("/evasion/"):]
+	}
+	if strings.Contains(p, ":") || strings.HasPrefix(p, "/") {
+		parts := strings.Split(p, "/")
+		return strings.Join(parts[max(0, len(parts)-2):], "/")
+	}
+	return p
+}
+
+var digitsRe = regexp.MustCompile(`\d+|0x[0-9a-f]+`)
+
+// fingerprint склеивает одинаковые ошибки в одну задачу: тип, текст без
+// чисел и пять верхних функций стека.
+func (r *Report) fingerprint() string {
+	sig := r.Kind + "\n"
+	if r.Stack != "" {
+		funcs := 0
+		for _, l := range strings.Split(r.Stack, "\n") {
+			switch {
+			case strings.HasPrefix(l, "panic:") || strings.HasPrefix(l, "fatal error:"):
+				sig += digitsRe.ReplaceAllString(l, "N") + "\n"
+			case strings.HasSuffix(l, "(...)") && funcs < 5 && !strings.HasPrefix(l, "runtime.") && !strings.HasPrefix(l, "panic("):
+				sig += l + "\n"
+				funcs++
+			}
+		}
+	} else {
+		sig += digitsRe.ReplaceAllString(r.Summary, "N")
+	}
+	sum := sha256.Sum256([]byte(sig))
+	return hex.EncodeToString(sum[:6])
+}

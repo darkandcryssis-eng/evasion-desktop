@@ -1,0 +1,36 @@
+[Unit]
+Description=Evasion report relay (отчёты об ошибках → Telegram / GitHub Issues)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/evasion-report-relay.env
+ExecStart=/opt/evasion-report-relay/report-relay
+WorkingDirectory=/var/lib/evasion-report-relay
+Environment=STATE_DIR=/var/lib/evasion-report-relay
+Environment=LISTEN=127.0.0.1:8087
+Environment=TRUST_PROXY=1
+DynamicUser=yes
+StateDirectory=evasion-report-relay
+Restart=on-failure
+RestartSec=5
+MemoryMax=128M
+CPUQuota=50%
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

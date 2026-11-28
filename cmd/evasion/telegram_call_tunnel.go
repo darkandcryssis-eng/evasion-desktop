@@ -22,7 +22,13 @@ import (
 )
 
 const (
-	telegramCallTunnelFilter         = "outbound and udp and udp.DstPort != 443 and udp.DstPort != 53 and not loopback and not impostor"
+	// telegramCallTunnelFilter захватывает исходящий UDP только на время
+	// резервного звонка Telegram. Порты Steam и игр Valve (Dota 2, CS2:
+	// игровые серверы и реле SDR 27000-27200, P2P 4379-4380) исключены прямо в
+	// фильтре драйвера: их пакеты не идут через userspace и не получают
+	// задержку и рывки, пока звонок идёт через WARP.
+	telegramCallTunnelFilter         = "outbound and udp and udp.DstPort != 443 and udp.DstPort != 53 and " + telegramCallGamePortsExcluded + " and not loopback and not impostor"
+	telegramCallGamePortsExcluded    = "(udp.DstPort < 27000 or udp.DstPort > 27200) and udp.DstPort != 4379 and udp.DstPort != 4380"
 	telegramCallTunnelPriority       = 150
 	telegramCallWARPTrigger          = 4
 	telegramCallWARPRetry            = 30 * time.Second
@@ -42,7 +48,9 @@ const (
 	// telegramCallWARPIdle releases the capture of all outbound UDP once no call
 	// packet has been relayed for this long, so games and Discord voice stop
 	// passing through userspace after the call ends.
-	telegramCallWARPIdle       = 2 * time.Minute
+	// Было 2 минуты: всё это время игры и голос Discord шли через userspace
+	// уже после конца звонка.
+	telegramCallWARPIdle       = 45 * time.Second
 	telegramCallWARPWatchEvery = 100 * time.Millisecond
 	telegramCallMaxSockets     = 64
 	telegramCallReportEvery    = 5 * time.Second

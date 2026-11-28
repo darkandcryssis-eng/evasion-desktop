@@ -328,8 +328,18 @@ func (a *App) ExportDiagnosticReport() (string, error) {
 	// запускаем её сами.
 	if engine.Phase == phaseRunning && len(a.GetServiceDiagnostics()) == 0 {
 		_, _ = a.RunServiceDiagnostics()
-		engine = a.engine.snapshot()
 	}
+	report := a.collectSafeReport()
+	if err := writeReport(path, report); err != nil {
+		return "", fmt.Errorf("не удалось сохранить отчёт: %w", err)
+	}
+	return path, nil
+}
+
+// collectSafeReport собирает отчёт без секретов из текущего состояния, ничего
+// не проверяя заново. Его же получают разработчики при автоотправке.
+func (a *App) collectSafeReport() safeReport {
+	engine := a.engine.snapshot()
 	report := buildSafeReport(string(engine.Phase), a.GetTelegramState(), a.GetServiceDiagnostics(), a.GetTelegramRoutes(), a.driverDiagnostic())
 	report.Version = safeVersion(appVersion)
 	report.Build = currentBuild()
@@ -343,10 +353,7 @@ func (a *App) ExportDiagnosticReport() (string, error) {
 	report.Games = safeGameReport(a.GetGameFilter())
 	youtube := sanitizeYouTubeHealth(a.youTubeHealth())
 	report.YouTube = &youtube
-	if err := writeReport(path, report); err != nil {
-		return "", fmt.Errorf("не удалось сохранить отчёт: %w", err)
-	}
-	return path, nil
+	return report
 }
 
 type reportDriver struct {

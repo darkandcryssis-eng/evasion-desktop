@@ -1,0 +1,159 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// telegram доставляет отчёты в чат разработчика через Bot API. Токен бота
+// живёт только на сервере: в Evasion.exe его нет.
+type telegram struct {
+	base   string // https://api.telegram.org
+	token  string
+	chat   string
+	client *http.Client
+}
+
+func (t *telegram) enabled() bool { return t != nil && t.token != "" && t.chat != "" }
+
+type tgReply struct {
+	OK          bool   `json:"ok"`
+	Description string `json:"description"`
+}
+
+func (t *telegram) call(ctx context.Context, method, contentType string, body io.Reader) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	base := t.base
+	if base == "" {
+		base = "https://api.telegram.org"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/bot"+t.token+"/"+method, body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", contentType)
+	resp, err := t.client.Do(req)
+	if err != nil {
+		// В тексте ошибки net/http есть URL с токеном — его не выводим.
+		return errors.New("telegram: нет связи с api.telegram.org")
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	var out tgReply
+	_ = json.Unmarshal(data, &out)
+	if resp.StatusCode/100 != 2 || !out.OK {
+		return fmt.Errorf("telegram: HTTP %d: %s", resp.StatusCode, out.Description)
+	}
+	return nil
+}
+
+// sendMessage отправляет текст в HTML-разметке Telegram.
+func (t *telegram) sendMessage(ctx context.Context, text string) error {
+	if !t.enabled() {
+		return nil
+	}
+	b, _ := json.Marshal(map[string]any{"chat_id": t.chat, "text": text, "parse_mode": "HTML", "disable_web_page_preview": true})
+	return t.call(ctx, "sendMessage", "application/json", bytes.NewReader(b))
+}
+
+// sendDocument отправляет файл с подписью (HTML, до 1024 символов).
+func (t *telegram) sendDocument(ctx context.Context, caption, name string, content []byte) error {
+	if !t.enabled() {
+		return nil
+	}
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	_ = w.WriteField("chat_id", t.chat)
+	_ = w.WriteField("caption", truncateRunes(caption, 1024))
+	_ = w.WriteField("parse_mode", "HTML")
+	part, err := w.CreateFormFile("document", name)
+	if err != nil {
+		return err
+	}
+	if _, err := part.Write(content); err != nil {
+		return err
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	return t.call(ctx, "sendDocument", w.FormDataContentType(), &buf)
+}
+
+func truncateRunes(s string, limit int) string {
+	r := []rune(s)
+	if len(r) <= limit {
+		return s
+	}
+	return string(r[:limit-1]) + "…"
+}
+
+var kindEmoji = map[string]string{
+	"app_crash":           "💥",
+	"engine_crash":        "💥",
+	"engine_gave_up":      "🔁",
+	"engine_start_failed": "⛔",
+	"bypass_broken":       "🚨",
+	"manual":              "📨",
+}
+
+// tgCaption — короткая подпись к файлу отчёта: что случилось и у кого.
+func tgCaption(rep *Report, fp string, e *entry, link string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s <b>%s</b>\n", kindEmoji[rep.Kind], html.EscapeString(kinds[rep.Kind]))
+	if rep.Summary != "" {
+		b.WriteString(html.EscapeString(truncateRunes(rep.Summary, 400)) + "\n")
+	}
+	fmt.Fprintf(&b, "\nВерсия <code>%s</code> · %s · установка <code>%s</code>\n", html.EscapeString(rep.Version), html.EscapeString(rep.Platform), html.EscapeString(rep.Install))
+	if e != nil && e.Count > 1 {
+		fmt.Fprintf(&b, "Повторов: %d · установок: %d\n", e.Count, len(e.Installs))
+	}
+	if link != "" {
+		b.WriteString(html.EscapeString(link) + "\n")
+	}
+	fmt.Fprintf(&b, "#%s #fp_%s", rep.Kind, fp)
+	return b.String()
+}
+
+// tgRepeat — сводка о повторах уже известной ошибки.
+func tgRepeat(rep *Report, fp string, e *entry) string {
+	return fmt.Sprintf("🔁 <b>%s</b> повторилась\nВсего: %d · установок: %d · версии: %s\n#fp_%s",
+		html.EscapeString(kinds[rep.Kind]), e.Count, len(e.Installs), html.EscapeString(strings.Join(e.Versions, ", ")), fp)
+}
+
+// reportFile — отчёт целиком в Markdown: его удобно переслать нейросети.
+func reportFile(rep *Report, fp string) []byte {
+	var b strings.Builder
+	b.WriteString("# Отчёт Evasion: " + kinds[rep.Kind] + "\n\n")
+	b.WriteString("> Автоматический отчёт десктопного приложения Evasion (репозиторий evasion-desktop:\n")
+	b.WriteString("> оболочка Wails в ui/, движок обхода в cmd/evasion и internal/). Найди причину сбоя\n")
+	b.WriteString("> по журналу и диагностике ниже и предложи исправление в коде.\n\n")
+	b.WriteString(meta(rep))
+	fmt.Fprintf(&b, "\nОтпечаток ошибки: `%s`\n", fp)
+	if rep.Summary != "" {
+		b.WriteString("\n## Что случилось\n\n```text\n" + fence(rep.Summary) + "\n```\n")
+	}
+	if rep.Stack != "" {
+		b.WriteString("\n## Стек\n\n```text\n" + fence(rep.Stack) + "\n```\n")
+	}
+	if rep.Logs != "" {
+		b.WriteString("\n## Журнал (последние события)\n\n```text\n" + fence(rep.Logs) + "\n```\n")
+	}
+	if len(rep.Report) > 0 {
+		var pretty bytes.Buffer
+		if json.Indent(&pretty, rep.Report, "", "  ") != nil {
+			pretty.Write(rep.Report)
+		}
+		b.WriteString("\n## Диагностика (отчёт без секретов)\n\n```json\n" + fence(pretty.String()) + "\n```\n")
+	}
+	return []byte(b.String())
+}

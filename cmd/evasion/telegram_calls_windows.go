@@ -20,15 +20,22 @@ const (
 )
 
 type windowsTelegramUDPOwner struct {
-	mu   sync.Mutex
-	last time.Time
-	snap udpOwnerSnapshot
+	mu         sync.Mutex
+	last       time.Time
+	snap       udpOwnerSnapshot
+	refreshing bool
 }
 
 func newTelegramUDPOwner() telegramUDPOwner {
 	return &windowsTelegramUDPOwner{}
 }
 
+// OwnsUDP вызывается на горячем пути пакетов (в том числе для всего UDP, пока
+// звонок Telegram идёт через WARP). Перечитывание таблиц процессов и сокетов
+// стоит миллисекунды, поэтому синхронно оно делается только для порта, о
+// котором снимок ещё ничего не знает. Устаревший снимок для известных портов
+// обновляется в фоне, а пакет идёт дальше без ожидания — раньше игры
+// (Dota 2, CS2) получали рывки задержки каждые 50 мс.
 func (o *windowsTelegramUDPOwner) OwnsUDP(localIP netip.Addr, localPort uint16) bool {
 	if !localIP.IsValid() || localPort == 0 {
 		return false
@@ -37,19 +44,40 @@ func (o *windowsTelegramUDPOwner) OwnsUDP(localIP netip.Addr, localPort uint16) 
 	defer o.mu.Unlock()
 	age := time.Since(o.last)
 	owned := o.snap.Owns(localIP, localPort)
-	if age > tgOwnerCacheTTL || (!owned && age > tgOwnerUnknownFloor) {
+	known := o.snap.Known(localIP, localPort)
+	switch {
+	case o.last.IsZero() || (!known && age > tgOwnerUnknownFloor):
 		o.refresh()
 		owned = o.snap.Owns(localIP, localPort)
+	case age > tgOwnerCacheTTL && !o.refreshing:
+		o.refreshing = true
+		go o.refreshAsync()
 	}
 	return owned
 }
 
+// refresh перечитывает снимок синхронно; вызывается под o.mu.
 func (o *windowsTelegramUDPOwner) refresh() {
 	o.last = time.Now()
+	o.snap = buildTelegramUDPOwnerSnapshot()
+}
+
+func (o *windowsTelegramUDPOwner) refreshAsync() {
+	started := time.Now()
+	snap := buildTelegramUDPOwnerSnapshot()
+	o.mu.Lock()
+	// Синхронное обновление могло успеть раньше и принести более свежий снимок.
+	if started.After(o.last) {
+		o.snap, o.last = snap, started
+	}
+	o.refreshing = false
+	o.mu.Unlock()
+}
+
+func buildTelegramUDPOwnerSnapshot() udpOwnerSnapshot {
 	pids := telegramProcessPIDs()
 	if len(pids) == 0 {
-		o.snap = udpOwnerSnapshot{}
-		return
+		return udpOwnerSnapshot{none: true}
 	}
 	tg := make(map[udpEndpoint]bool)
 	other := make(map[udpEndpoint]bool)
@@ -66,7 +94,7 @@ func (o *windowsTelegramUDPOwner) refresh() {
 			}
 		}
 	}
-	o.snap = udpOwnerSnapshot{tg: tg, other: other}
+	return udpOwnerSnapshot{tg: tg, other: other}
 }
 
 func telegramProcessPIDs() map[uint32]bool {

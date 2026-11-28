@@ -1,0 +1,187 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type relayStub struct {
+	mu     sync.Mutex
+	status int
+	got    []autoReportPayload
+}
+
+func newTestReporter(t *testing.T) (*autoReporter, *relayStub) {
+	t.Helper()
+	stub := &relayStub{status: http.StatusAccepted}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var p autoReportPayload
+		_ = json.Unmarshal(b, &p)
+		stub.mu.Lock()
+		defer stub.mu.Unlock()
+		if stub.status/100 == 2 {
+			stub.got = append(stub.got, p)
+		}
+		w.WriteHeader(stub.status)
+	}))
+	t.Cleanup(srv.Close)
+	r := newAutoReporter(t.TempDir(), srv.URL+"/v1/report")
+	r.client = srv.Client()
+	return r, stub
+}
+
+func TestAutoReportEndpointMustBeHTTPS(t *testing.T) {
+	for _, bad := range []string{"", "http://x.example/v1/report", "https://user:pw@x.example/", "ftp://x"} {
+		if r := newAutoReporter(t.TempDir(), bad); r.state().Available {
+			t.Errorf("%q не должен включать отправку", bad)
+		}
+	}
+	r := newAutoReporter(t.TempDir(), "https://reports.example.com/v1/report")
+	if st := r.state(); !st.Available || st.Enabled || st.Asked {
+		t.Fatalf("по умолчанию отправка доступна, но выключена до ответа пользователя: %+v", st)
+	}
+	if len(r.settings.Install) != 16 {
+		t.Fatalf("нет идентификатора установки: %q", r.settings.Install)
+	}
+}
+
+func TestAutoReportNeedsConsent(t *testing.T) {
+	r, _ := newTestReporter(t)
+	if ok, _ := r.enqueue(autoReportPayload{Kind: reportKindEngineCrash, Summary: "x"}, true); ok {
+		t.Fatal("без согласия автоматический отчёт не должен ставиться в очередь")
+	}
+	if ok, err := r.enqueue(autoReportPayload{Kind: reportKindManual}, false); !ok || err != nil {
+		t.Fatalf("ручная отправка не требует согласия: %v %v", ok, err)
+	}
+}
+
+func TestAutoReportThrottle(t *testing.T) {
+	r, _ := newTestReporter(t)
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	r.now = func() time.Time { return now }
+	_ = r.setEnabled(true)
+	p := autoReportPayload{Kind: reportKindEngineCrash, Summary: "движок завершился: exit status 2"}
+	if ok, _ := r.enqueue(p, true); !ok {
+		t.Fatal("первый отчёт должен пройти")
+	}
+	p.Summary = "движок завершился: exit status 3" // числа не делают ошибку новой
+	if ok, _ := r.enqueue(p, true); ok {
+		t.Fatal("повтор той же ошибки должен быть отброшен")
+	}
+	now = now.Add(autoReportRepeat + time.Minute)
+	if ok, _ := r.enqueue(p, true); !ok {
+		t.Fatal("после паузы повтор допустим")
+	}
+	for i := 0; i < autoReportPerDay; i++ {
+		_, _ = r.enqueue(autoReportPayload{Kind: reportKindStartFailed, Summary: strings.Repeat("ошибка ", i+1)}, true)
+	}
+	if r.settings.DayCount != autoReportPerDay {
+		t.Fatalf("суточный предел не соблюдён: %d", r.settings.DayCount)
+	}
+	if len(r.outbox()) > autoReportOutbox {
+		t.Fatalf("очередь больше предела: %d", len(r.outbox()))
+	}
+}
+
+func TestAutoReportFlush(t *testing.T) {
+	r, stub := newTestReporter(t)
+	_ = r.setEnabled(true)
+	_, _ = r.enqueue(autoReportPayload{Kind: reportKindEngineCrash, Summary: "dial tcp 162.159.135.232:443 discord.com via nas.home.example.org C:\\Users\\Ivan\\x"}, true)
+
+	stub.status = http.StatusServiceUnavailable
+	if err := r.flush(context.Background()); err != errReportRetry {
+		t.Fatalf("503 — повторить позже, получено %v", err)
+	}
+	if len(r.outbox()) != 1 {
+		t.Fatal("неотправленный отчёт должен остаться в очереди")
+	}
+
+	stub.status = http.StatusAccepted
+	if err := r.flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.outbox()) != 0 || len(stub.got) != 1 {
+		t.Fatalf("отчёт не ушёл: outbox=%d got=%d", len(r.outbox()), len(stub.got))
+	}
+	got := stub.got[0]
+	if got.Schema != 1 || got.Install != r.settings.Install || got.Platform == "" || got.Version == "" {
+		t.Fatalf("неполный конверт: %+v", got)
+	}
+	for _, leak := range []string{"162.159", "example.org", "Ivan"} {
+		if strings.Contains(got.Summary, leak) {
+			t.Fatalf("утечка %q: %q", leak, got.Summary)
+		}
+	}
+	if !strings.Contains(got.Summary, "discord.com") {
+		t.Fatalf("домен сервиса обхода нужен для разбора: %q", got.Summary)
+	}
+
+	stub.status = http.StatusBadRequest
+	_, _ = r.enqueue(autoReportPayload{Kind: reportKindManual}, false)
+	if err := r.flush(context.Background()); err == nil || len(r.outbox()) != 0 {
+		t.Fatal("отвергнутый сервером отчёт удаляется, ошибка сообщается")
+	}
+}
+
+func TestAutoReportOptOutDropsQueue(t *testing.T) {
+	r, stub := newTestReporter(t)
+	_ = r.setEnabled(true)
+	stub.status = http.StatusServiceUnavailable
+	_, _ = r.enqueue(autoReportPayload{Kind: reportKindEngineCrash, Summary: "a"}, true)
+	_, _ = r.enqueue(autoReportPayload{Kind: reportKindManual}, false)
+	_ = r.setEnabled(false)
+	files := r.outbox()
+	if len(files) != 1 || !strings.HasPrefix(filepath.Base(files[0]), "m-") {
+		t.Fatalf("после отказа остаётся только ручной отчёт: %v", files)
+	}
+	if st := r.state(); st.Enabled || !st.Asked {
+		t.Fatalf("выбор не запомнен: %+v", st)
+	}
+}
+
+func TestTakeCrashOnce(t *testing.T) {
+	r, _ := newTestReporter(t)
+	path := filepath.Join(t.TempDir(), "crash.previous.log")
+	if err := os.WriteFile(path, []byte("panic: boom\n\ngoroutine 1 [running]:\nmain.main()\n\tC:/src/evasion/ui/main.go:10 +0x1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if text := r.takeCrash(path); !strings.Contains(text, "panic: boom") {
+		t.Fatalf("падение не прочитано: %q", text)
+	}
+	if text := r.takeCrash(path); text != "" {
+		t.Fatal("одно и то же падение не отправляется дважды")
+	}
+}
+
+func TestScrubStack(t *testing.T) {
+	// Строки журнала движка приходят без ведущих табов (consumeLogLine делает TrimSpace).
+	logLines := []string{
+		"evasion run: старт",
+		"panic: dial 10.1.2.3:443: refused",
+		"",
+		"goroutine 7 [running]:",
+		"github.com/fitting-1c/evasion/internal/proxy.(*Server).handle(0xc000010000, {0x1, 0x2})",
+		"github.com/fitting-1c/evasion/internal/proxy/handle.go:88 +0x1a5",
+		"created by github.com/fitting-1c/evasion/internal/proxy.(*Server).Serve in goroutine 1",
+		"C:/Users/Ivan/src/evasion/internal/proxy/server.go:40 +0x5d",
+		"secret line with token",
+	}
+	got := scrubStack(panicStack(logLines))
+	want := "panic: dial <ip>: refused\ngoroutine 7 [running]:\ngithub.com/fitting-1c/evasion/internal/proxy.(*Server).handle(...)\n\tgithub.com/fitting-1c/evasion/internal/proxy/handle.go:88\ncreated by github.com/fitting-1c/evasion/internal/proxy.(*Server).Serve in goroutine 1\n\tevasion/internal/proxy/server.go:40"
+	if got != want {
+		t.Fatalf("стек:\n%s\nожидалось:\n%s", got, want)
+	}
+	if panicStack([]string{"обычная ошибка"}) != "" {
+		t.Fatal("без паники стека нет")
+	}
+}

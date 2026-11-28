@@ -1,0 +1,493 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Автоотправка отчётов об ошибках разработчикам.
+//
+// Отчёт уходит на сервис report-relay (server/report-relay), а тот заводит
+// задачу в приватном репозитории GitHub. Токена GitHub в приложении нет.
+// Отправка включается только с согласия пользователя; ручная кнопка
+// «Отправить разработчикам» работает и без него, потому что это явное действие.
+//
+// Что уходит: тип сбоя, версия, платформа, случайный идентификатор установки,
+// короткое сообщение и стек Go после scrubReportText/scrubStack, плюс тот же
+// отчёт без секретов, что сохраняется в «Диагностике». Журналы движка целиком,
+// конфиги, адреса и пути не уходят.
+
+// reportEndpoint задаёт сборка релиза:
+// -ldflags "-X main.reportEndpoint=https://reports.example.com/v1/report".
+// Пустой — автоотправка недоступна (локальные сборки).
+var reportEndpoint string
+
+const (
+	reportKindAppCrash    = "app_crash"
+	reportKindEngineCrash = "engine_crash"
+	reportKindGaveUp      = "engine_gave_up"
+	reportKindStartFailed = "engine_start_failed"
+	// reportKindBypassBroken — обход запущен, но сервисы так и не открываются
+	// (см. health_watch.go). Мелкие разовые сбои сюда не попадают.
+	reportKindBypassBroken = "bypass_broken"
+	reportKindManual       = "manual"
+
+	autoReportRepeat   = 6 * time.Hour  // одна и та же ошибка — не чаще
+	autoReportPerDay   = 10             // автоматических отчётов в сутки
+	autoReportMaxAge   = 72 * time.Hour // неотправленный отчёт устаревает
+	autoReportOutbox   = 20             // файлов в очереди
+	autoReportInterval = 15 * time.Minute
+)
+
+type autoReportSettings struct {
+	Enabled   bool              `json:"enabled"`
+	Asked     bool              `json:"asked"`
+	Install   string            `json:"install"`
+	CrashSeen string            `json:"crashSeen,omitempty"`
+	Sent      map[string]string `json:"sent,omitempty"`
+	Day       string            `json:"day,omitempty"`
+	DayCount  int               `json:"dayCount,omitempty"`
+}
+
+// autoReportPayload — контракт с server/report-relay (Report).
+type autoReportPayload struct {
+	Schema   int         `json:"schema"`
+	Kind     string      `json:"kind"`
+	At       string      `json:"at"`
+	Version  string      `json:"version"`
+	Build    string      `json:"build"`
+	Platform string      `json:"platform"`
+	Install  string      `json:"install"`
+	Summary  string      `json:"summary"`
+	Stack    string      `json:"stack"`
+	Logs     string      `json:"logs,omitempty"`
+	Report   *safeReport `json:"report,omitempty"`
+
+	// logLines — сырые строки журнала; enqueue вычищает их и кладёт в Logs.
+	logLines []string
+}
+
+const (
+	reportLogLine  = 400      // символов в строке журнала
+	reportLogBytes = 48 << 10 // журнала в одном отчёте
+)
+
+// ErrorReportsState — то, что видит интерфейс.
+type ErrorReportsState struct {
+	Available bool `json:"available"`
+	Enabled   bool `json:"enabled"`
+	Asked     bool `json:"asked"`
+}
+
+type autoReporter struct {
+	mu       sync.Mutex
+	sendMu   sync.Mutex
+	dir      string // <data>/reports: settings.json и очередь outbox/
+	endpoint string
+	client   *http.Client
+	now      func() time.Time
+	settings autoReportSettings
+	wake     chan struct{}
+}
+
+func validReportEndpoint(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
+}
+
+func newAutoReporter(dir, endpoint string) *autoReporter {
+	r := &autoReporter{dir: dir, client: &http.Client{Timeout: 30 * time.Second}, now: time.Now, wake: make(chan struct{}, 1)}
+	if validReportEndpoint(endpoint) {
+		r.endpoint = endpoint
+	}
+	if b, err := os.ReadFile(r.settingsPath()); err == nil && len(b) < 1<<20 {
+		_ = json.Unmarshal(b, &r.settings)
+	}
+	if len(r.settings.Install) != 16 {
+		var id [8]byte
+		_, _ = rand.Read(id[:])
+		r.settings.Install = hex.EncodeToString(id[:])
+		_ = r.saveLocked()
+	}
+	return r
+}
+
+func (r *autoReporter) settingsPath() string { return filepath.Join(r.dir, "settings.json") }
+func (r *autoReporter) outboxDir() string    { return filepath.Join(r.dir, "outbox") }
+
+func (r *autoReporter) saveLocked() error {
+	if err := os.MkdirAll(r.dir, 0o700); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(r.settings, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomic(r.settingsPath(), b)
+}
+
+func (r *autoReporter) state() ErrorReportsState {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return ErrorReportsState{Available: r.endpoint != "", Enabled: r.endpoint != "" && r.settings.Enabled, Asked: r.settings.Asked}
+}
+
+func (r *autoReporter) setEnabled(on bool) error {
+	r.mu.Lock()
+	r.settings.Enabled, r.settings.Asked = on, true
+	err := r.saveLocked()
+	r.mu.Unlock()
+	if !on {
+		// Согласие отозвано — неотправленные автоматические отчёты удаляем.
+		files, _ := filepath.Glob(filepath.Join(r.outboxDir(), "a-*.json"))
+		for _, f := range files {
+			_ = os.Remove(f)
+		}
+	}
+	return err
+}
+
+// enqueue кладёт отчёт в очередь на диске. auto=true — сработал сторож,
+// а не пользователь: тогда нужны согласие и антиспам. Возвращает false,
+// если отчёт отброшен.
+func (r *autoReporter) enqueue(p autoReportPayload, auto bool) (bool, error) {
+	if r.endpoint == "" {
+		return false, errors.New("отправка отчётов не настроена в этой сборке")
+	}
+	now := r.now()
+	r.mu.Lock()
+	if auto {
+		if !r.settings.Enabled {
+			r.mu.Unlock()
+			return false, nil
+		}
+		day := now.UTC().Format("2006-01-02")
+		if r.settings.Day != day {
+			r.settings.Day, r.settings.DayCount = day, 0
+		}
+		fp := reportFingerprint(p.Kind, p.Summary, p.Stack)
+		if last, err := time.Parse(time.RFC3339, r.settings.Sent[fp]); err == nil && now.Sub(last) < autoReportRepeat {
+			r.mu.Unlock()
+			return false, nil
+		}
+		if r.settings.DayCount >= autoReportPerDay {
+			r.mu.Unlock()
+			return false, nil
+		}
+		r.settings.DayCount++
+		if r.settings.Sent == nil {
+			r.settings.Sent = map[string]string{}
+		}
+		for k, v := range r.settings.Sent {
+			if t, err := time.Parse(time.RFC3339, v); err != nil || now.Sub(t) > 7*24*time.Hour {
+				delete(r.settings.Sent, k)
+			}
+		}
+		r.settings.Sent[fp] = now.UTC().Format(time.RFC3339)
+		_ = r.saveLocked()
+	}
+	p.Schema = 1
+	p.Install = r.settings.Install
+	r.mu.Unlock()
+
+	p.At = now.UTC().Format(time.RFC3339)
+	p.Version = safeVersion(appVersion)
+	p.Build = currentBuild()
+	p.Platform = runtime.GOOS + "/" + runtime.GOARCH
+	p.Summary = scrubReportText(p.Summary, 400)
+	p.Stack = scrubStack(p.Stack)
+	if len(p.logLines) > 0 {
+		p.Logs = scrubReportLines(p.logLines, reportLogLine, reportLogBytes)
+	} else if p.Logs != "" {
+		p.Logs = scrubReportLines(strings.Split(p.Logs, "\n"), reportLogLine, reportLogBytes)
+	}
+
+	b, err := json.Marshal(p)
+	if err != nil {
+		return false, err
+	}
+	if err := os.MkdirAll(r.outboxDir(), 0o700); err != nil {
+		return false, err
+	}
+	prefix := "m-"
+	if auto {
+		prefix = "a-"
+	}
+	name := filepath.Join(r.outboxDir(), fmt.Sprintf("%s%d-%s.json", prefix, now.UnixNano(), p.Kind))
+	if err := writeAtomic(name, b); err != nil {
+		return false, err
+	}
+	r.trimOutbox()
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
+	return true, nil
+}
+
+// outbox — файлы очереди от старых к новым.
+func (r *autoReporter) outbox() []string {
+	files, _ := filepath.Glob(filepath.Join(r.outboxDir(), "*.json"))
+	slices.SortFunc(files, func(a, b string) int {
+		return strings.Compare(filepath.Base(a)[2:], filepath.Base(b)[2:])
+	})
+	return files
+}
+
+func (r *autoReporter) trimOutbox() {
+	files := r.outbox()
+	for len(files) > autoReportOutbox {
+		_ = os.Remove(files[0])
+		files = files[1:]
+	}
+}
+
+var errReportRetry = errors.New("сервер отчётов недоступен, отчёт уйдёт позже")
+
+// flush отправляет очередь по порядку. На сетевой ошибке, 429 и 5xx
+// останавливается — повтор при следующем пробуждении.
+func (r *autoReporter) flush(ctx context.Context) error {
+	r.sendMu.Lock()
+	defer r.sendMu.Unlock()
+	enabled := r.state().Enabled
+	for _, f := range r.outbox() {
+		info, err := os.Stat(f)
+		if err != nil {
+			continue
+		}
+		auto := strings.HasPrefix(filepath.Base(f), "a-")
+		if (auto && !enabled) || r.now().Sub(info.ModTime()) > autoReportMaxAge {
+			_ = os.Remove(f)
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		status, err := r.post(ctx, b)
+		switch {
+		case err != nil, status == http.StatusTooManyRequests, status == http.StatusRequestTimeout, status >= 500:
+			return errReportRetry
+		case status >= 400:
+			// Сервер отверг отчёт как некорректный: повтор не поможет.
+			_ = os.Remove(f)
+			return fmt.Errorf("сервер отчётов отклонил отчёт (HTTP %d)", status)
+		default:
+			_ = os.Remove(f)
+		}
+	}
+	return nil
+}
+
+func (r *autoReporter) post(ctx context.Context, body []byte) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.endpoint, bytes.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "Evasion/"+safeVersion(appVersion))
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	resp.Body.Close()
+	return resp.StatusCode, nil
+}
+
+func (r *autoReporter) loop(ctx context.Context) {
+	ticker := time.NewTicker(autoReportInterval)
+	defer ticker.Stop()
+	for {
+		_ = r.flush(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		case <-r.wake:
+		}
+	}
+}
+
+// takeCrash возвращает текст прошлого падения оболочки, если о нём ещё не
+// сообщали. crash.previous.log хранит последнее падение, пока не случится
+// следующее, поэтому запоминаем, какое уже видели.
+func (r *autoReporter) takeCrash(path string) string {
+	info, err := os.Stat(path)
+	if err != nil || info.Size() == 0 || r.now().Sub(info.ModTime()) > autoReportMaxAge {
+		return ""
+	}
+	seen := info.ModTime().UTC().Format(time.RFC3339Nano)
+	r.mu.Lock()
+	if r.settings.CrashSeen == seen {
+		r.mu.Unlock()
+		return ""
+	}
+	r.settings.CrashSeen = seen
+	_ = r.saveLocked()
+	r.mu.Unlock()
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	b, _ := io.ReadAll(io.LimitReader(f, 256<<10))
+	return string(b)
+}
+
+// --- Связка с приложением ---------------------------------------------------
+
+func (a *App) startAutoReports(ctx context.Context) {
+	a.reports = newAutoReporter(filepath.Join(dataDir(), "reports"), reportEndpoint)
+	if a.reports.endpoint == "" {
+		return
+	}
+	go a.reports.loop(ctx)
+	go a.watchHealth(ctx)
+	go func() {
+		if text := a.reports.takeCrash(filepath.Join(dataDir(), "crash.previous.log")); text != "" {
+			stack := panicStack(strings.Split(text, "\n"))
+			a.autoReport(reportKindAppCrash, firstLine(stack), stack)
+		}
+	}()
+}
+
+func firstLine(s string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
+	return line
+}
+
+// autoReport ставит автоматический отчёт в очередь (если пользователь
+// согласился). Безопасно звать из любой горутины.
+func (a *App) autoReport(kind, summary, stack string) {
+	a.autoReportDetails(kind, summary, stack, nil)
+}
+
+// autoReportDetails — то же с пояснением в начале журнала (например, какие
+// проверки не прошли). Журнал движка и Telegram прикладывается всегда: по
+// нему и разбирают сбой.
+func (a *App) autoReportDetails(kind, summary, stack string, head []string) {
+	if a.reports == nil || !a.reports.state().Enabled {
+		return
+	}
+	report := a.collectSafeReport()
+	// Пояснение — в конце: при обрезке журнала по размеру сохраняются последние строки.
+	lines := append(a.reportLogLines(), head...)
+	_, _ = a.reports.enqueue(autoReportPayload{Kind: kind, Summary: summary, Stack: stack, Report: &report, logLines: lines}, true)
+}
+
+// reportLogLines — последние события движка и прокси Telegram.
+func (a *App) reportLogLines() []string {
+	format := func(l LogLine) string {
+		at := l.At
+		if t, err := time.Parse(time.RFC3339Nano, l.At); err == nil {
+			at = t.Format("15:04:05")
+		}
+		return strings.TrimSpace(at + " " + l.Level + " " + l.Msg + " " + l.Attrs)
+	}
+	var out []string
+	engine := a.engine.snapshot().Logs
+	if len(engine) > 0 {
+		out = append(out, "--- движок ---")
+		for _, l := range engine[max(0, len(engine)-250):] {
+			out = append(out, format(l))
+		}
+	}
+	if tg := a.GetTelegramState().Logs; len(tg) > 0 {
+		out = append(out, "--- прокси Telegram ---")
+		for _, l := range tg[max(0, len(tg)-60):] {
+			out = append(out, format(l))
+		}
+	}
+	return out
+}
+
+// engineCrashDetails достаёт из журнала движка текст паники и итоговую ошибку.
+func (a *App) engineCrashDetails() (summary, stack string) {
+	st := a.engine.snapshot()
+	lines := make([]string, 0, len(st.Logs))
+	for _, l := range st.Logs {
+		if l.Level == "TEXT" {
+			lines = append(lines, l.Msg)
+		}
+	}
+	stack = panicStack(lines)
+	summary = st.Error
+	if stack != "" {
+		summary = firstLine(stack)
+	}
+	return summary, stack
+}
+
+// Ошибки запуска, о которых разработчикам знать незачем: их причина понятна
+// и пользователь видит, что делать.
+var benignStartErrors = []string{
+	"приложение закрывается",
+	"дождитесь окончания подбора",
+	"движок уже запущен",
+	"нет прав администратора",
+}
+
+func (a *App) reportStartFailure(err error) {
+	msg := err.Error()
+	for _, b := range benignStartErrors {
+		if strings.Contains(msg, b) {
+			return
+		}
+	}
+	a.autoReport(reportKindStartFailed, msg, "")
+}
+
+// --- Методы для интерфейса --------------------------------------------------
+
+// GetErrorReports — доступна ли автоотправка и что выбрал пользователь.
+func (a *App) GetErrorReports() ErrorReportsState {
+	if a.reports == nil {
+		return ErrorReportsState{}
+	}
+	return a.reports.state()
+}
+
+// SetErrorReports включает или выключает автоотправку и запоминает, что
+// пользователь уже ответил на вопрос.
+func (a *App) SetErrorReports(enabled bool) (ErrorReportsState, error) {
+	if a.reports == nil {
+		return ErrorReportsState{}, errors.New("отчёты недоступны")
+	}
+	if err := a.reports.setEnabled(enabled); err != nil {
+		return a.reports.state(), fmt.Errorf("не удалось сохранить выбор: %w", err)
+	}
+	return a.reports.state(), nil
+}
+
+// SendErrorReport — кнопка «Отправить разработчикам» в «Диагностике».
+// Отправляет отчёт без секретов сразу; если сервер недоступен, отчёт
+// остаётся в очереди и уходит позже.
+func (a *App) SendErrorReport() error {
+	if a.reports == nil || a.reports.endpoint == "" {
+		return errors.New("в этой сборке отправка отчётов не настроена")
+	}
+	report := a.collectSafeReport()
+	st := a.engine.snapshot()
+	if _, err := a.reports.enqueue(autoReportPayload{Kind: reportKindManual, Summary: st.Error, Report: &report, logLines: a.reportLogLines()}, false); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return a.reports.flush(ctx)
+}

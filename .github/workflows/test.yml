@@ -1,0 +1,90 @@
+name: Test
+
+# Проверка перед релизом: на каждой ветке и в каждом PR, а также как первый
+# шаг workflow Release — сломанный код не превращается в обновление.
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ui/go.mod
+          cache-dependency-path: |
+            go.sum
+            ui/go.sum
+
+      - name: Engine — vet and tests
+        run: |
+          go vet ./...
+          go test ./...
+
+      # Оболочка встраивает собранный фронтенд и иконку, которые в git не
+      # хранятся: для проверки Go-кода хватает заглушек.
+      - name: Shell — vet and tests
+        working-directory: ui
+        run: |
+          mkdir -p frontend/dist
+          [ -f frontend/dist/index.html ] || echo '<!doctype html>' > frontend/dist/index.html
+          cp assets/tray.ico build/windows/icon.ico
+          go vet ./...
+          go test ./...
+
+  frontend:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ui/go.mod
+          cache-dependency-path: ui/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Typecheck and build
+        working-directory: ui
+        run: |
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.0
+          mkdir -p frontend/dist && echo '<!doctype html>' > frontend/dist/index.html
+          cp assets/tray.ico build/windows/icon.ico
+          "$(go env GOPATH)/bin/wails" generate module
+          cd frontend
+          npm ci
+          npx tsc --noEmit
+          npm test
+          npm run build
+
+  report-relay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/report-relay/go.mod
+
+      - name: Vet and tests
+        working-directory: server/report-relay
+        run: |
+          go vet ./...
+          go test ./...
+          bash -n deploy/setup.sh
