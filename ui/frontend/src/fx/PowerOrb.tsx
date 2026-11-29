@@ -2,7 +2,7 @@
 // from a seed at the bottom, a liquid drop climbs from it and settles as the centre
 // dot; turning off, the ring tips over like a coin and breaks into fading arcs.
 import { useEffect, useRef } from "react";
-import { watchWindowActivity } from "../windowActivity";
+import { watchWindowFocus } from "../windowActivity";
 
 export type OrbMode = "off" | "on" | "busy" | "failed";
 
@@ -178,6 +178,9 @@ export function PowerOrb({ mode, motion = true }: { mode: OrbMode; motion?: bool
   const canvas = useRef<HTMLCanvasElement>(null);
   const live = useRef({ mode, motion });
   live.current = { mode, motion };
+  // Перерисовка по смене состояния, пока окно не в фокусе и анимация стоит.
+  const repaint = useRef<() => void>(() => {});
+  useEffect(() => { repaint.current(); }, [mode, motion]);
 
   useEffect(() => {
     const el = canvas.current;
@@ -188,20 +191,25 @@ export function PowerOrb({ mode, motion = true }: { mode: OrbMode; motion?: bool
     const initial = live.current.mode === "on" || live.current.mode === "busy";
     const s: Scene = { stage: initial ? "on" : "off", t: 1, want: initial, busy: 0, warm: 0, hover: 0, clock: 0 };
     const reduced = () => !live.current.motion || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    let hovering = false, raf = 0, last = performance.now(), was = live.current.mode;
+    // drawn — когда кадр рисовался последним: не чаще 60 раз в секунду даже на
+    // мониторах 144–240 Гц, глазу разницы нет, а видеокарте — вдвое-вчетверо меньше.
+    // paused — окно не в фокусе: кадр рисуется один раз, без анимации.
+    let hovering = false, raf = 0, last = performance.now(), drawn = 0, paused = false, was = live.current.mode;
     const enter = () => { hovering = true; }, leave = () => { hovering = false; };
     const host = el.closest("button") ?? el;
     host.addEventListener("pointerenter", enter); host.addEventListener("pointerleave", leave);
     host.addEventListener("focus", enter); host.addEventListener("blur", leave);
 
     const frame = (now: number) => {
-      raf = requestAnimationFrame(frame);
+      if (!paused) raf = requestAnimationFrame(frame);
+      if (!paused && now - drawn < 15) return;
+      drawn = now;
       const dt = Math.min(64, now - last); last = now;
       const next = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
       if (next !== dpr) { dpr = next; for (const cv of [el, layer]) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); } }
       const { mode: m } = live.current;
       s.want = m === "on" || m === "busy";
-      const still = reduced();
+      const still = paused || reduced();
       s.clock = still ? 0 : now;
       if (still) { s.stage = s.want ? "on" : "off"; s.t = 1; }
       // A failed start must not finish the connect animation and then play the disconnect one.
@@ -217,12 +225,16 @@ export function PowerOrb({ mode, motion = true }: { mode: OrbMode; motion?: bool
       s.hover += ((hovering ? 1 : 0) - s.hover) * k;
       render(c, layer, s, dpr);
     };
-    const unwatch = watchWindowActivity((active) => {
-      if (!active) { cancelAnimationFrame(raf); return; }
+    const unwatch = watchWindowFocus((active) => {
+      cancelAnimationFrame(raf);
+      paused = !active;
       last = performance.now();
-      raf = requestAnimationFrame(frame);
+      if (paused) frame(last);
+      else raf = requestAnimationFrame(frame);
     });
+    repaint.current = () => { if (paused) frame(performance.now()); };
     return () => {
+      repaint.current = () => {};
       unwatch();
       cancelAnimationFrame(raf);
       host.removeEventListener("pointerenter", enter); host.removeEventListener("pointerleave", leave);

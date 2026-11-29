@@ -11,7 +11,7 @@ import { DiagnosticsScreen, GamesScreen, ServicesScreen, SettingsScreen, Telegra
 import { MusicScreen } from "./screens/MusicScreen";
 import { ToolPage, ToolsScreen, toolPages } from "./screens/ToolsScreen";
 import type { Page, Theme } from "./types";
-import { setTrayHidden, watchWindowActivity } from "./windowActivity";
+import { setTrayHidden, watchWindowFocus } from "./windowActivity";
 
 const pages: { id: Page; title: string; icon: IconName }[] = [
   { id: "home", title: "Главная", icon: "home" }, { id: "services", title: "Сервисы", icon: "layers" },
@@ -42,7 +42,8 @@ export default function App() {
     const off = EventsOn("evasion:window", (state: unknown) => {
       if (state === "hidden" || state === "shown") setTrayHidden(state === "hidden");
     });
-    const unwatch = watchWindowActivity((active) => {
+    // Все CSS-анимации (живой фон, орбита, плитки) замирают, когда окно не в фокусе.
+    const unwatch = watchWindowFocus((active) => {
       document.documentElement.toggleAttribute("data-window-hidden", !active);
     });
     return () => { off(); unwatch(); };

@@ -68,3 +68,26 @@ test("a show during an in-flight poll refreshes after it without overlap", async
   await settled();
   assert.equal(timers.size, 0);
 });
+
+test("animations pause when the window loses focus to a game and resume on focus or hover", () => {
+  const exports = {}, document = new EventTarget(), window = new EventTarget();
+  let focused = true;
+  document.hasFocus = () => focused;
+  document.documentElement = new EventTarget();
+  vm.runInNewContext(code, { exports, document, window, EventTarget, Event });
+  const seen = [];
+  const stop = exports.watchWindowFocus((active) => seen.push(active));
+  assert.deepEqual(seen, [true]);
+  focused = false; window.dispatchEvent(new Event("blur"));
+  assert.deepEqual(seen, [true, false], "switching to a game pauses the animations");
+  document.documentElement.dispatchEvent(new Event("pointermove"));
+  assert.deepEqual(seen, [true, false, true], "the pointer over the window counts as looking at it");
+  document.documentElement.dispatchEvent(new Event("pointerleave"));
+  assert.deepEqual(seen, [true, false, true, false]);
+  focused = true; window.dispatchEvent(new Event("focus"));
+  exports.setTrayHidden(true);
+  assert.deepEqual(seen, [true, false, true, false, true, false], "tray still pauses everything");
+  stop();
+  exports.setTrayHidden(false);
+  assert.equal(seen.length, 6);
+});
