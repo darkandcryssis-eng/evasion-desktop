@@ -79,7 +79,9 @@ function PartGlyph({ name }: { name: string }) {
   return <svg className="svcparts__glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{partGlyphs[name] ?? <circle cx="12" cy="12" r="4" />}</svg>;
 }
 
-const groupTip = (g: TargetGroup) => (g.active ? `Применяется стратегия ${g.active}` : "Ждёт трафика");
+// Все группы списка идут через обход, пока он включён: точка показывает именно это.
+// Стратегию движок сообщает не в каждом режиме, поэтому она только в подсказке.
+const groupTip = (g: TargetGroup, on: boolean) => (!on ? "Обход выключен" : g.active ? `Обход включён · стратегия ${g.active}` : "Обход включён");
 
 // Записи списка IP для плитки: без комментариев, в том виде, как их ввели.
 const ipEntries = (text: string) => text.split("\n").map((l) => l.replace(/#.*/, "")).flatMap((l) => l.split(/[,;\s]+/)).filter(Boolean);
@@ -92,6 +94,7 @@ export function ServicesScreen({ state, onOpen }: { state: AppState | null; onOp
   useEffect(() => { api.getCustomIPs().then(setIPs).catch((e) => setIPError(String(e))); }, []);
   const services = useMemo(() => groupServices(targets.value ?? []), [targets.value]);
   const running = state?.engine?.phase === "running" || state?.engine?.phase === "starting";
+  const live = state?.engine?.phase === "running";
   const telegram = state?.telegram;
   const hasTelegram = services.some((x) => x.kind === "telegram");
   const discord = services.find((x) => x.kind === "discord");
@@ -112,21 +115,21 @@ export function ServicesScreen({ state, onOpen }: { state: AppState | null; onOp
               </header>
               <ul className="svcparts">
                 {discord.groups.map((g) => (
-                  <li key={g.name} data-tip={groupTip(g)}>
+                  <li key={g.name} data-tip={groupTip(g, live)}>
                     <PartGlyph name={g.name} />
                     <span>{discordParts[g.name] ?? g.name}</span>
                     <small className="mono">{g.domains[0]}</small>
-                    <i className={g.active ? "svc-dot svc-dot--on" : "svc-dot"} />
+                    <i className={live ? "svc-dot svc-dot--on" : "svc-dot"} />
                   </li>
                 ))}
               </ul>
             </article>
           )}
           {rest.map((x) => {
-            const on = x.groups.some((g) => g.active);
+            const strategy = x.groups.find((g) => g.active)?.active;
             return (
-              <article className="svccard" key={x.id} data-tip={x.groups.map(groupTip).join(" · ")}>
-                <div className="svccard__top"><ServiceMark kind={x.kind} /><i className={on ? "svc-dot svc-dot--on" : "svc-dot"} /></div>
+              <article className="svccard" key={x.id} data-tip={!live ? "Обход выключен" : strategy ? `Обход включён · стратегия ${strategy}` : "Обход включён"}>
+                <div className="svccard__top"><ServiceMark kind={x.kind} /><i className={live ? "svc-dot svc-dot--on" : "svc-dot"} /></div>
                 <div className="svccard__name"><strong>{x.name}</strong><small>{x.note}</small></div>
               </article>
             );
