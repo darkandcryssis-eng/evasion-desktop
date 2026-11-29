@@ -3,6 +3,7 @@ package app
 import (
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/fitting-1c/evasion-ui/internal/fkc/ipc"
 	"github.com/fitting-1c/evasion-ui/internal/fkc/store"
@@ -147,6 +148,8 @@ func TestThanksOneRowPerTrack(t *testing.T) {
 		{Kind: "album", ID: "9", Title: "Альбом"},
 	})
 	a.store.ReportsDone([]store.ReportKey{{Kind: "track", ID: "123"}, {Kind: "album", ID: "9"}}, nil)
+	// часы Windows идут шагами по ~15 мс: без паузы оба исправления получают одно время
+	time.Sleep(30 * time.Millisecond)
 	a.store.ReportsDone([]store.ReportKey{{Kind: "track", ID: "123", Wrong: true}}, nil)
 	v := a.thanksView()
 	if v.Total != 2 || v.Tracks != 1 || v.Albums != 1 || len(v.Items) != 2 || v.New != 2 {
