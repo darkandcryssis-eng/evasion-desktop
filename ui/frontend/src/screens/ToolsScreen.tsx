@@ -12,8 +12,55 @@ export const toolPages: Page[] = ["telegram", "games", "music", "diagnostics"];
 
 const tgTop = ["Прокси", "Звонки", "Маскировка", "Медиа", "Резервные узлы", "Одна кнопка"];
 const tgBottom = ["Cloudflare WARP", "DC 1–5", "Без VPN", "Подбор маршрута", "Локальный прокси", "Журнал звонков"];
-const tracks = ["Полночь", "Бетон", "Двор", "Неон", "Ветер", "Сон"];
 const checks = ["Discord", "YouTube", "Telegram", "Instagram"];
+
+/* Музыка: звуковая волна с запиканным куском посередине. Курсор воспроизведения
+   доходит до него — и кусок вырастает и окрашивается: трек без цензуры. */
+const waveBars: [number, number][] = [[18, 0.29], [35, 0.93], [57, 1.02], [50, 0.6], [52, 0.88], [32, 0.1], [23, 0.1], [45, 0.33], [48, 1.09], [57, 0.68], [41, 0.5], [25, 0.94], [30, 0.73], [54, 0.48], [51, 1.27], [51, 1.12], [43, 0.39], [21, 0.92], [37, 0.84], [51, 1.4], [69, 1.17], [45, 0.46], [40, 1.57], [21, 0.19], [38, 0.67], [49, 1.21], [55, 0.24], [54, 0.78]];
+const MUTED_FROM = 10, MUTED_TO = 17;
+function MusicWave() {
+  return (
+    <span className="mwave" aria-hidden="true">
+      {waveBars.map(([h, d], i) => {
+        const muted = i >= MUTED_FROM && i <= MUTED_TO;
+        return <i key={i} className={muted ? "mwave__bar mwave__bar--muted" : "mwave__bar"} style={{ height: h, animationDelay: muted ? `${(i - MUTED_FROM) * 0.04}s` : `-${d}s` }} />;
+      })}
+      <span className="mwave__mute" />
+      <span className="mwave__head" />
+    </span>
+  );
+}
+
+/* Игры: геймпад покачивается в воздухе, стики крутятся, как маленькие
+   пластинки, кнопки по очереди вспыхивают фирменным градиентом. */
+function GamePad() {
+  return (
+    <span className="gpad-stage" aria-hidden="true">
+      <span className="gpad-shade" />
+      <span className="gpad">
+        <span className="gpad__shoulder gpad__shoulder--l" />
+        <span className="gpad__shoulder gpad__shoulder--r" />
+        <svg className="gpad__body" width="220" height="124" viewBox="0 0 220 124">
+          <defs>
+            <linearGradient id="evasion-gpad-body" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#26262d" /><stop offset=".55" stopColor="#17171c" /><stop offset="1" stopColor="#0f0f13" /></linearGradient>
+            <linearGradient id="evasion-gpad-bar" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stopColor="#ff3a12" /><stop offset=".55" stopColor="#d1104a" /><stop offset="1" stopColor="#5a2bff" /></linearGradient>
+          </defs>
+          <path d="M62 16H158C186 16 204 36 210 66L215 94C218 112 198 122 185 110L165 92H55L35 110C22 122 2 112 5 94L10 66C16 36 34 16 62 16Z" fill="url(#evasion-gpad-body)" />
+          <path d="M62 17H158C182 17 199 33 206 58" fill="none" stroke="rgba(255, 255, 255, .12)" strokeWidth="1.5" strokeLinecap="round" />
+          <rect x="90" y="24" width="40" height="4" rx="2" fill="url(#evasion-gpad-bar)" />
+        </svg>
+        <span className="gpad__dpad gpad__dpad--v" />
+        <span className="gpad__dpad gpad__dpad--h" />
+        <span className="gpad__menu gpad__menu--l" />
+        <span className="gpad__menu gpad__menu--r" />
+        <span className="gpad__well gpad__well--l"><span className="gpad__orbit"><span className="gpad__cap" /></span></span>
+        <span className="gpad__well gpad__well--r"><span className="gpad__cap gpad__cap--r" /></span>
+        <span className="gpad__ring" />
+        {[0, 1, 2, 3].map((n) => <span key={n} className={`gpad__btn gpad__btn--${n}`} />)}
+      </span>
+    </span>
+  );
+}
 
 export function ToolsScreen({ state, onOpen }: { state: AppState | null; onOpen: (p: Page) => void }) {
   const music = usePoll<YandexMusicView>(() => api.getYandexMusic(), 3000);
@@ -47,22 +94,11 @@ export function ToolsScreen({ state, onOpen }: { state: AppState | null; onOpen:
         </Tool>
 
         <Tool onOpen={() => onOpen("music")} label="Открыть музыку" icon="music" title="Музыка" sub="Яндекс Музыка без цензуры" badge={ms.badge} tone={ms.tone}>
-          <div className="picker" aria-hidden="true">
-            <span className="picker__mark"><Icon name="right" size={12} /></span>
-            <div className="picker__list">{[...tracks, ...tracks.slice(0, 3)].map((t, i) => <span key={i} className="picker__item">{t}</span>)}</div>
-            <span className="picker__swap" title="без цензуры">E</span>
-          </div>
+          <MusicWave />
         </Tool>
 
         <Tool onOpen={() => onOpen("games")} label="Открыть игры" icon="game" title="Игры" sub="Обход только для выбранной игры" badge={gameOn ? gameStatus(games.value, false) : "Выключен"} tone={gameOn ? "success" : "neutral"}>
-          <div className="pulse-line" aria-hidden="true">
-            <svg viewBox="0 0 800 120" preserveAspectRatio="none"><g className="pulse-line__track">
-              {[0, 400].map((x) => <g key={x} transform={`translate(${x} 0)`}>
-                <path d="M0 64 H40 L48 60 L56 70 L62 64 H96 L104 22 L112 98 L118 64 H170 L176 58 L182 70 L188 64 H232 L240 30 L248 92 L254 64 H300 L306 60 L312 68 L318 64 H346 L354 14 L362 104 L368 64 H400" />
-                <circle cx="104" cy="22" r="4" /><circle cx="240" cy="30" r="4" /><circle cx="354" cy="14" r="4" />
-              </g>)}
-            </g></svg>
-          </div>
+          <GamePad />
         </Tool>
       </div>
 

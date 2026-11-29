@@ -462,23 +462,51 @@ select.field option { background: var(--tile-2); color: var(--ink); }
 .marquee__ruler { height: 18px; margin: 4px 0; background: repeating-linear-gradient(90deg, var(--line-2) 0 1px, transparent 1px 12px); -webkit-mask-image: linear-gradient(transparent 35%, #000 35%, #000 65%, transparent 65%); mask-image: linear-gradient(transparent 35%, #000 35%, #000 65%, transparent 65%); }
 @keyframes marquee { to { transform: translateX(-50%); } }
 
-/* Музыка — список треков, который прокручивается под маркером */
-.picker { position: relative; width: 100%; height: 102px; padding-left: 34px; overflow: hidden; -webkit-mask-image: linear-gradient(transparent, #000 34%, #000 66%, transparent); mask-image: linear-gradient(transparent, #000 34%, #000 66%, transparent); }
-.picker__list { display: grid; animation: picker-roll 9s var(--glide) infinite; }
-.picker__item { height: 34px; display: block; line-height: 34px; padding-right: 34px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 20px; font-weight: 500; letter-spacing: -.015em; color: var(--ink); }
-.picker__mark { position: absolute; left: 12px; top: 34px; height: 34px; display: grid; place-items: center; color: var(--accent); z-index: 1; }
-.picker__swap { position: absolute; right: 12px; top: 42px; width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center; font-size: 11px; font-weight: 700; color: var(--solid-ink); background: var(--solid); z-index: 1; }
-@keyframes picker-roll { 0.00%,11.67% { transform: translateY(0px); } 16.67%,28.33% { transform: translateY(-34px); } 33.33%,45.00% { transform: translateY(-68px); } 50.00%,61.67% { transform: translateY(-102px); } 66.67%,78.33% { transform: translateY(-136px); } 83.33%,95.00% { transform: translateY(-170px); } 100% { transform: translateY(-204px); } }
+/* Музыка — волна с запиканным куском: курсор доходит до него, и кусок вырастает */
+.mwave { position: relative; display: flex; align-items: center; gap: 3px; height: 84px; }
+.mwave__bar { width: 4px; flex: none; border-radius: 3px; background: linear-gradient(180deg, #ff6a3d, #d1104a 50%, #7a4cff); opacity: .85; transform-origin: center; animation: mwave-bob 1.6s ease-in-out infinite alternate; }
+.mwave__bar--muted { opacity: 1; animation: mwave-restore 4.8s ease-in-out infinite; transform: scaleY(.1); filter: grayscale(1) brightness(.55); }
+.mwave__mute { position: absolute; left: 36%; width: 27%; top: 50%; height: 2px; margin-top: -1px; border-radius: 2px; background: var(--ink-3); opacity: .7; animation: mwave-mute 4.8s ease-in-out infinite; }
+.mwave__head { position: absolute; top: -6px; bottom: -6px; left: 4%; width: 2px; border-radius: 2px; background: var(--ink); opacity: 0; animation: mwave-head 4.8s linear infinite; }
+@keyframes mwave-bob { from { transform: scaleY(.62); } to { transform: scaleY(1); } }
+@keyframes mwave-restore { 0%, 30% { transform: scaleY(.1); filter: grayscale(1) brightness(.55); } 42%, 90% { transform: scaleY(1); filter: none; } 100% { transform: scaleY(.1); filter: grayscale(1) brightness(.55); } }
+@keyframes mwave-mute { 0%, 30% { opacity: .7; } 40%, 100% { opacity: 0; } }
+@keyframes mwave-head { 0% { left: 4%; opacity: 0; } 6%, 94% { opacity: 1; } 100% { left: 96%; opacity: 0; } }
 
-/* Игры — пинг, который бежит ровно, с метками всплесков */
-.pulse-line { width: 100%; height: 120px; -webkit-mask-image: linear-gradient(90deg, transparent, #000 15%, #000 85%, transparent); mask-image: linear-gradient(90deg, transparent, #000 15%, #000 85%, transparent); }
-.pulse-line svg { width: 200%; height: 100%; overflow: visible; }
-.pulse-line path { fill: none; stroke: var(--ink-3); stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
-.pulse-line circle { fill: var(--ink); animation: blip 1.6s var(--swift) infinite; transform-box: fill-box; transform-origin: center; }
-.pulse-line__track { animation: pulse-scroll 7s linear infinite; }
-.toolcard:hover .pulse-line path { stroke: var(--accent); }
-@keyframes pulse-scroll { to { transform: translateX(-400px); } }
-@keyframes blip { 50% { transform: scale(1.6); opacity: .6; } }
+/* Игры — геймпад: покачивается в воздухе, стики крутятся, кнопки вспыхивают по очереди */
+.gpad-stage { position: relative; width: 100%; height: 100%; display: grid; place-items: center; }
+.gpad-shade { position: absolute; left: 50%; bottom: 8px; width: 150px; height: 14px; margin-left: -75px; border-radius: 50%; background: radial-gradient(closest-side, rgba(0, 0, 0, .55), transparent); animation: gpad-shade 5s ease-in-out infinite; }
+:root[data-theme="light"] .gpad-shade { background: radial-gradient(closest-side, rgba(20, 16, 60, .22), transparent); }
+.gpad { position: relative; width: 220px; height: 124px; margin-top: -8px; scale: .84; animation: gpad-float 5s ease-in-out infinite; }
+.gpad__body { position: absolute; inset: 0; }
+.gpad__shoulder { position: absolute; top: 6px; width: 42px; height: 14px; border-radius: 8px 8px 3px 3px; background: linear-gradient(180deg, #2c2c33, #1a1a1f); animation: gpad-shoulder 2.8s ease-in-out infinite; }
+.gpad__shoulder--l { left: 42px; }
+.gpad__shoulder--r { left: 136px; animation-delay: 1.4s; }
+.gpad__dpad { position: absolute; border-radius: 3px; background: #2c2c33; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08); }
+.gpad__dpad--v { left: 43px; top: 41px; width: 11px; height: 31px; }
+.gpad__dpad--h { left: 33px; top: 51px; width: 31px; height: 11px; }
+.gpad__menu { position: absolute; top: 44px; width: 10px; height: 5px; border-radius: 3px; background: #2c2c33; }
+.gpad__menu--l { left: 96px; }
+.gpad__menu--r { left: 114px; }
+.gpad__well { position: absolute; top: 64px; width: 32px; height: 32px; border-radius: 50%; background: #0c0c0f; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .06); }
+.gpad__well--l { left: 64px; }
+.gpad__well--r { left: 124px; }
+.gpad__orbit { position: absolute; left: 5px; top: 5px; width: 22px; height: 22px; animation: gpad-orbit 3.2s linear infinite; }
+.gpad__cap { position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(from 40deg, transparent 0 18%, rgba(255, 255, 255, .12) 25%, transparent 32% 68%, rgba(255, 255, 255, .08) 75%, transparent 82%), repeating-radial-gradient(circle, #2a2a31 0 1.5px, #1c1c21 1.5px 3px); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .1); animation: gpad-spin 4s linear infinite; }
+.gpad__well--r .gpad__cap { inset: 5px; animation-duration: 5.5s; animation-direction: reverse; }
+.gpad__btn { position: absolute; width: 13px; height: 13px; border-radius: 50%; background: #2c2c33; animation: gpad-press 2.8s ease-out infinite; }
+.gpad__btn--0 { left: 166px; top: 36px; }
+.gpad__btn--1 { left: 180px; top: 50px; animation-delay: .35s; }
+.gpad__btn--2 { left: 166px; top: 64px; animation-delay: .7s; }
+.gpad__btn--3 { left: 152px; top: 50px; animation-delay: 1.05s; }
+.gpad__ring { position: absolute; left: 166px; top: 36px; width: 13px; height: 13px; border-radius: 50%; border: 1px solid rgba(124, 108, 255, .7); opacity: 0; animation: gpad-ring 2.8s ease-out infinite; }
+@keyframes gpad-float { 0%, 100% { transform: translateY(2px) rotate(-2.5deg); } 50% { transform: translateY(-5px) rotate(2deg); } }
+@keyframes gpad-shade { 0%, 100% { transform: scaleX(1); opacity: .9; } 50% { transform: scaleX(.82); opacity: .55; } }
+@keyframes gpad-spin { to { transform: rotate(360deg); } }
+@keyframes gpad-orbit { 0%, 100% { transform: translate(3px, 0); } 25% { transform: translate(0, 3px); } 50% { transform: translate(-3px, 0); } 75% { transform: translate(0, -3px); } }
+@keyframes gpad-press { 0%, 4% { transform: scale(.8); background: linear-gradient(135deg, #ff3a12, #d1104a 55%, #5a2bff); } 22% { transform: scale(1); background: linear-gradient(135deg, #ff3a12, #d1104a 55%, #5a2bff); } 34%, 100% { transform: scale(1); background: #2c2c33; } }
+@keyframes gpad-ring { 0%, 4% { transform: scale(.6); opacity: .7; } 30%, 100% { transform: scale(2.1); opacity: 0; } }
+@keyframes gpad-shoulder { 0%, 40%, 100% { transform: translateY(0); } 48%, 60% { transform: translateY(3px); } }
 
 /* Быстрые действия */
 .toolcard--small { padding: 16px 18px 18px; gap: 6px; background: linear-gradient(180deg, transparent 40%, var(--accent-soft)), var(--tile); }
@@ -512,8 +540,8 @@ select.field option { background: var(--tile-2); color: var(--ink); }
 
 /* Анимации стоят на паузе и идут, только пока на плитку навели (или она в фокусе).
    Селекторы сильнее одиночных классов: сокращённое animation выше паузу не сбрасывает. */
-.toolcard :is(.marquee__track, .picker__list, .pulse-line__track, .pulse-line circle, .scan__row, .scan__beam) { animation-play-state: paused; }
-.toolcard:is(:hover, :focus-visible) :is(.marquee__track, .picker__list, .pulse-line__track, .pulse-line circle, .scan__row, .scan__beam) { animation-play-state: running; }
+.toolcard :is(.marquee__track, .mwave__bar, .mwave__mute, .mwave__head, .gpad, .gpad-shade, .gpad__shoulder, .gpad__orbit, .gpad__cap, .gpad__btn, .gpad__ring, .scan__row, .scan__beam) { animation-play-state: paused; }
+.toolcard:is(:hover, :focus-visible) :is(.marquee__track, .mwave__bar, .mwave__mute, .mwave__head, .gpad, .gpad-shade, .gpad__shoulder, .gpad__orbit, .gpad__cap, .gpad__btn, .gpad__ring, .scan__row, .scan__beam) { animation-play-state: running; }
 
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } .boot { display: none; } }
