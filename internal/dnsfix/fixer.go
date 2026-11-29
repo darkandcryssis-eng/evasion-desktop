@@ -115,7 +115,10 @@ func (f *Fixer) reply(data []byte, inward any, addrs []netip.Addr) {
 		ttl = 60
 	}
 	answer := BuildResponse(q.Payload, q.Question, addrs, ttl)
-	if err := f.Send(capture.Packet{Data: q.Reply(answer), Reinject: inward}); err == nil {
-		f.answered.Add(1)
+	// Счётчик растёт до отправки: получатель ответа может сразу спросить
+	// Stats, а неудачная отправка его откатывает.
+	f.answered.Add(1)
+	if err := f.Send(capture.Packet{Data: q.Reply(answer), Reinject: inward}); err != nil {
+		f.answered.Add(-1)
 	}
 }
