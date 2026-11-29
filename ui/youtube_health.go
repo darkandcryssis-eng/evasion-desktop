@@ -22,6 +22,7 @@ type YouTubeHealthView struct {
 	Profile       string         `json:"profile"`
 	Route         string         `json:"route,omitempty"`
 	CheckedAt     string         `json:"checkedAt"`
+	HealthyAt     string         `json:"healthyAt,omitempty"`
 	Switches      int            `json:"switches"`
 	Rollbacks     int            `json:"rollbacks"`
 	Failures      int            `json:"failures"`
@@ -40,6 +41,7 @@ func sanitizeYouTubeHealth(v YouTubeHealthView) YouTubeHealthView {
 		v.Route = ""
 	}
 	v.CheckedAt = reportTime(v.CheckedAt)
+	v.HealthyAt = reportTime(v.HealthyAt)
 	v.Switches = max(0, min(1000000, v.Switches))
 	v.Rollbacks = max(0, min(1000000, v.Rollbacks))
 	v.Failures = max(0, min(1000000, v.Failures))
@@ -77,6 +79,7 @@ func readYouTubeHealth(base string, pid int, running bool, now time.Time) YouTub
 		PID           int            `json:"pid"`
 		At            time.Time      `json:"at"`
 		CheckedAt     time.Time      `json:"checkedAt"`
+		HealthyAt     time.Time      `json:"healthyAt"`
 		Phase         string         `json:"phase"`
 		Profile       string         `json:"profile"`
 		Route         string         `json:"route"`
@@ -94,6 +97,11 @@ func readYouTubeHealth(base string, pid int, running bool, now time.Time) YouTub
 			return ""
 		}
 		return raw.CheckedAt.UTC().Format(time.RFC3339Nano)
+	}(), HealthyAt: func() string {
+		if raw.HealthyAt.IsZero() {
+			return ""
+		}
+		return raw.HealthyAt.UTC().Format(time.RFC3339Nano)
 	}(), Switches: raw.Switches, Rollbacks: raw.Rollbacks, Failures: raw.Failures, MediaObserved: raw.MediaObserved, Checks: raw.Checks})
 }
 func (a *App) youTubeHealth() YouTubeHealthView {

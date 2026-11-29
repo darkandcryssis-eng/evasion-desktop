@@ -66,3 +66,29 @@ func TestYouTubeHealthKeepsOnlyKnownDNSReasons(t *testing.T) {
 		t.Fatalf("Unexpected DNS diagnostics: %+v", v)
 	}
 }
+
+// Автоподбор может мигать между «unavailable» и «healthy»: сторож видит срез и
+// без времени последней успешной проверки слал бы ложный отчёт «не работает».
+func TestYouTubeUnavailableRightAfterHealthyIsNotABreakage(t *testing.T) {
+	base := t.TempDir()
+	os.Mkdir(filepath.Join(base, "state"), 0700)
+	now := time.Now().UTC()
+	write := func(healthyAt time.Time) YouTubeHealthView {
+		raw := map[string]any{"pid": 7, "at": now, "phase": "unavailable", "profile": "fake-multisplit", "mediaObserved": true}
+		if !healthyAt.IsZero() {
+			raw["healthyAt"] = healthyAt
+		}
+		b, _ := json.Marshal(raw)
+		os.WriteFile(filepath.Join(base, "state", "youtube-health.json"), b, 0600)
+		return readYouTubeHealth(base, 7, true, now)
+	}
+	if v := write(now.Add(-40 * time.Second)); v.Phase != "unavailable" || !youTubeRecentlyHealthy(v, now) {
+		t.Fatalf("recent success must keep the watcher quiet: %+v", v)
+	}
+	if v := write(now.Add(-5 * time.Minute)); youTubeRecentlyHealthy(v, now) {
+		t.Fatalf("an old success must not hide a real breakage: %+v", v)
+	}
+	if v := write(time.Time{}); youTubeRecentlyHealthy(v, now) || v.HealthyAt != "" {
+		t.Fatalf("no success yet means no grace: %+v", v)
+	}
+}

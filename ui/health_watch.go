@@ -105,8 +105,9 @@ func (a *App) healthSample(ctx context.Context, lastTG **telegramCounters) healt
 	wg.Wait()
 
 	// YouTube: движок сам проверяет видеосервер; «unavailable» значит, что ни
-	// один проверенный способ не помог.
-	if yt := a.youTubeHealth(); yt.Phase == "unavailable" {
+	// один проверенный способ не помог. Если за последние youtubeHealthyGrace
+	// проверки проходили, состояние лишь мигает — это не поломка.
+	if yt := a.youTubeHealth(); yt.Phase == "unavailable" && !youTubeRecentlyHealthy(yt, s.At) {
 		fail("youtube", "проверенные способы обхода не помогли (phase=unavailable, профиль "+yt.Profile+")")
 	}
 
@@ -138,4 +139,13 @@ func healthCheckFailed(r netcheck.Result) string {
 		return ""
 	}
 	return strings.ToUpper(last.ID) + ": " + last.Code + " — " + last.Detail
+}
+
+// youtubeHealthyGrace — сколько после последней успешной проверки YouTube
+// «unavailable» не считается поломкой.
+const youtubeHealthyGrace = 2 * time.Minute
+
+func youTubeRecentlyHealthy(yt YouTubeHealthView, now time.Time) bool {
+	at, err := time.Parse(time.RFC3339Nano, yt.HealthyAt)
+	return err == nil && now.Sub(at) < youtubeHealthyGrace && !at.After(now.Add(time.Minute))
 }

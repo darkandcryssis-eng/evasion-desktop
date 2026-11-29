@@ -38,7 +38,10 @@ type youtubeCheck struct {
 	DNS    string `json:"dns,omitempty"`
 }
 type youtubeHealth struct {
-	CheckedAt     time.Time      `json:"checkedAt"`
+	CheckedAt time.Time `json:"checkedAt"`
+	// HealthyAt — когда все три проверки прошли в последний раз. По нему сторож
+	// не считает YouTube сломанным, пока состояние лишь мигает между проверками.
+	HealthyAt     time.Time      `json:"healthyAt,omitempty"`
 	PID           int            `json:"pid"`
 	At            time.Time      `json:"at"`
 	Phase         string         `json:"phase"`
@@ -57,8 +60,13 @@ type youtubeLease struct {
 }
 
 const (
-	youtubeRetryDelay       = 200 * time.Millisecond
-	youtubeRetryTimeout     = 1500 * time.Millisecond
+	youtubeRetryDelay = 200 * time.Millisecond
+	// youtubeRetryTimeout — бюджет повторной проверки после неудачи: TCP, TLS и
+	// ответ всех трёх адресов. 1,5 с не хватало медленным видеосерверам: повтор
+	// обрывался по собственному тайм-ауту, автоподбор считал YouTube сломанным,
+	// перебирал профили и переключал живой трафик, хотя видео шло. 4 с — столько
+	// же, сколько даётся самому TLS-рукопожатию.
+	youtubeRetryTimeout     = 4 * time.Second
 	youtubeActivityInterval = 5 * time.Second
 	youtubeActiveInterval   = 10 * time.Second
 	youtubeWarmMaxAge       = 7 * 24 * time.Hour
@@ -567,6 +575,7 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 	a.state.CheckedAt = time.Now().UTC()
 	a.checkedShape[shape] = true
 	if youtubeHealthy(checks) {
+		a.state.HealthyAt = time.Now().UTC()
 		a.consecutive = 0
 		a.failureByShape[shape] = 0
 		a.state.Failures = max(a.failureByShape[0], a.failureByShape[1])
@@ -675,6 +684,7 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		a.state.Profile = name
 		a.state.Checks = verified
 		a.state.CheckedAt = time.Now().UTC()
+		a.state.HealthyAt = a.state.CheckedAt
 		a.state.Switches++
 		a.consecutive = 0
 		a.failureByShape = [2]int{}
