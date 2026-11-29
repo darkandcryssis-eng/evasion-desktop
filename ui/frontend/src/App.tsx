@@ -9,13 +9,13 @@ import { Boundary, Button, Dialog, Icon, Tips, type IconName } from "./ui";
 import { HomeScreen, telegramMode } from "./screens/Home";
 import { DiagnosticsScreen, GamesScreen, ServicesScreen, SettingsScreen, TelegramScreen } from "./screens/Pages";
 import { MusicScreen } from "./screens/MusicScreen";
+import { ToolPage, ToolsScreen, toolPages } from "./screens/ToolsScreen";
 import type { Page, Theme } from "./types";
 import { setTrayHidden, watchWindowActivity } from "./windowActivity";
 
 const pages: { id: Page; title: string; icon: IconName }[] = [
   { id: "home", title: "Главная", icon: "home" }, { id: "services", title: "Сервисы", icon: "layers" },
-  { id: "telegram", title: "Telegram", icon: "send" }, { id: "games", title: "Игры", icon: "game" }, { id: "music", title: "Музыка", icon: "music" },
-  { id: "diagnostics", title: "Диагностика", icon: "pulse" }, { id: "settings", title: "Настройки", icon: "settings" },
+  { id: "tools", title: "Инструменты", icon: "tools" }, { id: "settings", title: "Настройки", icon: "settings" },
 ];
 const storedFlag = (key: string, fallback: boolean) => { const value = readPreference(key); return value === null ? fallback : value === "true"; };
 
@@ -102,10 +102,11 @@ export default function App() {
   const renderPage = () => {
     switch (page) {
       case "services": return <ServicesScreen state={engine.state} />;
-      case "games": return <GamesScreen onNavigate={setPage} />;
-      case "music": return <MusicScreen />;
-      case "telegram": return <TelegramScreen state={engine.state?.telegram} onRefresh={engine.refresh} />;
-      case "diagnostics": return <DiagnosticsScreen state={engine.state} />;
+      case "tools": return <ToolsScreen state={engine.state} onOpen={setPage} />;
+      case "games": return <ToolPage onBack={() => setPage("tools")}><GamesScreen onNavigate={setPage} /></ToolPage>;
+      case "music": return <ToolPage onBack={() => setPage("tools")}><MusicScreen /></ToolPage>;
+      case "telegram": return <ToolPage onBack={() => setPage("tools")}><TelegramScreen state={engine.state?.telegram} onRefresh={engine.refresh} /></ToolPage>;
+      case "diagnostics": return <ToolPage onBack={() => setPage("tools")}><DiagnosticsScreen state={engine.state} /></ToolPage>;
       case "settings": return <SettingsScreen motion={motion} startup={startup} onMotion={setMotion} onStartup={setStartup} baseDir={engine.state?.baseDir} />;
       default: return <HomeScreen engine={engine} motion={motion} onConnect={requestConnect} />;
     }
@@ -157,7 +158,7 @@ function Navigation({ page, onChange }: { page: Page; onChange: (p: Page) => voi
     <nav className="nav" aria-label="Разделы приложения" ref={root}>
       {box && <span className="nav__marker" style={{ transform: `translateX(${box.left}px)`, width: box.width }} aria-hidden="true" />}
       {pages.map((p) => (
-        <button key={p.id} type="button" className="nav__item" aria-label={p.title} data-tip={p.id === "settings" && update ? "Настройки · доступно обновление" : p.title} aria-current={page === p.id ? "page" : undefined} onClick={() => onChange(p.id)}>
+        <button key={p.id} type="button" className="nav__item" aria-label={p.title} data-tip={p.id === "settings" && update ? "Настройки · доступно обновление" : p.title} aria-current={page === p.id || (p.id === "tools" && toolPages.includes(page)) ? "page" : undefined} onClick={() => onChange(p.id)}>
           <Icon name={p.icon} size={18} fill={page === p.id} /><span className="nav__label">{p.title}</span>
           {p.id === "settings" && update && <span className="nav__alert" aria-label="Доступно обновление">!</span>}
         </button>

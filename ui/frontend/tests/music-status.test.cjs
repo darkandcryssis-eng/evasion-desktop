@@ -12,3 +12,4 @@ test("working shows success and offers pause",()=>{const s=musicStatus(view());a
 test("unreachable list is explained while working",()=>assert.match(musicStatus(view({},{reachable:false})).note,/GitHub/));
 test("non-desktop systems are not offered the module",()=>assert.equal(musicStatus(view({available:false})).action,""));
 test("played time is human",()=>{const now=Date.UTC(2026,10,29,12,0);assert.equal(playedAgo(now-20000,now),"только что");assert.equal(playedAgo(now-5*60000,now),"5 мин назад");});
+test("found client is mentioned before the module starts",()=>assert.match(musicStatus(view({enabled:false,running:false,state:null,ymDir:"C:\\YandexMusic"})).note,/найдена/));

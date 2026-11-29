@@ -27,7 +27,8 @@ export function musicStatus(view: YandexMusicView | undefined): MusicStatus {
     "Evasion делает то же самое сам. Закроем F_ckCensor, уберём его из автозапуска и продолжим здесь — история и настройки сохранятся.", "closeStandalone", "Заменить F_ckCensor");
   const st = view.state;
   if (!view.enabled || !view.running || !st) return s("off", "neutral", "Выключено", "Музыка без цензуры выключена",
-    "Включите — Evasion сам найдёт Яндекс Музыку, поставит патч и перезапустит её.", "enable", "Включить");
+    view.ymDir ? "Яндекс Музыка найдена. Включите — Evasion поставит патч и перезапустит её."
+      : "Включите — Evasion сам найдёт Яндекс Музыку, поставит патч и перезапустит её.", "enable", "Включить");
   if (st.busy) return s("busy", "accent", "Подождите", capitalize(st.busy), "Яндекс Музыка закроется и запустится снова.", "", "", true);
   switch (st.patch) {
     case "noym": return s("noym", "warning", "Не найдена", "Яндекс Музыка не найдена",

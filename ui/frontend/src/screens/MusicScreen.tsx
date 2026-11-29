@@ -35,6 +35,8 @@ export function MusicScreen() {
   };
   const shown = error || view?.error || st?.error || "";
   const enabled = Boolean(view?.enabled && view.running);
+  // папка видна и до включения модуля: её ищет Evasion, не дожидаясь ядра
+  const ymDir = st?.ymDir || view?.ymDir || "";
 
   return (
     <div className="page-body">
@@ -87,8 +89,8 @@ export function MusicScreen() {
         <Row title="Плейлист для телефона" note="Кнопка со звёздочкой в «Мне нравится» и в альбомах собирает плейлист с версиями без цензуры — он играет и на телефоне." />
       </Glass>
 
-      <Disclosure icon="settings" title="Настройки музыки" note={st?.ymDir ? st.ymDir : "Папка Яндекс Музыки, патч, список замен"}>
-        <Row title="Папка Яндекс Музыки" note={<span className="path">{st?.ymDir || "Не найдена"}{st?.ymVersion ? ` · версия ${st.ymVersion}` : ""}</span>}>
+      <Disclosure icon="settings" title="Настройки музыки" note={ymDir || "Папка Яндекс Музыки, патч, список замен"}>
+        <Row title="Папка Яндекс Музыки" note={<span className="path">{ymDir || (view ? "Не найдена — установите Яндекс Музыку или укажите папку" : "Ищем…")}{st?.ymVersion ? ` · версия ${st.ymVersion}` : ""}</span>}>
           <div className="inline inline--tight">
             <Button kind="ghost" icon="folder" disabled={working} onClick={() => void act(() => api.yandexMusicSelectFolder())}>Указать</Button>
             {st?.settings.ymDir && <Button kind="ghost" disabled={working} onClick={() => void run("findYM")}>Искать сама</Button>}

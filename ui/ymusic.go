@@ -22,6 +22,7 @@ import (
 	"github.com/fitting-1c/evasion-ui/internal/fkc/ipc"
 	"github.com/fitting-1c/evasion-ui/internal/fkc/store"
 	"github.com/fitting-1c/evasion-ui/internal/fkc/winutil"
+	"github.com/fitting-1c/evasion-ui/internal/fkc/ym"
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -58,6 +59,9 @@ type YandexMusicView struct {
 	// State — состояние ядра F_ckCensor (fkcapp.State); nil, пока модуль ни разу не включали
 	State any    `json:"state"`
 	Repo  string `json:"repo"`
+	// YMDir — где найдена Яндекс Музыка, пока ядро не запущено (State == nil):
+	// вкладка показывает папку сразу, ещё до включения модуля.
+	YMDir string `json:"ymDir"`
 }
 
 func ymusicSettingsPath() string { return filepath.Join(dataDir(), "yandex-music.json") }
@@ -173,8 +177,43 @@ func (a *App) GetYandexMusic() YandexMusicView {
 	v.Standalone = v.Enabled && !v.Running && a.ymusic.err == errStandaloneFKC.Error()
 	if a.ymusic.core != nil {
 		v.State = a.ymusic.core.Snapshot()
+	} else if v.Available {
+		v.YMDir = detectYMDir()
 	}
 	return v
+}
+
+// detectYMDir ищет Яндекс Музыку так же, как ядро F_ckCensor, но без его запуска:
+// папка из настроек F_ckCensor (state.json, только чтение), иначе стандартные места.
+func detectYMDir() string {
+	var st struct {
+		Settings struct {
+			YMDir string `json:"ymDir"`
+		} `json:"settings"`
+	}
+	if b, err := os.ReadFile(filepath.Join(store.Dir(), "state.json")); err == nil {
+		_ = json.Unmarshal(b, &st)
+	}
+	if ym.Valid(st.Settings.YMDir) {
+		return st.Settings.YMDir
+	}
+	dir, _ := ym.FindDir()
+	return dir
+}
+
+// coreForAction — ядро для кнопок вкладки. Пока запущена отдельная программа
+// F_ckCensor, ядро не создаём: две копии писали бы в одни и те же файлы.
+func (a *App) coreForAction() (*fkcapp.App, error) {
+	a.ymusic.mu.Lock()
+	defer a.ymusic.mu.Unlock()
+	if a.ymusic.core == nil && !a.ymusic.running {
+		release, ok := acquireFKCInstance()
+		if !ok {
+			return nil, errStandaloneFKC
+		}
+		release()
+	}
+	return a.ymusic.ensureCore(a.ymusicShow), nil
 }
 
 // SetYandexMusicEnabled включает или выключает модуль. При включении сразу ставит
@@ -212,9 +251,10 @@ func (a *App) YandexMusicAction(action string) error {
 	if action == "closeStandalone" {
 		return a.closeStandaloneFKC()
 	}
-	a.ymusic.mu.Lock()
-	core := a.ymusic.ensureCore(a.ymusicShow)
-	a.ymusic.mu.Unlock()
+	core, err := a.coreForAction()
+	if err != nil {
+		return err
+	}
 	switch action {
 	case "toggle":
 		core.Toggle()
@@ -250,17 +290,19 @@ func (a *App) YandexMusicAction(action string) error {
 // YandexMusicSetting меняет настройку ядра: restartYM (перезапуск клиента после
 // патча) или metrics (анонимная статистика F_ckCensor).
 func (a *App) YandexMusicSetting(key string, value bool) error {
-	a.ymusic.mu.Lock()
-	core := a.ymusic.ensureCore(a.ymusicShow)
-	a.ymusic.mu.Unlock()
+	core, err := a.coreForAction()
+	if err != nil {
+		return err
+	}
 	return core.SetSetting(key, value)
 }
 
 // YandexMusicOpenReport открывает в Яндекс Музыке трек или альбом из карточки «спасибо».
 func (a *App) YandexMusicOpenReport(kind, id string) error {
-	a.ymusic.mu.Lock()
-	core := a.ymusic.ensureCore(a.ymusicShow)
-	a.ymusic.mu.Unlock()
+	core, err := a.coreForAction()
+	if err != nil {
+		return err
+	}
 	return core.OpenReport(kind, id)
 }
 
@@ -273,13 +315,14 @@ func (a *App) YandexMusicSelectFolder() (string, error) {
 	if runtime.GOOS == "darwin" {
 		title = "Приложение «Яндекс Музыка»"
 	}
+	core, err := a.coreForAction()
+	if err != nil {
+		return "", err
+	}
 	dir, err := wr.OpenDirectoryDialog(a.ctx, wr.OpenDialogOptions{Title: title})
 	if err != nil || dir == "" {
 		return "", err
 	}
-	a.ymusic.mu.Lock()
-	core := a.ymusic.ensureCore(a.ymusicShow)
-	a.ymusic.mu.Unlock()
 	return dir, core.SetYMDir(dir)
 }
 

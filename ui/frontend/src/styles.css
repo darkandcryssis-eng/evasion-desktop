@@ -424,6 +424,98 @@ select.field option { background: var(--tile-2); color: var(--ink); }
   .hero h1 { font-size: 30px; }
 }
 
+/* ═════════════ Инструменты: плитки, которые оживают при наведении ═════════════ */
+.page-body--wide { max-width: 980px; }
+.bento { display: grid; grid-template-columns: 1.7fr 1fr 1fr; gap: var(--gap); }
+.bento--row2 { grid-template-columns: 1.7fr 1fr 1fr; }
+.toolcard { position: relative; display: flex; flex-direction: column; min-width: 0; padding: 6px; text-align: left; border-radius: var(--r-xl); background: var(--tile); color: var(--ink); overflow: hidden; isolation: isolate;
+  transition: transform .7s var(--glide), box-shadow .7s var(--glide), background .6s var(--swift); }
+.toolcard::after { content: ""; position: absolute; inset: auto -20% -60% -20%; height: 90%; z-index: -1; background: radial-gradient(closest-side, var(--accent-glow), transparent); opacity: 0; transform: translateY(20px); transition: opacity .8s var(--glide), transform .8s var(--glide); }
+.toolcard:hover, .toolcard:focus-visible { transform: translateY(-3px); box-shadow: 0 22px 50px rgba(0, 0, 0, .35); }
+.toolcard:hover::after, .toolcard:focus-visible::after { opacity: .55; transform: none; }
+.toolcard:active { transform: translateY(-1px) scale(.995); }
+.toolcard__head { position: relative; display: grid; gap: 4px; padding: 16px 18px 18px; border-radius: calc(var(--r-xl) - 6px); background: linear-gradient(180deg, transparent 10%, var(--accent-soft)), var(--tile-lit); }
+.toolcard__title { display: inline-flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+.toolcard__title svg { color: var(--accent); transition: transform .6s var(--spring); }
+.toolcard:hover .toolcard__title svg { transform: scale(1.15) rotate(-6deg); }
+.toolcard__sub { font-size: 12px; color: var(--ink-2); line-height: 1.45; }
+.toolcard__badge { margin-top: 8px; }
+.toolcard__art { position: relative; flex: 1; min-height: 150px; display: grid; place-items: center; overflow: hidden; }
+.toolcard__go { position: absolute; right: 16px; top: 16px; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--raise); color: var(--ink-2); opacity: 0; transform: translateX(-6px); transition: opacity .5s, transform .6s var(--spring); }
+.toolcard:hover .toolcard__go, .toolcard:focus-visible .toolcard__go { opacity: 1; transform: none; }
+
+/* Telegram — большая плитка с бегущими строками */
+.toolcard--hero { padding: 0; background: radial-gradient(120% 90% at 85% 110%, var(--accent-glow), transparent 60%), linear-gradient(160deg, var(--tile) 30%, var(--tile-lit)); min-height: 330px; }
+.toolcard--hero .toolcard__head { background: none; padding: 26px 28px 6px; }
+.toolcard--hero .toolcard__title { font-size: 34px; font-weight: 600; letter-spacing: -.03em; line-height: 1.05; }
+.toolcard--hero .toolcard__sub { font-size: 13px; }
+.marquee { position: relative; width: 100%; align-self: end; padding: 8px 0 26px; -webkit-mask-image: linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent); mask-image: linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent); }
+.marquee__row { overflow: hidden; }
+.marquee__track { display: flex; gap: 10px; width: max-content; animation: marquee 26s linear infinite; }
+.marquee__track--slow { animation-duration: 34s; animation-direction: reverse; }
+.chip-xl { flex: none; padding: 12px 20px; border-radius: 18px; font-size: 21px; font-weight: 500; letter-spacing: -.015em; color: var(--ink-2); background: var(--raise); white-space: nowrap; }
+.chip-sm { flex: none; padding: 6px 12px; border-radius: 999px; font-size: 12px; color: var(--ink-3); background: var(--raise); white-space: nowrap; }
+.marquee__ruler { height: 18px; margin: 4px 0; background: repeating-linear-gradient(90deg, var(--line-2) 0 1px, transparent 1px 12px); -webkit-mask-image: linear-gradient(transparent 35%, #000 35%, #000 65%, transparent 65%); mask-image: linear-gradient(transparent 35%, #000 35%, #000 65%, transparent 65%); }
+@keyframes marquee { to { transform: translateX(-50%); } }
+
+/* Музыка — список треков, который прокручивается под маркером */
+.picker { position: relative; width: 100%; height: 102px; padding-left: 34px; overflow: hidden; -webkit-mask-image: linear-gradient(transparent, #000 34%, #000 66%, transparent); mask-image: linear-gradient(transparent, #000 34%, #000 66%, transparent); }
+.picker__list { display: grid; animation: picker-roll 9s var(--glide) infinite; }
+.picker__item { height: 34px; display: block; line-height: 34px; padding-right: 112px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 20px; font-weight: 500; letter-spacing: -.015em; color: var(--ink); }
+.picker__mark { position: absolute; left: 12px; top: 34px; height: 34px; display: grid; place-items: center; color: var(--accent); z-index: 1; }
+.picker__swap { position: absolute; right: 12px; top: 41px; display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--ink-3); z-index: 1; }
+.picker__swap s { opacity: .7; }
+.picker__swap b { font-weight: 600; color: var(--solid-ink); background: var(--solid); padding: 2px 7px; border-radius: 999px; }
+@keyframes picker-roll { 0.00%,11.67% { transform: translateY(0px); } 16.67%,28.33% { transform: translateY(-34px); } 33.33%,45.00% { transform: translateY(-68px); } 50.00%,61.67% { transform: translateY(-102px); } 66.67%,78.33% { transform: translateY(-136px); } 83.33%,95.00% { transform: translateY(-170px); } 100% { transform: translateY(-204px); } }
+
+/* Игры — пинг, который бежит ровно, с метками всплесков */
+.pulse-line { width: 100%; height: 120px; -webkit-mask-image: linear-gradient(90deg, transparent, #000 15%, #000 85%, transparent); mask-image: linear-gradient(90deg, transparent, #000 15%, #000 85%, transparent); }
+.pulse-line svg { width: 200%; height: 100%; overflow: visible; }
+.pulse-line path { fill: none; stroke: var(--ink-3); stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.pulse-line circle { fill: var(--ink); animation: blip 1.6s var(--swift) infinite; transform-box: fill-box; transform-origin: center; }
+.pulse-line__track { animation: pulse-scroll 7s linear infinite; }
+.toolcard:hover .pulse-line path { stroke: var(--accent); }
+@keyframes pulse-scroll { to { transform: translateX(-400px); } }
+@keyframes blip { 50% { transform: scale(1.6); opacity: .6; } }
+
+/* Быстрые действия */
+.toolcard--small { padding: 18px 20px 20px; gap: 6px; min-height: 104px; background: linear-gradient(180deg, transparent 40%, var(--accent-soft)), var(--tile); }
+.toolcard--small:disabled { opacity: .7; transform: none; }
+.tools__notice { margin: 0; padding: 12px 16px; border-radius: var(--r-md); background: var(--well); color: var(--ink-2); font-size: 12.5px; }
+
+/* Возврат из раздела к плиткам */
+.tool-back { max-width: 880px; margin: 0 auto 6px; }
+.tool-back__btn { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 14px 0 11px; border-radius: 999px; background: var(--raise); color: var(--ink-2); font-size: 12.5px; font-weight: 500; transition: background .4s, color .4s; }
+.tool-back__btn svg { transform: rotate(180deg); transition: transform .5s var(--spring); }
+.tool-back__btn:hover { color: var(--ink); background: var(--raise-2); }
+.tool-back__btn:hover svg { transform: rotate(180deg) translateX(3px); }
+
+/* Диагностика — широкая плитка: проверка бежит по сервисам сверху вниз */
+.toolcard--wide { flex-direction: row; min-height: 168px; }
+.toolcard--wide .toolcard__head { flex: 1.1; align-content: start; }
+.toolcard--wide .toolcard__art { flex: 1; min-height: 0; }
+.toolcard--wide .toolcard__go { display: none; }
+.scan { position: relative; width: 100%; display: grid; gap: 6px; padding: 0 14px; }
+.scan__row { position: relative; display: flex; align-items: center; gap: 9px; height: 26px; padding: 0 10px; border-radius: 9px; font-size: 12.5px; font-weight: 500; color: var(--ink-2); background: var(--raise); }
+.scan__row i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); opacity: .5; }
+.scan__row b { margin-left: auto; font-size: 11px; font-weight: 600; color: var(--accent); opacity: 0; }
+.scan__row { animation: scan-row 3.6s var(--swift) infinite backwards; }
+.scan__beam { position: absolute; left: 8px; right: 8px; top: 0; height: 26px; border-radius: 9px; background: linear-gradient(90deg, transparent, var(--accent-soft), transparent); box-shadow: 0 0 24px var(--accent-soft); animation: scan-beam 3.6s var(--glide) infinite; opacity: 0; }
+@keyframes scan-row { 0%, 8% { color: var(--ink-2); } 14%, 88% { color: var(--ink); } 100% { color: var(--ink-2); } }
+.toolcard:is(:hover, :focus-visible) .scan__row i { animation: scan-dot 3.6s var(--swift) infinite backwards; animation-delay: inherit; }
+.toolcard:is(:hover, :focus-visible) .scan__row b { animation: scan-ok 3.6s var(--swift) infinite backwards; animation-delay: inherit; }
+@keyframes scan-dot { 0%, 8% { background: var(--ink-3); opacity: .5; box-shadow: none; } 14%, 88% { background: var(--accent); opacity: 1; box-shadow: 0 0 10px var(--accent); } 100% { opacity: .5; } }
+@keyframes scan-ok { 0%, 8% { opacity: 0; transform: translateX(-4px); } 14%, 88% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+@keyframes scan-beam { 0% { opacity: 0; transform: translateY(0); } 8% { opacity: 1; } 55% { opacity: 1; transform: translateY(96px); } 62%, 100% { opacity: 0; transform: translateY(96px); } }
+
+/* Анимации стоят на паузе и идут, только пока на плитку навели (или она в фокусе).
+   Селекторы сильнее одиночных классов: сокращённое animation выше паузу не сбрасывает. */
+.toolcard :is(.marquee__track, .picker__list, .pulse-line__track, .pulse-line circle, .scan__row, .scan__beam) { animation-play-state: paused; }
+.toolcard:is(:hover, :focus-visible) :is(.marquee__track, .picker__list, .pulse-line__track, .pulse-line circle, .scan__row, .scan__beam) { animation-play-state: running; }
+
+@media (max-width: 860px) { .bento, .bento--row2 { grid-template-columns: 1fr 1fr; } .bento__hero, .toolcard--wide { grid-column: 1 / -1; } }
+@media (max-width: 600px) { .bento, .bento--row2 { grid-template-columns: 1fr; } .toolcard--wide { flex-direction: column; } }
+
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } .boot { display: none; } }
 :root[data-motion="reduced"] *, :root[data-motion="reduced"] *::before, :root[data-motion="reduced"] *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 :root[data-motion="reduced"] .boot { display: none; }

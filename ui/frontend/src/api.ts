@@ -210,7 +210,7 @@ export type YMState = {
   nowPlaying: YMNowPlaying | null; stats: { total: number; failed: number; today: number }; history: YMHistoryItem[];
   settings: { enabled: boolean; restartYM: boolean; metrics: boolean; ymDir: string }; thanks: YMThanks | null; repoUrl: string; donateUrl: string;
 };
-export type YandexMusicView = { available: boolean; enabled: boolean; running: boolean; standalone: boolean; error: string; state: YMState | null; repo: string };
+export type YandexMusicView = { available: boolean; enabled: boolean; running: boolean; standalone: boolean; error: string; state: YMState | null; repo: string; ymDir?: string };
 export type YMAction = "toggle" | "install" | "remove" | "restartYM" | "reloadList" | "clearHistory" | "dismissError" | "findYM" | "thanksSeen" | "thanksHide" | "closeStandalone";
 const normYM = (v: YandexMusicView): YandexMusicView => {
   const st = v?.state;
