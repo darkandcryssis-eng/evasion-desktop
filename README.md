@@ -1,3 +1,7 @@
+
+
+https://github.com/user-attachments/assets/37a27351-3386-4c18-a6b2-18c3975ca22a
+
 <p align="center">
   <img src="docs/readme/banner.png" alt="Evasion: Discord, YouTube, Instagram и Telegram без VPN, Яндекс Музыка без цензуры, игры" width="100%">
 </p>
