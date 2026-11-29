@@ -108,7 +108,7 @@ export default function App() {
       case "telegram": return <ToolPage onBack={() => setPage("tools")}><TelegramScreen state={engine.state?.telegram} onRefresh={engine.refresh} /></ToolPage>;
       case "diagnostics": return <ToolPage onBack={() => setPage("tools")}><DiagnosticsScreen state={engine.state} /></ToolPage>;
       case "settings": return <SettingsScreen motion={motion} startup={startup} onMotion={setMotion} onStartup={setStartup} baseDir={engine.state?.baseDir} />;
-      default: return <HomeScreen engine={engine} motion={motion} onConnect={requestConnect} />;
+      default: return <HomeScreen engine={engine} motion={motion} onConnect={requestConnect} onNavigate={setPage} />;
     }
   };
   return (

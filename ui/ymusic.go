@@ -30,7 +30,7 @@ import (
 const fkcVersion = "v2.3.9+evasion"
 
 // errStandaloneFKC — отдельная программа F_ckCensor уже запущена и держит связь с патчем.
-var errStandaloneFKC = errors.New("уже запущена отдельная программа F_ckCensor — закройте её, чтобы Evasion взял работу на себя")
+var errStandaloneFKC = errors.New("запущена другая программа подмены треков в Яндекс Музыке — закройте её, чтобы Evasion взял работу на себя")
 
 type ymusicSettings struct {
 	Enabled bool `json:"enabled"`
@@ -330,7 +330,7 @@ func (a *App) YandexMusicSelectFolder() (string, error) {
 // автозапуска и включает модуль в Evasion: работу берёт на себя Evasion.
 func (a *App) closeStandaloneFKC() error {
 	if err := killStandaloneFKC(); err != nil {
-		return fmt.Errorf("не удалось закрыть F_ckCensor: %w — закройте его через значок в трее", err)
+		return fmt.Errorf("не удалось закрыть другую программу подмены треков: %w — закройте её через значок в трее", err)
 	}
 	_ = winutil.SetAutostart(false)
 	if _, err := a.SetYandexMusicEnabled(true); err != nil {

@@ -134,7 +134,7 @@ func AfterPatch(app string) error {
 }
 
 // ErrNoAppManagement — macOS не даёт менять другое приложение без разрешения.
-var ErrNoAppManagement = errors.New("macOS не даёт изменить Яндекс Музыку: разрешите F_ckCensor " +
+var ErrNoAppManagement = errors.New("macOS не даёт изменить Яндекс Музыку: разрешите Evasion " +
 	"«Управление приложениями» — Системные настройки → Конфиденциальность и безопасность → " +
 	"Управление приложениями, затем повторите")
 

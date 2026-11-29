@@ -549,6 +549,11 @@ func runIntercept(opts interceptOptions) error {
 		monitor := newYouTubeRecovery(youtube, cfg, defaultStateDir)
 		monitor.log = logger
 		monitor.paused = engine.Transparent
+		// Провайдер не отдаёт адреса YouTube через свой DNS — подменяем ответы
+		// адресами из DNS-over-HTTPS (включается только при такой поломке).
+		dnsFix := &youtubeDNSFix{ctx: ctx, logger: logger}
+		defer dnsFix.close()
+		monitor.onDNSBlocked = dnsFix.enable
 		if youtubeProfile != "" {
 			yt, err := startYouTubeTunnel(ctx, youtubeProfile, "", defaultYouTubeTunnelListen, defaultStateDir, true, false, logger)
 			if err != nil {

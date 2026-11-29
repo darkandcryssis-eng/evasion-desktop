@@ -43,3 +43,12 @@ func (a Address) WithFinalTCPChecksums() any {
 	a[flagsOffset] |= (1 << 5) | (1 << 6)
 	return a
 }
+
+// Inbound — адрес для инъекции собранного ответа на перехваченный исходящий
+// пакет: тот же интерфейс, направление «входящий». Контрольные суммы IP и UDP
+// ответа уже посчитаны, WinDivert их не трогает.
+func (a Address) Inbound() any {
+	a[flagsOffset] &^= flagOutbound
+	a[flagsOffset] |= (1 << 5) | (1 << 7)
+	return a
+}

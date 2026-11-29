@@ -9,7 +9,7 @@
         { name: 'FkCensorData', url: 'https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/list_v2.json' },
     ];
     const SYNC_MS  = 10 * 60 * 1000;
-    const APP_SYNC_MS = 2000;        // обмен с программой F_ckCensor
+    const APP_SYNC_MS = 2000;        // обмен с программой (Evasion)
     const RECHECK_MS  = 60 * 1000;   // повторная проверка хранилища замен после ошибки
     // Версия аддона FckCensor, формат данных которой мы понимаем.
     // Источники из list_v2.json помечены supportedVersions относительно неё.
@@ -339,7 +339,7 @@
         const g = githubParts(list.url);
         if (!g) return null;
         const known = listShas[list.url];
-        const headers = { Accept: 'application/vnd.github.sha', 'User-Agent': 'F_ckCensor' };
+        const headers = { Accept: 'application/vnd.github.sha', 'User-Agent': 'Evasion' };
         if (known) headers['If-None-Match'] = known.etag;
         try {
             const r = await netGet('https://api.github.com/repos/' + g.owner + '/' + g.repo + '/commits/' + g.branch, headers);
@@ -906,7 +906,7 @@
             downloadUrl: 'data:text/plain;charset=utf-8,' + encodeURIComponent(body),
             // lyricId 0 — клиент не шлёт Яндексу просмотр текста, которого у Яндекса нет
             lyricId: 0, externalLyricId: '', writers: [],
-            major: { id: 0, name: 'F_ckCensor', prettyName: 'F_ckCensor' },
+            major: { id: 0, name: 'Evasion', prettyName: 'Evasion' },
         };
         return fakeJsonResponse(url, raw ? res : { invocationInfo: {}, result: res });
     }
@@ -1039,7 +1039,7 @@
         if (path[0] === 'tracks' && path[1] && isCustomId(path[1])) {
             const id = path[1].split(':')[0];
             if (path.length === 2) out.fake = fakeJsonResponse(url, wrap([customTrackDto(id)].filter(Boolean)));
-            else out.fake = fakeJsonResponse(url, { error: { name: 'not-found', message: 'F_ckCensor: свой трек' } }, 404);
+            else out.fake = fakeJsonResponse(url, { error: { name: 'not-found', message: 'Evasion: свой трек' } }, 404);
             return out;
         }
 
@@ -2037,7 +2037,7 @@
             if (badge) badge.remove();
             return;
         }
-        if (!badge) badge = makeBadge('Трек был подменён F_ckCensor');
+        if (!badge) badge = makeBadge('Трек был подменён Evasion');
         // После названия и родных меток, но перед кнопкой меню в плеере
         const children = [...title.children].filter((c) => c !== badge);
         const options = children.slice(1).find((c) => c.tagName === 'DIV');
@@ -2087,14 +2087,14 @@
             const meta = header && header.querySelector('[class*="PageHeaderAlbumMeta_meta__"]');
             // у названия значка нет, когда есть строка с исполнителем — он стоит там
             if (header) header.querySelectorAll('[class*="PageHeaderTitle_stickyTitle__"]')
-                .forEach((t) => updateHeaderTitle(t, spoofed && !meta, 'Альбом был подменён F_ckCensor'));
-            if (meta && !hasAddonBadge(header)) updateHeaderMeta(meta, spoofed, 'Альбом был подменён F_ckCensor');
+                .forEach((t) => updateHeaderTitle(t, spoofed && !meta, 'Альбом был подменён Evasion'));
+            if (meta && !hasAddonBadge(header)) updateHeaderMeta(meta, spoofed, 'Альбом был подменён Evasion');
         }
         if (location.pathname.startsWith('/artist')) {
             const artistId = params.get('artistId');
             const spoofed = enabled && (!!m.artists[artistId] || insertionsFor(artistId, 'tracks').length + insertionsFor(artistId, 'albums').length > 0);
             document.querySelectorAll('[class*="ArtistPage_header__"] [class*="PageHeaderTitle_stickyTitle__"]')
-                .forEach((t) => updateHeaderTitle(t, spoofed, 'Исполнитель был подменён F_ckCensor'));
+                .forEach((t) => updateHeaderTitle(t, spoofed, 'Исполнитель был подменён Evasion'));
         }
     }
 
@@ -4265,7 +4265,7 @@
     function postToApp(path, body) {
         return new Promise((resolve, reject) => {
             const info = readIpcInfo();
-            if (!info) return reject(new Error('F_ckCensor не запущен'));
+            if (!info) return reject(new Error('Evasion не запущен'));
             const data = Buffer.from(JSON.stringify(body));
             const req = require('http').request({
                 host: '127.0.0.1', port: info.port, path, method: 'POST', timeout: 3000,
@@ -4478,7 +4478,7 @@
                 nowPlaying,
                 events: report,
             });
-            if (!syncOk) log('связь с F_ckCensor есть, подмена', res.enabled ? 'включена' : 'на паузе');
+            if (!syncOk) log('связь с Evasion есть, подмена', res.enabled ? 'включена' : 'на паузе');
             syncOk = true;
             enabledByApp = res.enabled === true;
             pendingLikeOps.splice(0, likeOps.length);
@@ -4495,11 +4495,11 @@
             }
             // в программе нажали «обновить список замен» — не ждём 10 минут
             if (res.reloadList && res.reloadList > listLoadedAt && !listLoading) {
-                log('обновляю списки по просьбе F_ckCensor');
+                log('обновляю списки по просьбе Evasion');
                 reloadLists(true);
             }
         } catch(e) {
-            if (syncOk !== false) log('нет связи с F_ckCensor:', e.message);
+            if (syncOk !== false) log('нет связи с Evasion:', e.message);
             syncOk = false;
             enabledByApp = false;
         }

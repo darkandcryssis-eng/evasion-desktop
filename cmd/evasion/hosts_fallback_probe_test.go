@@ -126,3 +126,18 @@ func TestSelectHealthyTransportFallbackProbesEntriesConcurrently(t *testing.T) {
 		t.Fatalf("unavailable = %+v", unavailable)
 	}
 }
+
+// Журнал смены адреса называет группу по первому домену и показывает «было → стало».
+func TestTransportFallbackDiffAndSchedule(t *testing.T) {
+	a := config.TransportFallback{Entries: []config.TransportFallbackEntry{{SafeIP: "192.0.2.1", Domains: []string{"gateway.example.org"}}, {SafeIP: "192.0.2.5", Domains: []string{"cdn.example.org"}}}}
+	b := config.TransportFallback{Entries: []config.TransportFallbackEntry{{SafeIP: "192.0.2.2", Domains: []string{"gateway.example.org"}}, {SafeIP: "192.0.2.5", Domains: []string{"cdn.example.org"}}}}
+	if got := transportFallbackDiff(a, b); got != "gateway.example.org: 192.0.2.1 → 192.0.2.2" {
+		t.Fatalf("diff = %q", got)
+	}
+	if transportFallbackDiff(a, a) != "" {
+		t.Fatal("одинаковый выбор дал разницу")
+	}
+	if transportFallbackNextCheck(1) != transportFallbackConfirmCheck || transportFallbackNextCheck(2) != transportFallbackCheckInterval {
+		t.Fatal("после первой проверки должна идти подтверждающая, дальше — обычный интервал")
+	}
+}

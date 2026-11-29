@@ -5,7 +5,7 @@ import { api, type AppState, type GameFilterView, type YandexMusicView } from ".
 import { gameStatus } from "../gameStatus";
 import { usePoll } from "../hooks";
 import { musicStatus } from "../musicStatus";
-import { Badge, Icon, type IconName, type Tone } from "../ui";
+import { Badge, Icon, PageHead, type IconName, type Tone } from "../ui";
 import type { Page } from "../types";
 
 export const toolPages: Page[] = ["telegram", "games", "music", "diagnostics"];
@@ -34,9 +34,10 @@ export function ToolsScreen({ state, onOpen }: { state: AppState | null; onOpen:
 
   return (
     <div className="page-body page-body--wide tools">
+      <PageHead kicker="Инструменты" title="Всё под рукой" note="Telegram, игры, музыка и проверка связи. Наведите на плитку, чтобы оживить её, нажмите — чтобы открыть раздел." />
 
-      <div className="bento">
-        <Tool className="bento__hero" onOpen={() => onOpen("telegram")} label="Открыть Telegram"
+      <div className="toolgrid">
+        <Tool className="toolgrid__hero" onOpen={() => onOpen("telegram")} label="Открыть Telegram"
           title="Telegram" sub="Прокси и звонки через обход" badge={tgOn ? "Прокси работает" : "Выключен"} tone={tgOn ? "success" : "neutral"} hero>
           <div className="marquee" aria-hidden="true">
             <div className="marquee__row"><div className="marquee__track">{[...tgTop, ...tgTop].map((t, i) => <span key={i} className="chip-xl">{t}</span>)}</div></div>
@@ -65,7 +66,7 @@ export function ToolsScreen({ state, onOpen }: { state: AppState | null; onOpen:
         </Tool>
       </div>
 
-      <div className="bento bento--row2">
+      <div className="toolgrid toolgrid--row2">
         <Tool className="toolcard--wide" onOpen={() => onOpen("diagnostics")} label="Открыть диагностику" icon="pulse" title="Диагностика"
           sub="Проверка связи, журнал подключений и отчёт разработчику" badge={phase === "running" ? "Обход работает" : "Обход выключен"} tone={phase === "running" ? "success" : "neutral"}>
           <div className="scan" aria-hidden="true">

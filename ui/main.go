@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	mainWindowWidth  = 780
-	mainWindowHeight = 500
+	mainWindowWidth  = 900
+	mainWindowHeight = 700
 	mainCornerRadius = 24 // logical pixels
 )
 

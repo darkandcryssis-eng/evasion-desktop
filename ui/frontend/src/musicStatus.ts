@@ -23,8 +23,8 @@ export function musicStatus(view: YandexMusicView | undefined): MusicStatus {
     ({ phase, tone, badge, title, note, action, label, on });
   if (!view) return s("loading", "neutral", "Проверка", "Проверяем Яндекс Музыку…", "");
   if (!view.available) return s("unavailable", "neutral", "Недоступно", "Только для Windows и macOS", "Десктопная Яндекс Музыка выходит только для Windows и macOS.");
-  if (view.standalone) return s("standalone", "warning", "Мешает F_ckCensor", "Запущена отдельная программа F_ckCensor",
-    "Evasion делает то же самое сам. Закроем F_ckCensor, уберём его из автозапуска и продолжим здесь — история и настройки сохранятся.", "closeStandalone", "Заменить F_ckCensor");
+  if (view.standalone) return s("standalone", "warning", "Мешает другая программа", "Запущена другая программа подмены треков",
+    "Evasion делает то же самое сам. Закроем её, уберём из автозапуска и продолжим здесь — история и настройки сохранятся.", "closeStandalone", "Продолжить в Evasion");
   const st = view.state;
   if (!view.enabled || !view.running || !st) return s("off", "neutral", "Выключено", "Музыка без цензуры выключена",
     view.ymDir ? "Яндекс Музыка найдена. Включите — Evasion поставит патч и перезапустит её."

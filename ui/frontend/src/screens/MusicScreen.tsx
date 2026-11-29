@@ -6,7 +6,6 @@ import { usePoll } from "../hooks";
 import { musicStatus, playedAgo } from "../musicStatus";
 import { Badge, Button, Disclosure, Glass, Icon, Note, PageHead, Row, Ticker, Toggle } from "../ui";
 
-const DATA_URL = "https://github.com/fcensor-data/FkCensorData";
 const HOLDERS_URL = "https://fcensor-data.github.io/";
 
 export function MusicScreen() {
@@ -102,18 +101,17 @@ export function MusicScreen() {
         <Row title="Обновить список замен" note={st?.listReloading ? "Яндекс Музыка загружает свежий список…" : `Обычно обновляется сам раз в 10 минут${st?.listCount ? ` · сейчас треков: ${st.listCount}` : ""}`}>
           <Button kind="ghost" icon="refresh" disabled={!st?.connected || working || st?.listReloading} onClick={() => void run("reloadList")}>Обновить</Button>
         </Row>
-        <Row title="Анонимная статистика F_ckCensor" note="Раз в день — номер установки, версии и какие файлы из базы замен не загрузились. Помогает авторам базы чинить сломанные треки. Аккаунт и история не отправляются.">
-          <Toggle label="Анонимная статистика F_ckCensor" checked={st?.settings.metrics ?? false} disabled={!st || working} onChange={(v) => void act(() => api.yandexMusicSetting("metrics", v))} />
+        <Row title="Анонимная статистика базы замен" note="Раз в день — номер установки, версии и какие файлы из базы замен не загрузились. Помогает чинить сломанные треки. Аккаунт и история не отправляются.">
+          <Toggle label="Анонимная статистика базы замен" checked={st?.settings.metrics ?? false} disabled={!st || working} onChange={(v) => void act(() => api.yandexMusicSetting("metrics", v))} />
         </Row>
         <Row title="Удалить патч" note="Вернёт оригинальные файлы Яндекс Музыки.">
           <Button kind="danger" icon="trash" disabled={!st || st.patch === "none" || st.patch === "noym" || working} onClick={() => void run("remove")}>Удалить</Button>
         </Row>
       </Disclosure>
 
-      <Disclosure icon="info" title="О модуле" note={`F_ckCensor ${st?.version?.replace("+evasion", "") ?? ""} · встроен в Evasion`}>
-        <Note>Работает на ядре <button type="button" className="link" onClick={() => BrowserOpenURL(view?.repo || "https://github.com/S4YN3X/F_ckCensor")}>F_ckCensor</button> от S4YN3X (лицензия MIT). База замен — <button type="button" className="link" onClick={() => BrowserOpenURL(DATA_URL)}>FkCensorData</button>. Нужна подписка Яндекс Плюс: модуль не даёт слушать Яндекс Музыку без неё.</Note>
+      <Disclosure icon="info" title="О разделе" note="Как работают замены">
+        <Note>Замены берутся из открытой базы, которая обновляется каждые 10 минут. Свои подмены хранятся только в вашей Яндекс Музыке. Нужна подписка Яндекс Плюс: Evasion не даёт слушать Яндекс Музыку без неё.</Note>
         <Note>Правообладателям: если в базе есть ваше произведение и вы против — <button type="button" className="link" onClick={() => BrowserOpenURL(HOLDERS_URL)}>оставьте заявку</button>, его удалят из базы.</Note>
-        {st?.donateUrl && <div className="inline"><Button kind="ghost" icon="external" onClick={() => BrowserOpenURL(st.donateUrl)}>Поддержать автора F_ckCensor</Button></div>}
       </Disclosure>
     </div>
   );

@@ -12,7 +12,7 @@ var httpClient = &http.Client{Timeout: 20 * time.Second}
 
 func getJSON(url string, v any) (int, error) {
 	req, _ := http.NewRequest("GET", url, nil)
-	req.Header.Set("User-Agent", "F_ckCensor")
+	req.Header.Set("User-Agent", "Evasion")
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return 0, err

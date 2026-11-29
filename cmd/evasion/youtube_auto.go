@@ -388,6 +388,10 @@ type youtubeRecovery struct {
 	// автоподбор делал в момент, когда видео встало.
 	log        *slog.Logger
 	lastLogged string
+	// onDNSBlocked вызывается, когда YouTube не открывается только из-за DNS
+	// (провайдер не отдаёт адреса). true — подмена DNS включена, стоит
+	// перепроверить сразу.
+	onDNSBlocked func() bool
 }
 
 // Verify both handshake shapes concurrently, retaining full probe timeouts.
@@ -623,6 +627,9 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		// A different TLS profile cannot change name resolution.
 		a.state.Phase = "dns_error"
 		a.emit()
+		if a.onDNSBlocked != nil && a.onDNSBlocked() {
+			return 3 * time.Second // DoH отвечает за секунду-две, кэш DNS уже сброшен
+		}
 		return 30 * time.Second
 	}
 	if !a.lastScan.IsZero() && time.Since(a.lastScan) < 2*time.Minute {

@@ -444,6 +444,9 @@ const (
 	// стартовая проверка идёт до десинка и при DPI не проходит, а через
 	// полминуты обход уже работает и проверка видит настоящие рабочие адреса.
 	transportFallbackFirstCheck = 30 * time.Second
+	// transportFallbackConfirmCheck — повторная проверка, без согласия которой
+	// адрес в hosts не меняется.
+	transportFallbackConfirmCheck = 2 * time.Minute
 )
 
 type fallbackCandidateProbe func(context.Context, string, string) error
@@ -586,20 +589,34 @@ func startTransportFallbackMonitor(ctx context.Context, f, current config.Transp
 		defer close(done)
 		timer := time.NewTimer(transportFallbackFirstCheck)
 		defer timer.Stop()
+		checks := 0
+		// pending — выбор, который увидела прошлая проверка. Адрес в hosts
+		// меняется, только если две проверки подряд согласны: одиночная неудача
+		// (проверка идёт через тот же десинк) не должна перекидывать приложения,
+		// уже подключённые к рабочему адресу.
+		var pending *config.TransportFallback
 		for {
 			select {
 			case <-monitorCtx.Done():
 				return
 			case <-timer.C:
-				timer.Reset(transportFallbackCheckInterval)
+				checks++
+				timer.Reset(transportFallbackNextCheck(checks))
 				next, unavailable := selectHealthyTransportFallback(monitorCtx, f, probe)
 				if monitorCtx.Err() != nil {
 					return
 				}
 				warnUnavailableTransportFallback(unavailable, logger)
 				if sameTransportFallbackSelection(current, next) {
+					pending = nil
 					continue
 				}
+				if pending == nil || !sameTransportFallbackSelection(*pending, next) {
+					pending = &next
+					logger.Info("transport_fallback: проверка предлагает другой адрес, ждём подтверждения", "смена", transportFallbackDiff(current, next))
+					continue
+				}
+				pending = nil
 				changed, err := applyFallback(next)
 				if err != nil {
 					logger.Warn("transport_fallback: не удалось обновить hosts-блок", "ошибка", err)
@@ -608,11 +625,12 @@ func startTransportFallbackMonitor(ctx context.Context, f, current config.Transp
 				if err := recordHostsBlockApplied(hostsBlockID, transportFallbackDomains(next)); err != nil {
 					logger.Warn("transport_fallback: не удалось обновить журнал системных изменений", "ошибка", err)
 				}
-				current = next
 				logger.Info("transport_fallback: кандидаты перепроверены",
 					"изменён", changed,
+					"смена", transportFallbackDiff(current, next),
 					"групп_IP", len(next.Entries),
 					"доменов", len(transportFallbackDomains(next)))
+				current = next
 			}
 		}
 	}()
@@ -620,4 +638,33 @@ func startTransportFallbackMonitor(ctx context.Context, f, current config.Transp
 		cancel()
 		<-done
 	}
+}
+
+// transportFallbackNextCheck — когда следующая перепроверка: вскоре после первой
+// (подтвердить или отменить её вывод), дальше раз в transportFallbackCheckInterval.
+func transportFallbackNextCheck(done int) time.Duration {
+	if done == 1 {
+		return transportFallbackConfirmCheck
+	}
+	return transportFallbackCheckInterval
+}
+
+// transportFallbackDiff — «первый домен группы: старый адрес → новый» для журнала.
+func transportFallbackDiff(a, b config.TransportFallback) string {
+	old := map[string]string{}
+	for _, e := range a.Entries {
+		if len(e.Domains) > 0 {
+			old[e.Domains[0]] = e.SafeIP
+		}
+	}
+	var parts []string
+	for _, e := range b.Entries {
+		if len(e.Domains) == 0 {
+			continue
+		}
+		if prev := old[e.Domains[0]]; prev != e.SafeIP {
+			parts = append(parts, e.Domains[0]+": "+prev+" → "+e.SafeIP)
+		}
+	}
+	return strings.Join(parts, "; ")
 }
