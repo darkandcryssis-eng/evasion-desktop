@@ -438,7 +438,7 @@ select.field option { background: var(--tile-2); color: var(--ink); }
 .toolcard:hover, .toolcard:focus-visible { transform: translateY(-3px); box-shadow: 0 22px 50px rgba(0, 0, 0, .35); }
 .toolcard:hover::after, .toolcard:focus-visible::after { opacity: 0; }
 .toolcard:active { transform: translateY(-1px) scale(.995); }
-.toolcard__head { position: relative; display: grid; gap: 3px; padding: 14px 16px 14px; border-radius: calc(var(--r-xl) - 6px); background: linear-gradient(180deg, transparent 10%, var(--accent-soft)), var(--tile-lit); }
+.toolcard__head { position: relative; display: grid; gap: 3px; padding: 14px 16px 14px; border-radius: calc(var(--r-xl) - 6px); background: var(--tile-lit); }
 .toolcard__title { display: inline-flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
 .toolcard__title svg { color: var(--accent); transition: transform .6s var(--spring); }
 .toolcard:hover .toolcard__title svg { transform: scale(1.15) rotate(-6deg); }
@@ -449,7 +449,15 @@ select.field option { background: var(--tile-2); color: var(--ink); }
 .toolcard:hover .toolcard__go, .toolcard:focus-visible .toolcard__go { opacity: 1; transform: none; }
 
 /* Telegram — большая плитка с бегущими строками */
-.toolcard--hero { padding: 0; background: radial-gradient(120% 90% at 85% 110%, var(--accent-glow), transparent 60%), linear-gradient(160deg, var(--tile) 30%, var(--tile-lit)); }
+.toolcard--hero { padding: 0; color: #fff; background: none; }
+.toolcard--hero:hover, .toolcard--hero:focus-visible { background: none; }
+.toolcard--hero .toolcard__sub { color: rgba(255, 255, 255, .78); }
+.toolcard--hero .badge { color: #fff; background: rgba(0, 0, 0, .26); }
+.toolcard--hero .badge i { background: #fff; }
+.toolcard--hero .chip-xl { color: #fff; background: rgba(255, 255, 255, .16); }
+.toolcard--hero .chip-sm { color: rgba(255, 255, 255, .82); background: rgba(0, 0, 0, .22); }
+.toolcard--hero .marquee__ruler { background: repeating-linear-gradient(90deg, rgba(255, 255, 255, .3) 0 1px, transparent 1px 12px); }
+.toolcard--hero .toolcard__go { background: rgba(255, 255, 255, .18); color: #fff; }
 .toolcard--hero .toolcard__head { background: none; padding: 22px 24px 4px; }
 .toolcard--hero .toolcard__title { font-size: 30px; font-weight: 600; letter-spacing: -.03em; line-height: 1.05; }
 .toolcard--hero .toolcard__sub { font-size: 13px; }
@@ -509,7 +517,7 @@ select.field option { background: var(--tile-2); color: var(--ink); }
 @keyframes gpad-shoulder { 0%, 40%, 100% { transform: translateY(0); } 48%, 60% { transform: translateY(3px); } }
 
 /* Быстрые действия */
-.toolcard--small { padding: 16px 18px 18px; gap: 6px; background: linear-gradient(180deg, transparent 40%, var(--accent-soft)), var(--tile); }
+.toolcard--small { padding: 16px 18px 18px; gap: 6px; background: var(--tile); }
 .toolcard--small:disabled { opacity: .7; transform: none; }
 .tools__notice { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 5; max-width: 90%; box-shadow: var(--shadow); backdrop-filter: blur(10px); margin: 0; padding: 10px 16px; border-radius: var(--r-md); background: var(--tile-2); color: var(--ink); font-size: 12.5px; }
 

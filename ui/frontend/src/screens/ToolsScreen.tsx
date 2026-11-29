@@ -125,6 +125,7 @@ function Tool({ title, sub, badge, tone, icon, hero, className = "", label, onOp
 }) {
   return (
     <button type="button" className={`toolcard${hero ? " toolcard--hero" : ""} ${className}`} aria-label={`${label}: ${badge}`} onClick={onOpen}>
+      {hero && <span className="lumen" aria-hidden="true"><i /><i /><i /></span>}
       <span className="toolcard__head">
         <span className="toolcard__title">{icon && <Icon name={icon} size={16} />}{title}</span>
         <span className="toolcard__sub">{sub}</span>
