@@ -117,7 +117,6 @@ export default function App() {
         <div className="brand" aria-label="Evasion"><img className="brand__mark" src={appLogo} width="30" height="30" alt="" aria-hidden="true" /><span className="brand__name">evasion</span></div>
         <Navigation page={page} onChange={setPage} />
         <div className="bar__tools">
-          <button type="button" className="tool" data-tip={theme === "black" ? "Светлая тема" : "Тёмная тема"} aria-label={theme === "black" ? "Включить светлую тему" : "Включить тёмную тему"} onClick={() => setTheme(theme === "black" ? "light" : "black")}><Icon name={theme === "black" ? "sun" : "moon"} size={16} /></button>
           <div className="window-actions">
             <button type="button" className="tool" data-tip="Свернуть" aria-label="Свернуть" onClick={WindowMinimise}><Icon name="minus" size={16} /></button>
             <button type="button" className="tool tool--close" data-tip="Закрыть" aria-label="Закрыть" onClick={() => setClosing(true)}><Icon name="x" size={16} /></button>

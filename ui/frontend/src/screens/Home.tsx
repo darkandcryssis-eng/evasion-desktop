@@ -86,7 +86,7 @@ export function HomeScreen({ engine, motion, onConnect }: Props) {
             <p key={`hint-${phase}`}>{hint[phase]}</p>
           </div>
           <div className="orbit" aria-hidden="true" data-on={(running && lit) || undefined}>
-            {orbit.map((name) => <span className="orbit__lane" key={name}><span className="orbit__mark" data-brand={name}><BrandLogo name={name} size={name === "discord" ? 30 : 28} /></span></span>)}
+            {orbit.map((name) => <span className="orbit__lane" key={name}><span className="orbit__mark" data-brand={name}><BrandLogo name={name} size={name === "discord" ? 30 : name === "instagram" ? 26 : 28} /></span></span>)}
           </div>
           <button type="button" className="power" aria-label={action} aria-pressed={active} aria-disabled={locked} onClick={press}>
             <PowerOrb mode={orb} motion={motion} />
@@ -143,7 +143,7 @@ export function HomeScreen({ engine, motion, onConnect }: Props) {
   );
 }
 
-const orbit: BrandName[] = ["discord", "youtube", "telegram"];
+const orbit: BrandName[] = ["discord", "youtube", "telegram", "instagram"];
 
 function SessionTimer({ startedAt, running }: { startedAt?: string; running: boolean }) {
   const elapsed = useElapsed(startedAt, running);

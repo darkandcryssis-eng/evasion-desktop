@@ -57,24 +57,11 @@ function groupServices(groups: TargetGroup[]): Service[] {
 }
 
 // Знаки сервисов — в их собственных цветах на мягкой подложке того же оттенка.
-function InstagramGlyph({ size = 22 }: { size?: number }) {
-  const id = useId();
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
-      <defs><linearGradient id={id} x1="3" y1="21" x2="21" y2="3" gradientUnits="userSpaceOnUse"><stop offset="0" stopColor="#feda75" /><stop offset=".35" stopColor="#fa7e1e" /><stop offset=".6" stopColor="#d62976" /><stop offset="1" stopColor="#7b4cf5" /></linearGradient></defs>
-      <rect x="3.25" y="3.25" width="17.5" height="17.5" rx="5.5" stroke={`url(#${id})`} strokeWidth="2" />
-      <circle cx="12" cy="12" r="4" stroke={`url(#${id})`} strokeWidth="2" />
-      <circle cx="17.1" cy="6.9" r="1.15" fill={`url(#${id})`} />
-    </svg>
-  );
-}
-
 function ServiceMark({ kind, big = false }: { kind: ServiceKey; big?: boolean }) {
   const size = big ? 26 : 22;
   return (
     <span className={`svc-mark svc-mark--${kind}${big ? " svc-mark--big" : ""}`}>
-      {kind === "discord" || kind === "youtube" || kind === "telegram" ? <BrandLogo name={kind} size={size} />
-        : kind === "instagram" ? <InstagramGlyph size={size} />
+      {kind !== "other" ? <BrandLogo name={kind} size={size} />
         : <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.4 2.3 3.6 5.1 3.6 8.5s-1.2 6.2-3.6 8.5c-2.4-2.3-3.6-5.1-3.6-8.5S9.6 5.8 12 3.5z" /></svg>}
     </span>
   );
@@ -107,16 +94,13 @@ export function ServicesScreen({ state, onOpen }: { state: AppState | null; onOp
   const running = state?.engine?.phase === "running" || state?.engine?.phase === "starting";
   const telegram = state?.telegram;
   const hasTelegram = services.some((x) => x.kind === "telegram");
-  const domains = (targets.value ?? []).reduce((n, g) => n + g.domains.length, 0);
   const discord = services.find((x) => x.kind === "discord");
   const rest = services.filter((x) => x !== discord);
   const removed = state?.ruGuard ?? [];
   const entries = ipEntries(ips?.text ?? "");
-  const tileCount = services.length + (hasTelegram ? 0 : 1);
   return (
     <div className="page-body svc">
-      <PageHead kicker="Прямое подключение" title="Сервисы"
-        action={targets.value && <span className="svc-sum"><i className={running ? "svc-dot svc-dot--on" : "svc-dot"} />{plural(tileCount, "сервис", "сервиса", "сервисов")} · {plural(domains, "домен", "домена", "доменов")}</span>} />
+      <PageHead kicker="Прямое подключение" title="Сервисы" />
       {targets.error && <Note tone="warn" icon="alert">{targets.error}</Note>}
       {editing ? <CustomIPEditor running={running} initial={ips} onClose={(v) => { if (v) setIPs(v); setEditing(false); }} /> : (
         <div className="svcgrid">
