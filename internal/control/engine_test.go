@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -514,6 +515,7 @@ func TestEngineConcurrentObserveDuringReplan(t *testing.T) {
 
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
+	var taken atomic.Int64
 
 	// Писатели наблюдений.
 	for range 8 {
@@ -526,10 +528,12 @@ func TestEngineConcurrentObserveDuringReplan(t *testing.T) {
 					return
 				default:
 				}
-				f.engine.Observe(Observation{
+				if f.engine.Observe(Observation{
 					StrategyID: id, Target: "youtube.com",
 					Outcome: core.OutcomeOK, Source: store.SourceProbe, At: base,
-				})
+				}) {
+					taken.Add(1)
+				}
 			}
 		}()
 	}
@@ -549,6 +553,15 @@ func TestEngineConcurrentObserveDuringReplan(t *testing.T) {
 		}()
 	}
 
+	// Пересчёты — только когда писатели уже работают: на Windows планировщик
+	// мог не запустить ни одного из них, пока шли все 50 пересчётов.
+	deadline := time.Now().Add(5 * time.Second)
+	for taken.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("писатели не приняли ни одного наблюдения за 5 с")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	for range 50 {
 		if err := f.engine.Replan(ctx); err != nil {
 			t.Fatalf("Replan: %v", err)
