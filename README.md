@@ -28,9 +28,7 @@ https://github.com/user-attachments/assets/37a27351-3386-4c18-a6b2-18c3975ca22a
   <a href="https://github.com/darkandcryssis-eng/evasion-desktop/releases">Версии</a>
 </p>
 
-<p align="center">
-  <a href="docs/readme/evasion-promo.mp4"><img src="docs/readme/evasion-promo-poster.jpg" alt="Ролик об Evasion: 36 секунд, со звуком" width="100%"></a>
-</p>
+https://github.com/user-attachments/assets/37a27351-3386-4c18-a6b2-18c3975ca22a
 
 <p align="center">
   <img src="docs/readme/features.png" alt="Что умеет Evasion: Discord, YouTube, Instagram, Telegram, музыка без цензуры, игры, автоподбор способа, без следов в системе" width="100%">
