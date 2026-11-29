@@ -5,7 +5,7 @@ import { api, type AppState, type GameFilterView, type YandexMusicView } from ".
 import { gameStatus } from "../gameStatus";
 import { usePoll } from "../hooks";
 import { musicStatus } from "../musicStatus";
-import { Badge, Icon, PageHead, type IconName, type Tone } from "../ui";
+import { Badge, Icon, type IconName, type Tone } from "../ui";
 import type { Page } from "../types";
 
 export const toolPages: Page[] = ["telegram", "games", "music", "diagnostics"];
@@ -34,7 +34,6 @@ export function ToolsScreen({ state, onOpen }: { state: AppState | null; onOpen:
 
   return (
     <div className="page-body page-body--wide tools">
-      <PageHead kicker="Инструменты" title="Всё под рукой" note="Telegram, игры, музыка и проверка связи. Наведите на плитку, чтобы оживить её, нажмите — чтобы открыть раздел." />
 
       <div className="bento">
         <Tool className="bento__hero" onOpen={() => onOpen("telegram")} label="Открыть Telegram"
@@ -50,7 +49,7 @@ export function ToolsScreen({ state, onOpen }: { state: AppState | null; onOpen:
           <div className="picker" aria-hidden="true">
             <span className="picker__mark"><Icon name="right" size={12} /></span>
             <div className="picker__list">{[...tracks, ...tracks.slice(0, 3)].map((t, i) => <span key={i} className="picker__item">{t}</span>)}</div>
-            <span className="picker__swap"><s>clean</s><Icon name="right" size={11} /><b>explicit</b></span>
+            <span className="picker__swap" title="без цензуры">E</span>
           </div>
         </Tool>
 
