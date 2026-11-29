@@ -440,6 +440,10 @@ func removeHostsBlockRecord(id string) error {
 const (
 	transportFallbackProbeTimeout  = 3 * time.Second
 	transportFallbackCheckInterval = 10 * time.Minute
+	// transportFallbackFirstCheck — первая перепроверка после включения:
+	// стартовая проверка идёт до десинка и при DPI не проходит, а через
+	// полминуты обход уже работает и проверка видит настоящие рабочие адреса.
+	transportFallbackFirstCheck = 30 * time.Second
 )
 
 type fallbackCandidateProbe func(context.Context, string, string) error
@@ -464,42 +468,54 @@ func selectHealthyTransportFallback(ctx context.Context, f config.TransportFallb
 		probe = probeTransportFallbackCandidate
 	}
 	selected := f
-	selected.Entries = nil
-	var unavailable []config.TransportFallbackEntry
-	for _, entry := range f.Entries {
+	selected.Entries = make([]config.TransportFallbackEntry, len(f.Entries))
+	ok := make([]bool, len(f.Entries))
+	// Все группы и все кандидаты проверяются одновременно: проверка идёт до
+	// запуска десинка, и при DPI каждая ждёт таймаут. По очереди это
+	// складывалось в секунды задержки включения на каждую группу.
+	var wg sync.WaitGroup
+	for n, entry := range f.Entries {
 		candidates := entry.Candidates()
 		if len(candidates) == 0 || len(entry.Domains) == 0 {
-			unavailable = append(unavailable, entry)
 			continue
 		}
-		results := make([]error, len(candidates))
-		var wg sync.WaitGroup
-		for i, candidate := range candidates {
-			wg.Add(1)
-			go func(index int, ip string) {
-				defer wg.Done()
-				results[index] = probe(ctx, ip, entry.Domains[0])
-			}(i, candidate)
-		}
-		wg.Wait()
-		chosen := ""
-		for i, err := range results {
-			if err == nil {
-				chosen = candidates[i]
-				break
+		wg.Add(1)
+		go func(n int, entry config.TransportFallbackEntry, candidates []string) {
+			defer wg.Done()
+			results := make([]error, len(candidates))
+			var inner sync.WaitGroup
+			for i, candidate := range candidates {
+				inner.Add(1)
+				go func(index int, ip string) {
+					defer inner.Done()
+					results[index] = probe(ctx, ip, entry.Domains[0])
+				}(i, candidate)
 			}
-		}
-		if chosen == "" {
-			// Проверка идёт до запуска десинка и может не пройти из-за самого DPI,
-			// поэтому оставляем первый адрес, как до появления safe_ips.
-			unavailable = append(unavailable, entry)
-			chosen = candidates[0]
-		}
-		selected.Entries = append(selected.Entries, config.TransportFallbackEntry{
-			SafeIP:  chosen,
-			Domains: entry.Domains,
-		})
+			inner.Wait()
+			// Проверка до запуска десинка может не пройти из-за самого DPI,
+			// поэтому без рабочего кандидата оставляем первый адрес.
+			chosen := candidates[0]
+			for i, err := range results {
+				if err == nil {
+					chosen, ok[n] = candidates[i], true
+					break
+				}
+			}
+			selected.Entries[n] = config.TransportFallbackEntry{SafeIP: chosen, Domains: entry.Domains}
+		}(n, entry, candidates)
 	}
+	wg.Wait()
+	var unavailable []config.TransportFallbackEntry
+	kept := selected.Entries[:0]
+	for n, entry := range f.Entries {
+		if !ok[n] {
+			unavailable = append(unavailable, entry)
+		}
+		if selected.Entries[n].SafeIP != "" {
+			kept = append(kept, selected.Entries[n])
+		}
+	}
+	selected.Entries = kept
 	return selected, unavailable
 }
 
@@ -568,13 +584,14 @@ func startTransportFallbackMonitor(ctx context.Context, f, current config.Transp
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(transportFallbackCheckInterval)
-		defer ticker.Stop()
+		timer := time.NewTimer(transportFallbackFirstCheck)
+		defer timer.Stop()
 		for {
 			select {
 			case <-monitorCtx.Done():
 				return
-			case <-ticker.C:
+			case <-timer.C:
+				timer.Reset(transportFallbackCheckInterval)
 				next, unavailable := selectHealthyTransportFallback(monitorCtx, f, probe)
 				if monitorCtx.Err() != nil {
 					return

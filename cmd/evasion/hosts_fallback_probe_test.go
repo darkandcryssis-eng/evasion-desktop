@@ -72,3 +72,57 @@ func TestSelectHealthyTransportFallbackKeepsFirstWhenAllUnhealthy(t *testing.T) 
 		t.Fatalf("unavailable entries = %+v", unavailable)
 	}
 }
+
+// Группы проверяются одновременно: при DPI каждая проверка ждёт таймаут, и
+// по очереди это складывалось в долгое включение. Порядок групп сохраняется.
+func TestSelectHealthyTransportFallbackProbesEntriesConcurrently(t *testing.T) {
+	fallback := config.TransportFallback{Enabled: true, Entries: []config.TransportFallbackEntry{
+		{SafeIP: "192.0.2.1", Domains: []string{"a.example.org"}},
+		{SafeIP: "192.0.2.2", SafeIPs: []string{"192.0.2.3"}, Domains: []string{"b.example.org"}},
+		{Domains: []string{"empty.example.org"}},
+		{SafeIP: "192.0.2.4", Domains: []string{"c.example.org"}},
+	}}
+	const live = 4 // кандидатов у непустых групп
+	started := make(chan struct{}, live)
+	release := make(chan struct{})
+	done := make(chan []config.TransportFallbackEntry, 1)
+	var selected config.TransportFallback
+	go func() {
+		var unavailable []config.TransportFallbackEntry
+		selected, unavailable = selectHealthyTransportFallback(context.Background(), fallback, func(_ context.Context, ip, _ string) error {
+			started <- struct{}{}
+			<-release
+			if ip == "192.0.2.2" || ip == "192.0.2.4" {
+				return errors.New("blocked")
+			}
+			return nil
+		})
+		done <- unavailable
+	}()
+	for range live {
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			close(release)
+			t.Fatal("entries were not probed concurrently")
+		}
+	}
+	close(release)
+	unavailable := <-done
+	got := []string{}
+	for _, e := range selected.Entries {
+		got = append(got, e.Domains[0]+"="+e.SafeIP)
+	}
+	want := []string{"a.example.org=192.0.2.1", "b.example.org=192.0.2.3", "c.example.org=192.0.2.4"}
+	if len(got) != len(want) {
+		t.Fatalf("selected = %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("selected = %v, want %v", got, want)
+		}
+	}
+	if len(unavailable) != 2 || unavailable[0].Domains[0] != "empty.example.org" || unavailable[1].Domains[0] != "c.example.org" {
+		t.Fatalf("unavailable = %+v", unavailable)
+	}
+}
