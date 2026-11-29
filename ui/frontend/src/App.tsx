@@ -101,13 +101,13 @@ export default function App() {
   const phase = engine.state?.engine.phase ?? "stopped";
   const renderPage = () => {
     switch (page) {
-      case "services": return <ServicesScreen state={engine.state} />;
+      case "services": return <ServicesScreen state={engine.state} onOpen={setPage} />;
       case "tools": return <ToolsScreen state={engine.state} onOpen={setPage} />;
       case "games": return <ToolPage onBack={() => setPage("tools")}><GamesScreen onNavigate={setPage} /></ToolPage>;
       case "music": return <ToolPage onBack={() => setPage("tools")}><MusicScreen /></ToolPage>;
       case "telegram": return <ToolPage onBack={() => setPage("tools")}><TelegramScreen state={engine.state?.telegram} onRefresh={engine.refresh} /></ToolPage>;
       case "diagnostics": return <ToolPage onBack={() => setPage("tools")}><DiagnosticsScreen state={engine.state} /></ToolPage>;
-      case "settings": return <SettingsScreen motion={motion} startup={startup} onMotion={setMotion} onStartup={setStartup} baseDir={engine.state?.baseDir} />;
+      case "settings": return <SettingsScreen motion={motion} startup={startup} onMotion={setMotion} onStartup={setStartup} baseDir={engine.state?.baseDir} theme={theme} onTheme={setTheme} />;
       default: return <HomeScreen engine={engine} motion={motion} onConnect={requestConnect} />;
     }
   };

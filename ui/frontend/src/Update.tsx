@@ -2,7 +2,7 @@ import { useState } from "react";
 import { BrowserOpenURL } from "../wailsjs/runtime/runtime";
 import { api, type UpdateState } from "./api";
 import { usePoll } from "./hooks";
-import { Button, Glass, Row } from "./ui";
+import { Button, Icon } from "./ui";
 
 function useUpdate() {
   const poll = usePoll<UpdateState>(() => api.getUpdate(), 1500);
@@ -38,21 +38,24 @@ export function UpdateBanner() {
   );
 }
 
-export function UpdateCard() {
+// Плитка «Обновления» на экране настроек: крупный номер версии на живом фоне.
+export function UpdateTile() {
   const { state, error, install, check } = useUpdate();
-  if (!state) return null;
-  const dev = state.current === "dev";
-  const note = error || (dev ? "Локальная сборка: обновления не проверяются."
+  const dev = state?.current === "dev";
+  const note = !state ? "Проверяем…" : error || (dev ? "Локальная сборка: обновления не проверяются"
     : state.available ? `Доступна версия ${state.latest}`
-    : state.checkedAt ? `Установлена последняя версия · проверено в ${new Date(state.checkedAt).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}`
-    : "Проверяется автоматически после запуска и каждые две минуты.");
+    : state.checkedAt ? `Последняя версия · проверено в ${new Date(state.checkedAt).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}`
+    : "Проверяется после запуска и каждые две минуты");
   return (
-    <Glass className="card">
-      <header className="card-head"><span className="kicker">Обновления</span></header>
-      <Row title={`Версия ${state.current}`} note={note}>
-        {state.available ? <InstallButton state={state} onInstall={install} />
-          : <Button icon="refresh" disabled={dev || state.checking} onClick={check}>{state.checking ? "Проверяем…" : "Проверить"}</Button>}
-      </Row>
-    </Glass>
+    <section className="settile settile--lumen" aria-label="Обновления">
+      <div className="lumen" aria-hidden="true"><i /><i /><i /></div>
+      <span className="settile__kicker">Обновления</span>
+      <div>
+        <strong className="settile__version">{state?.current ?? "—"}</strong>
+        <small className="settile__note">{note}</small>
+      </div>
+      {state?.available ? <button type="button" className="lumen-btn lumen-btn--solid" disabled={state.downloading} onClick={install}><Icon name="download" size={14} />{state.downloading ? `Скачиваем… ${state.progress}%` : "Обновить"}</button>
+        : <button type="button" className="lumen-btn" disabled={!state || dev || state.checking} onClick={check}><Icon name="refresh" size={14} />{state?.checking ? "Проверяем…" : "Проверить"}</button>}
+    </section>
   );
 }

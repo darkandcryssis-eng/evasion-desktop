@@ -1,6 +1,6 @@
 // Остальные разделы: сервисы, игры, Telegram, диагностика, настройки.
-import { UpdateCard } from "../Update";
-import { useEffect, useId, useMemo, useState } from "react";
+import { UpdateTile } from "../Update";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { ClipboardSetText } from "../../wailsjs/runtime/runtime";
 import {
   api, type AppState, type CustomIPs, type DiagnosticItem, type DiagnosticTone, type DoctorCheck, type ErrorReportsState, type GameFilterSettings, type GameFilterView,
@@ -13,8 +13,8 @@ import { telegramBadge } from "../telegramBadge";
 import { connectionLogs } from "../logFlow";
 import { DisconnectJournalPanel } from "../components/TelegramInsights";
 import { usePoll } from "../hooks";
-import { Badge, Button, Collapse, Disclosure, Feed, Glass, Icon, Note, PageHead, Row, Segmented, Ticker, Toggle, fileName, traffic, type Tone } from "../ui";
-import type { Page } from "../types";
+import { Badge, BrandLogo, Button, Collapse, Disclosure, Feed, Glass, Icon, Note, PageHead, Row, Segmented, Ticker, Toggle, fileName, traffic, type Tone } from "../ui";
+import type { Page, Theme } from "../types";
 
 // Автозапуск есть только в Windows-версии.
 const isMac = navigator.userAgent.includes("Mac");
@@ -22,71 +22,185 @@ const isMac = navigator.userAgent.includes("Mac");
 /* ═════════════ Сервисы ═════════════ */
 const RU_ZONES = [".ru", ".рф", ".su", ".москва", "yandex", "vk", "mail.ru", "sber", "gosuslugi", "tbank", "ozon", "wildberries", "avito", "rutube", "kinopoisk"];
 
-export function ServicesScreen({ state }: { state: AppState | null }) {
-  const [query, setQuery] = useState("");
-  const targets = usePoll<TargetGroup[]>(() => api.getTargets(), 4000);
-  const groups = targets.value ?? [];
-  const filtered = useMemo(() => {
-    const q = query.trim().toLocaleLowerCase("ru");
-    return groups.filter((g) => g.name.toLocaleLowerCase("ru").includes(q) || g.domains.some((d) => d.includes(q)));
-  }, [groups, query]);
-  const removed = state?.ruGuard ?? [];
+const plural = (n: number, one: string, few: string, many: string) => {
+  const d = n % 10, h = n % 100;
+  return `${n} ${d === 1 && h !== 11 ? one : d >= 2 && d <= 4 && (h < 12 || h > 14) ? few : many}`;
+};
+
+// Группы конфига собираются в сервисы: у Discord их пять, у остальных по одной.
+type ServiceKey = "discord" | "youtube" | "instagram" | "telegram" | "other";
+type Service = { id: string; kind: ServiceKey; name: string; note: string; groups: TargetGroup[] };
+const discordParts: Record<string, string> = { discord_web: "Сайт и приложение", discord_gateway: "Шлюз", discord_voice: "Голос", discord_cdn: "Файлы", discord_updates: "Обновления" };
+const serviceKinds: { kind: ServiceKey; test: RegExp; name: string; note: string }[] = [
+  { kind: "discord", test: /^discord/, name: "Discord", note: "" },
+  { kind: "youtube", test: /^(video|youtube)/, name: "YouTube", note: "Видео, превью, комментарии" },
+  { kind: "instagram", test: /^instagram/, name: "Instagram", note: "Лента, сторис, Reels" },
+  { kind: "telegram", test: /^telegram/, name: "Telegram", note: "Сообщения и медиа" },
+];
+function groupServices(groups: TargetGroup[]): Service[] {
+  const out: Service[] = [];
+  for (const g of groups) {
+    const known = serviceKinds.find((k) => k.test.test(g.name));
+    const id = known?.kind ?? g.name;
+    let svc = out.find((x) => x.id === id);
+    if (!svc) {
+      svc = { id, kind: known?.kind ?? "other", name: known?.name ?? g.name, note: known?.note ?? g.domains.slice(0, 2).join(" · "), groups: [] };
+      out.push(svc);
+    }
+    svc.groups.push(g);
+  }
+  // Части Discord — в порядке, в котором ими пользуются, а не по алфавиту.
+  const part = (g: TargetGroup) => { const i = Object.keys(discordParts).indexOf(g.name); return i < 0 ? 99 : i; };
+  for (const x of out) if (x.kind === "discord") x.groups.sort((a, b) => part(a) - part(b));
+  const order = (x: Service) => (x.kind === "discord" ? 0 : x.kind === "other" ? 9 : serviceKinds.findIndex((k) => k.kind === x.kind));
+  return out.sort((a, b) => order(a) - order(b));
+}
+
+// Знаки сервисов — в их собственных цветах на мягкой подложке того же оттенка.
+function InstagramGlyph({ size = 22 }: { size?: number }) {
+  const id = useId();
   return (
-    <div className="page-body">
-      <PageHead kicker="Прямое подключение" title="Сервисы" note="Обход работает только для этих сервисов. Остальной интернет — как обычно." />
-      <CustomIPList running={state?.engine?.phase === "running" || state?.engine?.phase === "starting"} />
-      <Glass className="guard">
-        <span className="guard__mark"><Icon name="shield" size={20} /></span>
-        <div><strong>Российские сервисы не затрагиваются</strong>
-          <p>Домены зон {RU_ZONES.slice(0, 3).join(", ")} и крупные российские площадки (банки, Госуслуги, Яндекс, VK, маркетплейсы) исключаются из обхода ещё до запуска движка — даже если попали в пользовательский конфиг.</p>
-          {removed.length > 0 && <Note icon="info">Из вашего config.json убрано: {removed.join(", ")}</Note>}
-        </div>
-      </Glass>
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
+      <defs><linearGradient id={id} x1="3" y1="21" x2="21" y2="3" gradientUnits="userSpaceOnUse"><stop offset="0" stopColor="#feda75" /><stop offset=".35" stopColor="#fa7e1e" /><stop offset=".6" stopColor="#d62976" /><stop offset="1" stopColor="#7b4cf5" /></linearGradient></defs>
+      <rect x="3.25" y="3.25" width="17.5" height="17.5" rx="5.5" stroke={`url(#${id})`} strokeWidth="2" />
+      <circle cx="12" cy="12" r="4" stroke={`url(#${id})`} strokeWidth="2" />
+      <circle cx="17.1" cy="6.9" r="1.15" fill={`url(#${id})`} />
+    </svg>
+  );
+}
+
+function ServiceMark({ kind, big = false }: { kind: ServiceKey; big?: boolean }) {
+  const size = big ? 26 : 22;
+  return (
+    <span className={`svc-mark svc-mark--${kind}${big ? " svc-mark--big" : ""}`}>
+      {kind === "discord" || kind === "youtube" || kind === "telegram" ? <BrandLogo name={kind} size={size} />
+        : kind === "instagram" ? <InstagramGlyph size={size} />
+        : <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.4 2.3 3.6 5.1 3.6 8.5s-1.2 6.2-3.6 8.5c-2.4-2.3-3.6-5.1-3.6-8.5S9.6 5.8 12 3.5z" /></svg>}
+    </span>
+  );
+}
+
+// Части Discord — у каждой свой знак, в одном стиле: тонкая линия, скруглённые концы.
+const partGlyphs: Record<string, ReactNode> = {
+  discord_web: <><rect x="3.5" y="5" width="17" height="14" rx="3.5" /><path d="M3.5 9.5h17" /><path d="M7 7.25h.01M9.5 7.25h.01" /></>,
+  discord_gateway: <><path d="M5 12.5a7 7 0 0 1 14 0" /><path d="M8.2 12.5a3.8 3.8 0 0 1 7.6 0" /><circle cx="12" cy="15.5" r="1.6" /></>,
+  discord_voice: <><rect x="9" y="3.5" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5" /></>,
+  discord_cdn: <><rect x="3.5" y="4.5" width="17" height="15" rx="3.5" /><circle cx="9" cy="9.5" r="1.6" /><path d="m20.5 15.5-4.2-4.2a1.5 1.5 0 0 0-2.1 0L6 19.5" /></>,
+  discord_updates: <><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5v8M8.5 12.5 12 16l3.5-3.5" /></>,
+};
+function PartGlyph({ name }: { name: string }) {
+  return <svg className="svcparts__glyph" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{partGlyphs[name] ?? <circle cx="12" cy="12" r="4" />}</svg>;
+}
+
+const groupTip = (g: TargetGroup) => (g.active ? `Применяется стратегия ${g.active}` : "Ждёт трафика");
+
+// Записи списка IP для плитки: без комментариев, в том виде, как их ввели.
+const ipEntries = (text: string) => text.split("\n").map((l) => l.replace(/#.*/, "")).flatMap((l) => l.split(/[,;\s]+/)).filter(Boolean);
+
+export function ServicesScreen({ state, onOpen }: { state: AppState | null; onOpen?: (page: Page) => void }) {
+  const targets = usePoll<TargetGroup[]>(() => api.getTargets(), 4000);
+  const [ips, setIPs] = useState<CustomIPs | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [ipError, setIPError] = useState("");
+  useEffect(() => { api.getCustomIPs().then(setIPs).catch((e) => setIPError(String(e))); }, []);
+  const services = useMemo(() => groupServices(targets.value ?? []), [targets.value]);
+  const running = state?.engine?.phase === "running" || state?.engine?.phase === "starting";
+  const telegram = state?.telegram;
+  const hasTelegram = services.some((x) => x.kind === "telegram");
+  const domains = (targets.value ?? []).reduce((n, g) => n + g.domains.length, 0);
+  const discord = services.find((x) => x.kind === "discord");
+  const rest = services.filter((x) => x !== discord);
+  const removed = state?.ruGuard ?? [];
+  const entries = ipEntries(ips?.text ?? "");
+  const tileCount = services.length + (hasTelegram ? 0 : 1);
+  return (
+    <div className="page-body svc">
+      <PageHead kicker="Прямое подключение" title="Сервисы"
+        action={targets.value && <span className="svc-sum"><i className={running ? "svc-dot svc-dot--on" : "svc-dot"} />{plural(tileCount, "сервис", "сервиса", "сервисов")} · {plural(domains, "домен", "домена", "доменов")}</span>} />
       {targets.error && <Note tone="warn" icon="alert">{targets.error}</Note>}
-      <label className="search"><Icon name="search" size={16} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Найти группу или домен" /></label>
-      <div className="list">
-        {filtered.map((g) => (
-          <Glass as="article" className="item" key={g.name}>
-            <span className={`dot${g.active ? " dot--on" : ""}`} />
-            <div className="item__text"><strong>{g.name}</strong><small>{g.domains.join(" · ")}</small>{g.active && <small className="mono">Стратегия {g.active}</small>}</div>
-            <Badge tone={g.active ? "success" : g.ownStrategy ? "accent" : "neutral"}>{g.active ? "Применяется" : g.ownStrategy ? "Своя стратегия" : "Общая"}</Badge>
-          </Glass>
-        ))}
-        {!filtered.length && <p className="empty">{targets.value ? "Ничего не найдено" : "Загрузка…"}</p>}
+      {editing ? <CustomIPEditor running={running} initial={ips} onClose={(v) => { if (v) setIPs(v); setEditing(false); }} /> : (
+        <div className="svcgrid">
+          {discord && (
+            <article className="svccard svccard--big">
+              <header className="svccard__head">
+                <ServiceMark kind="discord" big />
+                <div><strong>Discord</strong><small>{plural(discord.groups.length, "группа", "группы", "групп")}</small></div>
+              </header>
+              <ul className="svcparts">
+                {discord.groups.map((g) => (
+                  <li key={g.name} data-tip={groupTip(g)}>
+                    <PartGlyph name={g.name} />
+                    <span>{discordParts[g.name] ?? g.name}</span>
+                    <small className="mono">{g.domains[0]}</small>
+                    <i className={g.active ? "svc-dot svc-dot--on" : "svc-dot"} />
+                  </li>
+                ))}
+              </ul>
+            </article>
+          )}
+          {rest.map((x) => {
+            const on = x.groups.some((g) => g.active);
+            return (
+              <article className="svccard" key={x.id} data-tip={x.groups.map(groupTip).join(" · ")}>
+                <div className="svccard__top"><ServiceMark kind={x.kind} /><i className={on ? "svc-dot svc-dot--on" : "svc-dot"} /></div>
+                <div className="svccard__name"><strong>{x.name}</strong><small>{x.note}</small></div>
+              </article>
+            );
+          })}
+          {!hasTelegram && (
+            <button type="button" className="svccard" onClick={() => onOpen?.("telegram")} data-tip={telegram?.running ? "Встроенный прокси включён" : "Встроенный прокси выключен"}>
+              <div className="svccard__top"><ServiceMark kind="telegram" /><i className={telegram?.phase === "online" ? "svc-dot svc-dot--on" : "svc-dot"} /></div>
+              <div className="svccard__name"><strong>Telegram</strong><small>Сообщения, медиа, звонки</small></div>
+            </button>
+          )}
+          <article className="svccard svccard--lumen">
+            <div className="lumen" aria-hidden="true"><i /><i /><i /></div>
+            <strong className="svccard__title">Свои IP-адреса</strong>
+            <div className="svccard__name">
+              {entries.length > 0 && <div className="ipchips">{entries.slice(0, 3).map((e) => <span key={e} className="mono">{e}</span>)}{entries.length > 3 && <span>+{entries.length - 3}</span>}</div>}
+              <div className="svccard__foot">
+                <small>{ipError || (entries.length ? "Игры и программы · TCP и UDP" : "Для игр и сервисов, которые блокируют по адресу")}</small>
+                <button type="button" className="lumen-btn" disabled={!ips} onClick={() => setEditing(true)}>{entries.length ? "Изменить" : "Добавить"}</button>
+              </div>
+            </div>
+          </article>
+        </div>
+      )}
+      <div className="svc-guard">
+        <Icon name="shield" size={15} />
+        <span><b>Российские сервисы не затрагиваются</b> — банки, Госуслуги, Яндекс, VK и зоны {RU_ZONES.slice(0, 3).join(", ")} исключены заранее{removed.length > 0 && <>. Из вашего config.json убрано: {removed.join(", ")}</>}</span>
       </div>
     </div>
   );
 }
 
 /* Свои IP и подсети: обход по адресу назначения, как ipset в zapret. */
-function CustomIPList({ running }: { running: boolean }) {
-  const [saved, setSaved] = useState<CustomIPs | null>(null);
-  const [text, setText] = useState("");
+function CustomIPEditor({ running, initial, onClose }: { running: boolean; initial: CustomIPs | null; onClose: (saved?: CustomIPs) => void }) {
+  const [text, setText] = useState(initial?.text ?? "");
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<{ text: string; warn?: boolean } | null>(null);
-  useEffect(() => {
-    api.getCustomIPs().then((v) => { setSaved(v); setText(v.text); }).catch((e) => setNotice({ text: String(e), warn: true }));
-  }, []);
+  const [error, setError] = useState("");
   const save = async () => {
     setBusy(true);
     try {
-      const v = await api.setCustomIPs(text);
-      setSaved(v); setText(v.text);
-      setNotice({ text: running ? "Сохранено. Список начнёт действовать после переподключения." : "Сохранено." });
+      onClose(await api.setCustomIPs(text));
     } catch (e) {
-      setNotice({ text: String(e), warn: true });
+      setError(String(e));
     } finally {
       setBusy(false);
     }
   };
   return (
-    <Disclosure icon="route" title="Свои IP-адреса" note={saved?.count ? `Записей: ${saved.count}` : "Для игр и сервисов, которые блокируют по адресу"}>
-      <p className="probe__sum" style={{ marginBottom: 10 }}>По одному адресу или подсети на строку: <span className="mono">203.0.113.7</span> или <span className="mono">203.0.113.0/24</span>. Обход включается для всего, что идёт к этим адресам, — сайтов, игр и программ, по TCP и UDP на любых портах, даже если их нет в списке сервисов.</p>
-      <textarea className="field field--area mono" aria-label="Свои IP-адреса и подсети" spellCheck={false} rows={6} value={text} disabled={!saved || busy}
-        placeholder={"# комментарий\n203.0.113.7\n203.0.113.0/24\n2001:db8::/48"} onChange={(e) => { setText(e.target.value); setNotice(null); }} />
-      {notice && <Note tone={notice.warn ? "warn" : undefined} icon={notice.warn ? "alert" : "info"}>{notice.text}</Note>}
-      <div className="inline"><Button kind="solid" disabled={!saved || busy || text === saved.text} onClick={() => void save()}>{busy ? "Сохраняем…" : "Сохранить"}</Button></div>
-    </Disclosure>
+    <Glass className="card ipeditor">
+      <header className="card-head"><span className="kicker">Свои IP-адреса</span>{initial?.count ? <Badge tone="accent">Записей: {initial.count}</Badge> : null}</header>
+      <p className="ipeditor__hint">По одному адресу или подсети на строку: <span className="mono">203.0.113.7</span> или <span className="mono">203.0.113.0/24</span>. Обход работает для всего, что идёт к этим адресам, — сайтов, игр и программ, по TCP и UDP на любых портах.</p>
+      <textarea className="field field--area mono" aria-label="Свои IP-адреса и подсети" spellCheck={false} rows={9} value={text} disabled={busy} autoFocus
+        placeholder={"# комментарий\n203.0.113.7\n203.0.113.0/24\n2001:db8::/48"} onChange={(e) => { setText(e.target.value); setError(""); }} />
+      {error ? <Note tone="warn" icon="alert">{error}</Note> : running && <Note icon="info">Новый список начнёт действовать после переподключения.</Note>}
+      <div className="inline">
+        <Button kind="solid" disabled={busy || text === (initial?.text ?? "")} onClick={() => void save()}>{busy ? "Сохраняем…" : "Сохранить"}</Button>
+        <Button kind="ghost" disabled={busy} onClick={() => onClose()}>Отмена</Button>
+      </div>
+    </Glass>
   );
 }
 
@@ -364,7 +478,7 @@ const ytTargets: Record<string, string> = { site: "YouTube", image: "Изобр�
 const ytStages: Record<string, string> = { dns: "ошибка DNS", tcp: "нет соединения", tls: "не отвечает HTTPS", http: "нет ответа" };
 const ytDNS: Record<string, string> = { not_found: "адрес не найден", timeout: "DNS не ответил", error: "ошибка DNS" };
 
-export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir }: { motion: boolean; startup: boolean; onMotion: (v: boolean) => void; onStartup: (v: boolean) => void; baseDir?: string }) {
+export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, theme, onTheme }: { motion: boolean; startup: boolean; onMotion: (v: boolean) => void; onStartup: (v: boolean) => void; baseDir?: string; theme?: Theme; onTheme?: (t: Theme) => void }) {
   const tuning = usePoll<NetworkTuningView>(() => api.getNetworkTuning(loadOptions()), 1500);
   const [auto, setAuto] = useState(false);
   const [busy, setBusy] = useState(true);
@@ -376,33 +490,51 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir }
   const health = tuning.value?.health;
   const phase = health?.phase ?? "waiting";
   const tone: Tone = phase === "healthy" || phase === "recovered" ? "success" : phase === "unavailable" || phase === "network_down" || phase === "dns_error" || phase === "degraded" ? "warning" : "neutral";
+  const themes: { id: Theme; label: string }[] = [{ id: "black", label: "Тёмная" }, { id: "light", label: "Светлая" }];
   return (
-    <div className="page-body">
-      <PageHead kicker="Под себя" title="Настройки" note="Оформление, запуск и автоматическое восстановление связи." />
-      <Glass className="card">
-        <header className="card-head"><span className="kicker">Оформление</span></header>
-        <Row title="Мягкие анимации" note="Анимация кнопки включения, переходы и живой фон. Системная настройка уменьшения движения имеет приоритет."><Toggle label="Мягкие анимации" checked={motion} onChange={onMotion} /></Row>
-        <Row title="Стартовый экран" note="Действует со следующего запуска"><Toggle label="Стартовый экран" checked={startup} onChange={onStartup} /></Row>
-      </Glass>
-      <UpdateCard />
-      <Glass className="card">
-        <header className="card-head"><span className="kicker">YouTube · автовосстановление</span><Badge tone={tone} pulse={phase === "checking" || phase === "recovering"}>Автоматически</Badge></header>
-        <p className="lead">{ytPhases[phase] ?? "Проверка недоступна"}</p>
-        {health?.fresh && <div className="meta"><span>{ytProfiles[health.profile] ?? "Способ проверяется"}</span><span>{health.checkedAt ? `проверено в ${new Date(health.checkedAt).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}` : "проверяется"}</span>{health.switches > 0 && <span>замен: {health.switches}</span>}{health.rollbacks > 0 && <span>откатов: {health.rollbacks}</span>}</div>}
-        {health?.fresh && health.checks.length > 0 && <div className="stages">{health.checks.map((c) => {
-          const waitingMedia = c.target === "media_transport" && !health.mediaObserved;
-          return <span key={c.target} className={`chip chip--${waitingMedia ? "idle" : c.ok ? "ok" : "fail"}`}><i />{ytTargets[c.target] ?? "Проверка"}<small>{waitingMedia ? "ждём видео" : c.ok ? `${c.ms} мс` : ytDNS[c.dns ?? ""] ?? ytStages[c.stage] ?? "сбой"}</small></span>;
-        })}</div>}
-        <Note>При повторном сбое Evasion проверяет другие способы на тестовых соединениях; подходящий применяется сразу, неудачная замена откатывается. Без интернета стратегии вслепую не переключаются.</Note>
-        <Row title="Память проверенных маршрутов Telegram" note="Ускоряет следующий запуск; доступность каналов всё равно проверяется заново."><Toggle label="Память маршрутов Telegram" checked={tuning.value?.telegram ?? true} disabled={!tuning.value || busy} onChange={(v) => void change(async () => { await api.setNetworkTuningSettings(true, v); await tuning.refresh(); })} /></Row>
-      </Glass>
-      <Glass className="card" aria-busy={busy}>
-        <header className="card-head"><span className="kicker">Система</span></header>
-        {!isMac && <Row title="Автозапуск с Windows" note="Запускать Evasion после входа и сразу подключаться"><Toggle label="Автозапуск с Windows" checked={auto} disabled={busy} onChange={(v) => void change(async () => { await api.setAutoStart(v, loadOptions()); setAuto(await api.getAutoStart()); })} /></Row>}
-        {reports?.available && <Row title="Отчёты об ошибках" note="Если обход не помогает или приложение падает, отправлять разработчику отчёт с журналом подключения. IP-адреса, ключи и личные пути вырезаются."><Toggle label="Отправлять отчёты об ошибках" checked={reports.enabled} disabled={busy} onChange={(v) => void change(async () => setReports(await api.setErrorReports(v)))} /></Row>}
-        <Row title="Папка данных" note={<span className="path">{baseDir || "%LOCALAPPDATA%\\Evasion"}</span>}><Button icon="folder" onClick={() => void api.openDataFolder()}>Открыть</Button></Row>
-        {(error || tuning.error) && <Note tone="warn" icon="alert">{error || tuning.error}</Note>}
-      </Glass>
+    <div className="page-body settings">
+      <PageHead kicker="Под себя" title="Настройки" action={<p className="settings__note">Оформление, запуск и автоматическое восстановление связи.</p>} />
+      <div className="setgrid">
+        <section className="settile settile--wide settile--look" aria-label="Оформление">
+          <div className="settile__col">
+            <span className="settile__kicker">Оформление</span>
+            <div className="themes" role="radiogroup" aria-label="Тема">
+              {themes.map((t) => (
+                <button key={t.id} type="button" role="radio" aria-checked={theme === t.id} className={`theme theme--${t.id}`} onClick={() => onTheme?.(t.id)}>
+                  <span className="theme__view" aria-hidden="true"><i /><b /></span>
+                  <span className="theme__label">{t.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="settile__col settile__col--rows">
+            <div className="setrow"><div><strong>Мягкие анимации</strong><small>Кнопка, переходы, живой фон</small></div><Toggle label="Мягкие анимации" checked={motion} onChange={onMotion} /></div>
+            <div className="setrow"><div><strong>Стартовый экран</strong><small>Со следующего запуска</small></div><Toggle label="Стартовый экран" checked={startup} onChange={onStartup} /></div>
+          </div>
+        </section>
+        <UpdateTile />
+        <section className="settile settile--wide" aria-label="Связь">
+          <header className="settile__head"><span className="settile__kicker">YouTube · автовосстановление</span><Badge tone={tone} pulse={phase === "checking" || phase === "recovering"}>Автоматически</Badge></header>
+          <strong className="settile__lead">{ytPhases[phase] ?? "Проверка недоступна"}</strong>
+          {health?.fresh && <div className="meta"><span>{ytProfiles[health.profile] ?? "Способ проверяется"}</span><span>{health.checkedAt ? `проверено в ${new Date(health.checkedAt).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}` : "проверяется"}</span>{health.switches > 0 && <span>замен: {health.switches}</span>}{health.rollbacks > 0 && <span>откатов: {health.rollbacks}</span>}</div>}
+          {health?.fresh && health.checks.length > 0 && <div className="checks">{health.checks.map((c) => {
+            const waitingMedia = c.target === "media_transport" && !health.mediaObserved;
+            return <span key={c.target} className={`check check--${waitingMedia ? "idle" : c.ok ? "ok" : "fail"}`}><strong><i />{ytTargets[c.target] ?? "Проверка"}</strong><small>{waitingMedia ? "ждём видео" : c.ok ? `${c.ms} мс` : ytDNS[c.dns ?? ""] ?? ytStages[c.stage] ?? "сбой"}</small></span>;
+          })}</div>}
+          <div className="settile__foot">
+            <p>При сбое Evasion сам пробует другие способы на тестовых соединениях и откатывает неудачные. Без интернета ничего не переключает.</p>
+            <span className="settile__label">Память маршрутов Telegram</span>
+            <Toggle label="Память проверенных маршрутов Telegram" checked={tuning.value?.telegram ?? true} disabled={!tuning.value || busy} onChange={(v) => void change(async () => { await api.setNetworkTuningSettings(true, v); await tuning.refresh(); })} />
+          </div>
+        </section>
+        <section className="settile" aria-label="Система" aria-busy={busy}>
+          <span className="settile__kicker">Система</span>
+          {!isMac && <div className="setrow" data-tip="Запускать Evasion после входа и сразу подключаться"><strong>Автозапуск</strong><Toggle label="Автозапуск с Windows" checked={auto} disabled={busy} onChange={(v) => void change(async () => { await api.setAutoStart(v, loadOptions()); setAuto(await api.getAutoStart()); })} /></div>}
+          {reports?.available && <div className="setrow" data-tip="Если обход не помогает или приложение падает, отправлять разработчику отчёт с журналом. IP-адреса, ключи и личные пути вырезаются."><strong>Отчёты об ошибках</strong><Toggle label="Отправлять отчёты об ошибках" checked={reports.enabled} disabled={busy} onChange={(v) => void change(async () => setReports(await api.setErrorReports(v)))} /></div>}
+          <button type="button" className="settile__folder" data-tip={baseDir || "%LOCALAPPDATA%\\Evasion"} onClick={() => void api.openDataFolder()}><Icon name="folder" size={15} />Папка данных</button>
+        </section>
+      </div>
+      {(error || tuning.error) && <Note tone="warn" icon="alert">{error || tuning.error}</Note>}
     </div>
   );
 }
