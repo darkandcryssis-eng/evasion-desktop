@@ -34,7 +34,7 @@ export function telegramMode(): TelegramMode {
 // Two-tone headline: a quiet lead-in and the word that matters.
 const headline: Record<EnginePhase, [string, string]> = { stopped: ["Всё готово", "к запуску"], starting: ["Секунду,", "соединяем"], running: ["Вы", "подключены"], stopping: ["Возвращаем", "сеть"], failed: ["Не удалось", "подключить"] };
 const hint: Record<EnginePhase, string> = {
-  stopped: "Включите обход для Discord и YouTube. Остальное настроим за вас.",
+  stopped: "Включите обход для Discord, YouTube и Instagram. Остальное настроим за вас.",
   starting: "Это займёт несколько секунд.",
   running: "Можно свернуть окно — обход продолжит работать.",
   stopping: "Возвращаем сеть в исходное состояние",

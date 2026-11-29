@@ -25,6 +25,18 @@
     "discord_cdn": [
       "cdn.discordapp.com",
       "discordapp.net"
+    ],
+    "instagram": [
+      "instagram.com",
+      "cdninstagram.com",
+      "ig.me",
+      "instagr.am",
+      "fbcdn.net",
+      "fbsbx.com",
+      "facebook.com",
+      "facebook.net",
+      "fb.com",
+      "fb.me"
     ]
   },
   "vantage": {
@@ -34,7 +46,9 @@
   },
   "probe_targets": [
     "www.youtube.com",
-    "discord.com"
+    "discord.com",
+    "www.instagram.com",
+    "scontent.cdninstagram.com"
   ],
   "control_targets": [
     "example.com",
@@ -51,6 +65,194 @@
         "domains": [
           "gateway.discord.gg",
           "media.discordapp.net"
+        ]
+      },
+      {
+        "safe_ips": [
+          "31.13.72.53",
+          "57.144.248.34"
+        ],
+        "domains": [
+          "instagram.com",
+          "www.instagram.com",
+          "i.instagram.com",
+          "b.i.instagram.com",
+          "graph.instagram.com",
+          "help.instagram.com",
+          "accountscenter.instagram.com",
+          "edge-chat.instagram.com",
+          "gateway.instagram.com",
+          "about.instagram.com",
+          "l.instagram.com",
+          "privacycenter.instagram.com"
+        ]
+      },
+      {
+        "safe_ips": [
+          "31.13.72.53",
+          "163.70.151.63"
+        ],
+        "domains": [
+          "static.cdninstagram.com",
+          "scontent.cdninstagram.com",
+          "scontent-arn2-1.cdninstagram.com",
+          "scontent-arn2-2.cdninstagram.com",
+          "scontent-arn2-3.cdninstagram.com",
+          "scontent-sto2-1.cdninstagram.com",
+          "scontent-hel3-1.cdninstagram.com",
+          "scontent-hel2-1.cdninstagram.com",
+          "scontent-hel1-1.cdninstagram.com",
+          "scontent-waw1-1.cdninstagram.com",
+          "scontent-waw2-1.cdninstagram.com",
+          "scontent-ams2-1.cdninstagram.com",
+          "scontent-ams4-1.cdninstagram.com",
+          "scontent-ams2-2.cdninstagram.com",
+          "scontent-fra3-1.cdninstagram.com",
+          "scontent-fra3-2.cdninstagram.com",
+          "scontent-fra5-1.cdninstagram.com",
+          "scontent-fra5-2.cdninstagram.com",
+          "scontent-lhr8-1.cdninstagram.com",
+          "scontent-lhr8-2.cdninstagram.com",
+          "scontent-lhr6-1.cdninstagram.com",
+          "scontent-vie1-1.cdninstagram.com",
+          "scontent-prg1-1.cdninstagram.com",
+          "scontent-otp1-1.cdninstagram.com",
+          "scontent-otp2-1.cdninstagram.com",
+          "scontent-bud2-1.cdninstagram.com",
+          "scontent-cph2-1.cdninstagram.com",
+          "scontent-dus1-1.cdninstagram.com",
+          "scontent-ham3-1.cdninstagram.com",
+          "scontent-ber1-1.cdninstagram.com",
+          "scontent-muc2-1.cdninstagram.com",
+          "scontent-kbp1-1.cdninstagram.com",
+          "scontent-iev1-1.cdninstagram.com",
+          "scontent-beg1-1.cdninstagram.com",
+          "scontent-sof1-1.cdninstagram.com",
+          "scontent-tll1-1.cdninstagram.com",
+          "scontent-rix1-1.cdninstagram.com",
+          "scontent-vno1-1.cdninstagram.com",
+          "scontent-mad1-1.cdninstagram.com",
+          "scontent-mxp1-1.cdninstagram.com",
+          "scontent-mrs2-1.cdninstagram.com",
+          "scontent-cdg4-1.cdninstagram.com",
+          "scontent-ist1-1.cdninstagram.com",
+          "scontent-tlv3-1.cdninstagram.com",
+          "scontent-dxb1-1.cdninstagram.com",
+          "scontent-bom1-1.cdninstagram.com"
+        ]
+      },
+      {
+        "safe_ips": [
+          "31.13.72.53",
+          "163.70.151.63"
+        ],
+        "domains": [
+          "scontent.xx.fbcdn.net",
+          "scontent-arn2-1.xx.fbcdn.net",
+          "scontent-arn2-2.xx.fbcdn.net",
+          "scontent-arn2-3.xx.fbcdn.net",
+          "scontent-sto2-1.xx.fbcdn.net",
+          "scontent-hel3-1.xx.fbcdn.net",
+          "scontent-hel2-1.xx.fbcdn.net",
+          "scontent-hel1-1.xx.fbcdn.net",
+          "scontent-waw1-1.xx.fbcdn.net",
+          "scontent-waw2-1.xx.fbcdn.net",
+          "scontent-ams2-1.xx.fbcdn.net",
+          "scontent-ams4-1.xx.fbcdn.net",
+          "scontent-ams2-2.xx.fbcdn.net",
+          "scontent-fra3-1.xx.fbcdn.net",
+          "scontent-fra3-2.xx.fbcdn.net",
+          "scontent-fra5-1.xx.fbcdn.net",
+          "scontent-fra5-2.xx.fbcdn.net",
+          "scontent-lhr8-1.xx.fbcdn.net",
+          "scontent-lhr8-2.xx.fbcdn.net",
+          "scontent-lhr6-1.xx.fbcdn.net",
+          "scontent-vie1-1.xx.fbcdn.net",
+          "scontent-prg1-1.xx.fbcdn.net",
+          "scontent-otp1-1.xx.fbcdn.net",
+          "scontent-otp2-1.xx.fbcdn.net",
+          "scontent-bud2-1.xx.fbcdn.net",
+          "scontent-cph2-1.xx.fbcdn.net",
+          "scontent-dus1-1.xx.fbcdn.net",
+          "scontent-ham3-1.xx.fbcdn.net",
+          "scontent-ber1-1.xx.fbcdn.net",
+          "scontent-muc2-1.xx.fbcdn.net",
+          "scontent-kbp1-1.xx.fbcdn.net",
+          "scontent-iev1-1.xx.fbcdn.net",
+          "scontent-beg1-1.xx.fbcdn.net",
+          "scontent-sof1-1.xx.fbcdn.net",
+          "scontent-tll1-1.xx.fbcdn.net",
+          "scontent-rix1-1.xx.fbcdn.net",
+          "scontent-vno1-1.xx.fbcdn.net",
+          "scontent-mad1-1.xx.fbcdn.net",
+          "scontent-mxp1-1.xx.fbcdn.net",
+          "scontent-mrs2-1.xx.fbcdn.net",
+          "scontent-cdg4-1.xx.fbcdn.net",
+          "scontent-ist1-1.xx.fbcdn.net",
+          "scontent-tlv3-1.xx.fbcdn.net",
+          "scontent-dxb1-1.xx.fbcdn.net",
+          "scontent-bom1-1.xx.fbcdn.net",
+          "instagram.farn2-1.fna.fbcdn.net",
+          "instagram.farn2-2.fna.fbcdn.net",
+          "instagram.farn2-3.fna.fbcdn.net",
+          "instagram.fsto2-1.fna.fbcdn.net",
+          "instagram.fhel3-1.fna.fbcdn.net",
+          "instagram.fhel2-1.fna.fbcdn.net",
+          "instagram.fhel1-1.fna.fbcdn.net",
+          "instagram.fwaw1-1.fna.fbcdn.net",
+          "instagram.fwaw2-1.fna.fbcdn.net",
+          "instagram.fams2-1.fna.fbcdn.net",
+          "instagram.fams4-1.fna.fbcdn.net",
+          "instagram.fams2-2.fna.fbcdn.net",
+          "instagram.ffra3-1.fna.fbcdn.net",
+          "instagram.ffra3-2.fna.fbcdn.net",
+          "instagram.ffra5-1.fna.fbcdn.net",
+          "instagram.ffra5-2.fna.fbcdn.net",
+          "instagram.flhr8-1.fna.fbcdn.net",
+          "instagram.flhr8-2.fna.fbcdn.net",
+          "instagram.flhr6-1.fna.fbcdn.net",
+          "instagram.fvie1-1.fna.fbcdn.net",
+          "instagram.fprg1-1.fna.fbcdn.net",
+          "instagram.fotp1-1.fna.fbcdn.net",
+          "instagram.fotp2-1.fna.fbcdn.net",
+          "instagram.fbud2-1.fna.fbcdn.net",
+          "instagram.fcph2-1.fna.fbcdn.net",
+          "instagram.fdus1-1.fna.fbcdn.net",
+          "instagram.fham3-1.fna.fbcdn.net",
+          "instagram.fber1-1.fna.fbcdn.net",
+          "instagram.fmuc2-1.fna.fbcdn.net",
+          "instagram.fkbp1-1.fna.fbcdn.net",
+          "instagram.fiev1-1.fna.fbcdn.net",
+          "instagram.fbeg1-1.fna.fbcdn.net",
+          "instagram.fsof1-1.fna.fbcdn.net",
+          "instagram.ftll1-1.fna.fbcdn.net",
+          "instagram.frix1-1.fna.fbcdn.net",
+          "instagram.fvno1-1.fna.fbcdn.net",
+          "instagram.fmad1-1.fna.fbcdn.net",
+          "instagram.fmxp1-1.fna.fbcdn.net",
+          "instagram.fmrs2-1.fna.fbcdn.net",
+          "instagram.fcdg4-1.fna.fbcdn.net",
+          "instagram.fist1-1.fna.fbcdn.net",
+          "instagram.ftlv3-1.fna.fbcdn.net",
+          "instagram.fdxb1-1.fna.fbcdn.net",
+          "instagram.fbom1-1.fna.fbcdn.net"
+        ]
+      },
+      {
+        "safe_ips": [
+          "31.13.72.53",
+          "163.70.151.63"
+        ],
+        "domains": [
+          "facebook.com"
+        ]
+      },
+      {
+        "safe_ips": [
+          "31.13.72.12"
+        ],
+        "domains": [
+          "static.xx.fbcdn.net"
         ]
       }
     ]
@@ -2252,6 +2454,788 @@
                   "right": {
                     "kind": "send"
                   }
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "instagram": {
+      "rotation": [
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "tcp_overlap",
+                "params": {
+                  "preset": "tls_cover_681",
+                  "offset": 1
+                }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "tcp_overlap",
+                "params": {
+                  "preset": "tls_cover_681_yandex",
+                  "offset": 1
+                }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "duplicate",
+                "left": {
+                  "kind": "tamper",
+                  "params": {
+                    "field": "tcp_seq",
+                    "mode": "add",
+                    "value": 4294957296
+                  },
+                  "left": {
+                    "kind": "tamper",
+                    "params": {
+                      "field": "payload",
+                      "mode": "replace",
+                      "preset": "tls_clienthello_vk"
+                    },
+                    "left": {
+                      "kind": "send"
+                    }
+                  }
+                },
+                "right": {
+                  "kind": "fragment",
+                  "params": {
+                    "proto": "tcp",
+                    "at": "inside_sld",
+                    "order": "reverse"
+                  },
+                  "left": {
+                    "kind": "send"
+                  },
+                  "right": {
+                    "kind": "send"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "duplicate",
+                "left": {
+                  "kind": "tamper",
+                  "params": {
+                    "field": "tcp_seq",
+                    "mode": "add",
+                    "value": 4294957296
+                  },
+                  "left": {
+                    "kind": "tamper",
+                    "params": {
+                      "field": "payload",
+                      "mode": "replace",
+                      "preset": "tls_clienthello_yandex"
+                    },
+                    "left": {
+                      "kind": "send"
+                    }
+                  }
+                },
+                "right": {
+                  "kind": "duplicate",
+                  "left": {
+                    "kind": "tamper",
+                    "params": {
+                      "field": "tcp_seq",
+                      "mode": "add",
+                      "value": 4294957296
+                    },
+                    "left": {
+                      "kind": "tamper",
+                      "params": {
+                        "field": "payload",
+                        "mode": "replace",
+                        "preset": "tls_clienthello_yandex"
+                      },
+                      "left": {
+                        "kind": "send"
+                      }
+                    }
+                  },
+                  "right": {
+                    "kind": "duplicate",
+                    "left": {
+                      "kind": "tamper",
+                      "params": {
+                        "field": "tcp_seq",
+                        "mode": "add",
+                        "value": 4294957296
+                      },
+                      "left": {
+                        "kind": "tamper",
+                        "params": {
+                          "field": "payload",
+                          "mode": "replace",
+                          "preset": "tls_clienthello_yandex"
+                        },
+                        "left": {
+                          "kind": "send"
+                        }
+                      }
+                    },
+                    "right": {
+                      "kind": "duplicate",
+                      "left": {
+                        "kind": "tamper",
+                        "params": {
+                          "field": "tcp_seq",
+                          "mode": "add",
+                          "value": 4294957296
+                        },
+                        "left": {
+                          "kind": "tamper",
+                          "params": {
+                            "field": "payload",
+                            "mode": "replace",
+                            "preset": "tls_clienthello_yandex"
+                          },
+                          "left": {
+                            "kind": "send"
+                          }
+                        }
+                      },
+                      "right": {
+                        "kind": "duplicate",
+                        "left": {
+                          "kind": "tamper",
+                          "params": {
+                            "field": "tcp_seq",
+                            "mode": "add",
+                            "value": 4294957296
+                          },
+                          "left": {
+                            "kind": "tamper",
+                            "params": {
+                              "field": "payload",
+                              "mode": "replace",
+                              "preset": "tls_clienthello_yandex"
+                            },
+                            "left": {
+                              "kind": "send"
+                            }
+                          }
+                        },
+                        "right": {
+                          "kind": "duplicate",
+                          "left": {
+                            "kind": "tamper",
+                            "params": {
+                              "field": "tcp_seq",
+                              "mode": "add",
+                              "value": 4294957296
+                            },
+                            "left": {
+                              "kind": "tamper",
+                              "params": {
+                                "field": "payload",
+                                "mode": "replace",
+                                "preset": "tls_clienthello_yandex"
+                              },
+                              "left": {
+                                "kind": "send"
+                              }
+                            }
+                          },
+                          "right": {
+                            "kind": "tcp_overlap",
+                            "params": {
+                              "preset": "tls_cover_681",
+                              "offset": 1
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "tcp_overlap",
+                "params": {
+                  "preset": "tls_cover_681"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "duplicate",
+                "left": {
+                  "kind": "tamper",
+                  "params": {
+                    "field": "ipv4_ttl",
+                    "mode": "auto_ttl",
+                    "value": 1
+                  },
+                  "left": {
+                    "kind": "tamper",
+                    "params": {
+                      "field": "payload",
+                      "mode": "replace",
+                      "preset": "tls_clienthello_google"
+                    },
+                    "left": {
+                      "kind": "send"
+                    }
+                  }
+                },
+                "right": {
+                  "kind": "fragment",
+                  "params": {
+                    "proto": "tcp",
+                    "at": "inside_sni",
+                    "order": "forward"
+                  },
+                  "left": {
+                    "kind": "send"
+                  },
+                  "right": {
+                    "kind": "send"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "duplicate",
+                "left": {
+                  "kind": "tamper",
+                  "params": {
+                    "field": "tcp_checksum",
+                    "mode": "corrupt"
+                  },
+                  "left": {
+                    "kind": "tamper",
+                    "params": {
+                      "field": "payload",
+                      "mode": "replace",
+                      "preset": "tls_clienthello_google"
+                    },
+                    "left": {
+                      "kind": "send"
+                    }
+                  }
+                },
+                "right": {
+                  "kind": "fragment",
+                  "params": {
+                    "proto": "tcp",
+                    "at": "inside_sni",
+                    "order": "forward"
+                  },
+                  "left": {
+                    "kind": "send"
+                  },
+                  "right": {
+                    "kind": "send"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "duplicate",
+                "left": {
+                  "kind": "tamper",
+                  "params": {
+                    "field": "tcp_seq",
+                    "mode": "add",
+                    "value": 4294957296
+                  },
+                  "left": {
+                    "kind": "tamper",
+                    "params": {
+                      "field": "payload",
+                      "mode": "replace",
+                      "preset": "tls_clienthello_apple"
+                    },
+                    "left": {
+                      "kind": "send"
+                    }
+                  }
+                },
+                "right": {
+                  "kind": "fragment",
+                  "params": {
+                    "proto": "tcp",
+                    "at": "inside_sni",
+                    "order": "forward"
+                  },
+                  "left": {
+                    "kind": "send"
+                  },
+                  "right": {
+                    "kind": "send"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "tcp_overlap",
+                "params": {
+                  "preset": "tls_cover_681_apple"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "duplicate",
+                "left": {
+                  "kind": "tamper",
+                  "params": {
+                    "field": "tcp_checksum",
+                    "mode": "corrupt"
+                  },
+                  "left": {
+                    "kind": "tamper",
+                    "params": {
+                      "field": "payload",
+                      "mode": "replace",
+                      "length": 200
+                    },
+                    "left": {
+                      "kind": "send"
+                    }
+                  }
+                },
+                "right": {
+                  "kind": "send"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "duplicate",
+                "left": {
+                  "kind": "tamper",
+                  "params": {
+                    "field": "ipv4_ttl",
+                    "mode": "auto_ttl",
+                    "value": 1
+                  },
+                  "left": {
+                    "kind": "tamper",
+                    "params": {
+                      "field": "payload",
+                      "mode": "replace",
+                      "preset": "tls_clienthello_google"
+                    },
+                    "left": {
+                      "kind": "send"
+                    }
+                  }
+                },
+                "right": {
+                  "kind": "fragment",
+                  "params": {
+                    "proto": "tcp",
+                    "at": "inside_sld",
+                    "order": "forward"
+                  },
+                  "left": {
+                    "kind": "send"
+                  },
+                  "right": {
+                    "kind": "send"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "duplicate",
+                "left": {
+                  "kind": "tamper",
+                  "params": {
+                    "field": "tcp_seq",
+                    "mode": "add",
+                    "value": 4294957296
+                  },
+                  "left": {
+                    "kind": "tamper",
+                    "params": {
+                      "field": "payload",
+                      "mode": "replace",
+                      "preset": "tls_clienthello_google"
+                    },
+                    "left": {
+                      "kind": "send"
+                    }
+                  }
+                },
+                "right": {
+                  "kind": "fragment",
+                  "params": {
+                    "proto": "tcp",
+                    "at": "inside_sld",
+                    "order": "forward"
+                  },
+                  "left": {
+                    "kind": "send"
+                  },
+                  "right": {
+                    "kind": "send"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "fragment",
+                "params": {
+                  "proto": "tcp",
+                  "at": "inside_sni",
+                  "order": "reverse"
+                },
+                "left": {
+                  "kind": "send"
+                },
+                "right": {
+                  "kind": "send"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "fragment",
+                "params": {
+                  "proto": "tcp",
+                  "at": "inside_sni",
+                  "order": "forward"
+                },
+                "left": {
+                  "kind": "send"
+                },
+                "right": {
+                  "kind": "send"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "duplicate",
+                "left": {
+                  "kind": "tamper",
+                  "params": {
+                    "field": "tcp_checksum",
+                    "mode": "corrupt"
+                  },
+                  "left": {
+                    "kind": "tamper",
+                    "params": {
+                      "field": "payload",
+                      "mode": "replace",
+                      "length": 200
+                    },
+                    "left": {
+                      "kind": "send"
+                    }
+                  }
+                },
+                "right": {
+                  "kind": "fragment",
+                  "params": {
+                    "proto": "tcp",
+                    "at": "inside_sni",
+                    "order": "forward"
+                  },
+                  "left": {
+                    "kind": "send"
+                  },
+                  "right": {
+                    "kind": "send"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "duplicate",
+                "left": {
+                  "kind": "tamper",
+                  "params": {
+                    "field": "tcp_seq",
+                    "mode": "add",
+                    "value": 4294957296
+                  },
+                  "left": {
+                    "kind": "tamper",
+                    "params": {
+                      "field": "payload",
+                      "mode": "replace",
+                      "preset": "tls_clienthello_google"
+                    },
+                    "left": {
+                      "kind": "send"
+                    }
+                  }
+                },
+                "right": {
+                  "kind": "fragment",
+                  "params": {
+                    "proto": "tcp",
+                    "at": "inside_sni",
+                    "order": "forward"
+                  },
+                  "left": {
+                    "kind": "send"
+                  },
+                  "right": {
+                    "kind": "send"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "duplicate",
+                "left": {
+                  "kind": "tamper",
+                  "params": {
+                    "field": "tcp_checksum",
+                    "mode": "corrupt"
+                  },
+                  "left": {
+                    "kind": "tamper",
+                    "params": {
+                      "field": "payload",
+                      "mode": "replace",
+                      "length": 200
+                    },
+                    "left": {
+                      "kind": "send"
+                    }
+                  }
+                },
+                "right": {
+                  "kind": "fragment",
+                  "params": {
+                    "proto": "tcp",
+                    "at": "inside_sni",
+                    "order": "reverse"
+                  },
+                  "left": {
+                    "kind": "send"
+                  },
+                  "right": {
+                    "kind": "send"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "duplicate",
+                "left": {
+                  "kind": "tamper",
+                  "params": {
+                    "field": "ipv4_ttl",
+                    "mode": "replace",
+                    "value": 2
+                  },
+                  "left": {
+                    "kind": "tamper",
+                    "params": {
+                      "field": "payload",
+                      "mode": "replace",
+                      "length": 200
+                    },
+                    "left": {
+                      "kind": "send"
+                    }
+                  }
+                },
+                "right": {
+                  "kind": "send"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "duplicate",
+                "left": {
+                  "kind": "tamper",
+                  "params": {
+                    "field": "ipv4_ttl",
+                    "mode": "replace",
+                    "value": 6
+                  },
+                  "left": {
+                    "kind": "tamper",
+                    "params": {
+                      "field": "payload",
+                      "mode": "replace",
+                      "length": 200
+                    },
+                    "left": {
+                      "kind": "send"
+                    }
+                  }
+                },
+                "right": {
+                  "kind": "send"
                 }
               }
             }

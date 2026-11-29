@@ -43,6 +43,10 @@ var DiscordAPI = Endpoint{ID: "discord-api", Name: "Discord · API", Host: "disc
 var DiscordGateway = Endpoint{ID: "discord-gateway", Name: "Discord · события", Host: "gateway.discord.gg", Path: "/?v=10&encoding=json", Gateway: true}
 var TelegramWeb = Endpoint{ID: "telegram-web", Name: "Telegram · веб-доступ", Host: "web.telegram.org", Path: "/"}
 
+// InstagramWeb идёт через hosts-подмену transport_fallback: системный резолвер
+// читает hosts, поэтому проверка видит тот же адрес, что и браузер.
+var InstagramWeb = Endpoint{ID: "instagram-web", Name: "Instagram · веб", Host: "www.instagram.com", Path: "/"}
+
 func Failure(stage string, err error) (string, string, string) {
 	var dns *net.DNSError
 	var cert *tls.CertificateVerificationError

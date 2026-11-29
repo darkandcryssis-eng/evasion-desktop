@@ -131,7 +131,7 @@ func (a *App) RunServiceDiagnostics() ([]ServiceDiagnostic, error) {
 	defer a.serviceMu.Unlock()
 	ctx, cancel := a.serviceContext()
 	defer cancel()
-	endpoints := []netcheck.Endpoint{netcheck.TelegramWeb, netcheck.DiscordAPI, netcheck.DiscordGateway}
+	endpoints := []netcheck.Endpoint{netcheck.TelegramWeb, netcheck.DiscordAPI, netcheck.DiscordGateway, netcheck.InstagramWeb}
 	results := make([]ServiceDiagnostic, len(endpoints)+1)
 	var wg sync.WaitGroup
 	for i, endpoint := range endpoints {

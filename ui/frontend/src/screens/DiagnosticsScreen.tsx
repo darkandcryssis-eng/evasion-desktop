@@ -5,7 +5,7 @@ import { AnimatedCollapse } from "../components/AnimatedCollapse";
 import { StatusBadge } from "../components/StatusBadge";
 import { api, type DiagnosticItem, type DiagnosticTone, type DoctorCheck, type ServiceDiagnostic } from "../api";
 
-const serviceNames = [ ["telegram", "Telegram · протокол"], ["telegram-web", "Telegram · веб-доступ"], ["discord-api", "Discord · API"], ["discord-gateway", "Discord · события"] ];
+const serviceNames = [ ["telegram", "Telegram · протокол"], ["telegram-web", "Telegram · веб-доступ"], ["discord-api", "Discord · API"], ["discord-gateway", "Discord · события"], ["instagram-web", "Instagram · веб"] ];
 const stageNames: Record<string, string> = { dns: "DNS", tcp: "TCP", tls: "TLS", https: "HTTPS", gateway: "WebSocket", mtproto: "MTProto" };
 
 const doctorTone = (status: string): DiagnosticTone => {
