@@ -118,6 +118,47 @@ func TestTelegramOnlyDelivery(t *testing.T) {
 	}
 }
 
+func TestManualReportsAreNeverMerged(t *testing.T) {
+	ft, tg := newFakeTelegram(t)
+	r, err := newRelay(nil, tg, t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	r.now = func() time.Time { return now }
+	h := r.routes()
+	manual := func(install, at string) string {
+		b, _ := json.Marshal(map[string]any{"schema": 1, "kind": "manual", "at": at, "version": "0.1.38",
+			"platform": "windows/amd64", "install": install, "summary": "Отчёт отправлен из приложения", "logs": "10:00:01 INFO engine started"})
+		return string(b)
+	}
+
+	// Два человека — два файла, а не «повторилась».
+	for _, in := range []string{"aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"} {
+		if w := post(h, manual(in, "2026-11-28T10:00:00Z")); w.Code != http.StatusAccepted {
+			t.Fatalf("status %d: %s", w.Code, w.Body)
+		}
+	}
+	if len(ft.docs) != 2 || len(ft.messages) != 0 {
+		t.Fatalf("docs=%d messages=%d", len(ft.docs), len(ft.messages))
+	}
+	if ft.docs[0].name == ft.docs[1].name || !strings.HasPrefix(ft.docs[1].name, "evasion-manual-") {
+		t.Fatalf("names: %q %q", ft.docs[0].name, ft.docs[1].name)
+	}
+	// Тот же человек сразу ещё раз — отказ без файла (двойное нажатие).
+	if w := post(h, manual("aaaaaaaaaaaaaaaa", "2026-11-28T10:00:20Z")); w.Code != http.StatusTooManyRequests || len(ft.docs) != 2 {
+		t.Fatalf("double send: status %d docs %d", w.Code, len(ft.docs))
+	}
+	// Через минуту — снова целиком.
+	now = now.Add(2 * time.Minute)
+	if w := post(h, manual("aaaaaaaaaaaaaaaa", "2026-11-28T10:02:00Z")); w.Code != http.StatusAccepted || len(ft.docs) != 3 {
+		t.Fatalf("later send: status %d docs %d", w.Code, len(ft.docs))
+	}
+	if len(r.state) != 0 {
+		t.Fatalf("manual reports must not be stored in state: %d", len(r.state))
+	}
+}
+
 func TestTelegramFailureAsksClientToRetry(t *testing.T) {
 	ft, tg := newFakeTelegram(t)
 	r, _ := newRelay(nil, tg, t.TempDir(), false)

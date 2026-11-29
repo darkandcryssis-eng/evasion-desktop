@@ -23,7 +23,13 @@ const (
 	installsPerIssue = 500 // сколько разных установок помнить на ошибку
 	bodyLimit        = 60000
 	tgRepeatEvery    = time.Hour // сводка о повторах одной ошибки в Telegram
+	// manualEvery — ручной отчёт с одной установки не чаще раза в минуту:
+	// защита от двойного нажатия и спама.
+	manualEvery = time.Minute
 )
+
+// errTooSoon — ручной отчёт с этой установки уже пришёл меньше manualEvery назад.
+var errTooSoon = errors.New("too soon")
 
 // entry — что сервер помнит об ошибке с данным отпечатком.
 type entry struct {
@@ -49,10 +55,12 @@ type relay struct {
 	mu      sync.Mutex // сериализует работу с GitHub и состоянием
 	state   map[string]*entry
 	labeled bool
+	// manualLast — когда с установки последний раз пришёл ручной отчёт.
+	manualLast map[string]time.Time
 }
 
 func newRelay(gh *github, tg *telegram, stateDir string, trustXFF bool) (*relay, error) {
-	r := &relay{gh: gh, tg: tg, statePath: filepath.Join(stateDir, "state.json"), now: time.Now, limiter: newLimiter(), trustXFF: trustXFF, state: map[string]*entry{}}
+	r := &relay{gh: gh, tg: tg, statePath: filepath.Join(stateDir, "state.json"), now: time.Now, limiter: newLimiter(), trustXFF: trustXFF, state: map[string]*entry{}, manualLast: map[string]time.Time{}}
 	b, err := os.ReadFile(r.statePath)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -122,6 +130,10 @@ func (r *relay) handleReport(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	id, err := r.accept(req.Context(), &rep)
+	if errors.Is(err, errTooSoon) {
+		reply(w, http.StatusTooManyRequests, "too soon")
+		return
+	}
 	if err != nil {
 		log.Printf("report %s: доставка: %v", rep.Kind, err)
 		reply(w, http.StatusBadGateway, "upstream")
@@ -136,6 +148,9 @@ func (r *relay) handleReport(w http.ResponseWriter, req *http.Request) {
 func (r *relay) accept(ctx context.Context, rep *Report) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if rep.Kind == "manual" {
+		return r.acceptManual(ctx, rep)
+	}
 	fp := rep.fingerprint()
 	now := r.now().UTC()
 	e := r.state[fp]
@@ -214,6 +229,43 @@ func (r *relay) accept(ctx context.Context, rep *Report) (string, error) {
 	}
 	log.Printf("report %s fp=%s → повтор ×%d", rep.Kind, fp, e.Count)
 	return "fp_" + fp, nil
+}
+
+// acceptManual доставляет ручной отчёт («Отправить разработчикам») всегда
+// целиком: у всех ручных отчётов одинаковое описание, и склейка по отпечатку
+// прятала бы отчёты разных людей за счётчиком повторов. В состояние они не
+// пишутся — каждый уникален.
+func (r *relay) acceptManual(ctx context.Context, rep *Report) (string, error) {
+	now := r.now().UTC()
+	for k, t := range r.manualLast {
+		if now.Sub(t) >= manualEvery {
+			delete(r.manualLast, k)
+		}
+	}
+	if _, ok := r.manualLast[rep.Install]; ok {
+		return "", errTooSoon
+	}
+	id := rep.manualID()
+	link := ""
+	if r.gh != nil {
+		is, err := r.gh.createIssue(ctx, issueTitle(rep), issueBody(rep, id, 0), []string{labelAuto, rep.Kind})
+		if err != nil {
+			return "", err
+		}
+		link = is.HTMLURL
+	}
+	if r.tg.enabled() {
+		name := fmt.Sprintf("evasion-%s-%s.md", rep.Kind, id)
+		if err := r.tg.sendDocument(ctx, tgCaption(rep, id, nil, link), name, reportFile(rep, id)); err != nil {
+			if r.gh == nil {
+				return "", err
+			}
+			log.Printf("telegram: %v", err)
+		}
+	}
+	r.manualLast[rep.Install] = now
+	log.Printf("report manual id=%s install=%s → доставлен", id, rep.Install)
+	return "fp_" + id, nil
 }
 
 func (e *entry) note(rep *Report, now time.Time) {

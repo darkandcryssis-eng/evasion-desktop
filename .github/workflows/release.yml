@@ -5,7 +5,9 @@ name: Release
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md", "LICENSE"]
+    # Сервер отчётов и сами workflow не входят в Evasion.exe — их правки
+    # релиз не выпускают (сервер обновляется своей командой setup.sh).
+    paths-ignore: ["**.md", "LICENSE", "server/**", ".github/**"]
   workflow_dispatch:
 
 permissions:
@@ -98,12 +100,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Описание релиза — верхняя запись CHANGELOG.md, если её обновили в
-          # этом пуше; иначе только автоматический список изменений.
+          # Описание релиза — верхняя запись CHANGELOG.md, если её обновили
+          # после прошлого релиза (а не только в этом пуше: прошлый пуш мог
+          # не дойти до релиза из-за тестов); иначе только список изменений.
           notes=()
-          before="${{ github.event.before }}"
-          if [ -f CHANGELOG.md ] && [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ] \
-            && git diff --name-only "$before" "$GITHUB_SHA" 2>/dev/null | grep -qx CHANGELOG.md; then
+          prev=$(git describe --tags --abbrev=0 --match 'v*' "$GITHUB_SHA" 2>/dev/null || true)
+          if [ -f CHANGELOG.md ] && [ -n "$prev" ] \
+            && git diff --name-only "$prev" "$GITHUB_SHA" 2>/dev/null | grep -qx CHANGELOG.md; then
             awk 'BEGIN{n=0} /^## /{n++; if(n==2) exit} n==1 && !/^## /{print}' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
             title=$(grep -m1 '^## ' CHANGELOG.md | sed 's/^## *//')
             notes=(--notes-file "$RUNNER_TEMP/notes.md")

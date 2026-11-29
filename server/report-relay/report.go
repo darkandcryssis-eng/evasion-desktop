@@ -216,6 +216,12 @@ func trimSourcePath(p string) string {
 
 var digitsRe = regexp.MustCompile(`\d+|0x[0-9a-f]+`)
 
+// manualID — номер ручного отчёта: свой у каждой отправки.
+func (r *Report) manualID() string {
+	sum := sha256.Sum256([]byte(r.Install + "\n" + r.At + "\n" + r.Summary + "\n" + r.Logs))
+	return hex.EncodeToString(sum[:6])
+}
+
 // fingerprint склеивает одинаковые ошибки в одну задачу: тип, текст без
 // чисел и пять верхних функций стека.
 func (r *Report) fingerprint() string {
