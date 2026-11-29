@@ -23,6 +23,10 @@ const (
 	installsPerIssue = 500 // сколько разных установок помнить на ошибку
 	bodyLimit        = 60000
 	tgRepeatEvery    = time.Hour // сводка о повторах одной ошибки в Telegram
+	// tgFilesPerDay — сколько файлов в день присылать по одной ошибке от новых
+	// установок. У каждого человека своя сеть и свой журнал: «Обход не помогает»
+	// у троих — это три разных случая, и счётчик вместо файла их прятал.
+	tgFilesPerDay = 20
 	// manualEvery — ручной отчёт с одной установки не чаще раза в минуту:
 	// защита от двойного нажатия и спама.
 	manualEvery = time.Minute
@@ -39,6 +43,7 @@ type entry struct {
 	LastSeen  time.Time `json:"lastSeen"`
 	Day       string    `json:"day"`
 	DayCount  int       `json:"dayComments"`
+	DayFiles  int       `json:"dayFiles"`
 	Installs  []string  `json:"installs"`
 	Versions  []string  `json:"versions"`
 	LastTG    time.Time `json:"lastTelegram"`
@@ -143,7 +148,8 @@ func (r *relay) handleReport(w http.ResponseWriter, req *http.Request) {
 }
 
 // accept доставляет отчёт: новую ошибку — целиком (задача GitHub и/или файл
-// в Telegram), повтор — счётчиком, не чаще tgRepeatEvery в Telegram.
+// в Telegram); повтор от новой установки — тоже файлом (до tgFilesPerDay в день),
+// повтор с той же установки — счётчиком, не чаще tgRepeatEvery в Telegram.
 // Ошибка доставки новой ошибки возвращается клиенту, и он пришлёт отчёт снова.
 func (r *relay) accept(ctx context.Context, rep *Report) (string, error) {
 	r.mu.Lock()
@@ -205,10 +211,11 @@ func (r *relay) accept(ctx context.Context, rep *Report) (string, error) {
 		log.Printf("report %s fp=%s → новая ошибка (issue #%d)", rep.Kind, fp, e.Issue)
 		return "fp_" + fp, nil
 	}
+	newInstall := !slices.Contains(e.Installs, rep.Install)
 	e.note(rep, now)
 	day := now.Format("2006-01-02")
 	if e.Day != day {
-		e.Day, e.DayCount = day, 0
+		e.Day, e.DayCount, e.DayFiles = day, 0, 0
 	}
 	if r.gh != nil && e.Issue > 0 && e.DayCount < commentsPerDay {
 		if err := r.gh.comment(ctx, e.Issue, commentBody(rep, e)); err != nil {
@@ -217,7 +224,19 @@ func (r *relay) accept(ctx context.Context, rep *Report) (string, error) {
 		}
 		e.DayCount++
 	}
-	if r.tg.enabled() && now.Sub(e.LastTG) >= tgRepeatEvery {
+	sentFile := false
+	if r.tg.enabled() && newInstall && e.DayFiles < tgFilesPerDay {
+		// Новый человек с уже известной ошибкой — его журнал целиком.
+		name := fmt.Sprintf("evasion-%s-%s-%s.md", rep.Kind, fp, rep.Install)
+		if err := r.tg.sendDocument(ctx, tgCaption(rep, fp, e, ""), name, reportFile(rep, fp)); err != nil {
+			log.Printf("telegram: %v", err)
+		} else {
+			e.DayFiles++
+			e.LastTG = now
+			sentFile = true
+		}
+	}
+	if r.tg.enabled() && !sentFile && now.Sub(e.LastTG) >= tgRepeatEvery {
 		if err := r.tg.sendMessage(ctx, tgRepeat(rep, fp, e)); err != nil {
 			log.Printf("telegram: %v", err)
 		} else {

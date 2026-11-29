@@ -425,6 +425,9 @@ func runIntercept(opts interceptOptions) error {
 				return err
 			}
 			logger.Info("свой список IP подключён", "записей", ipEntries)
+			if stop := startIPListDesync(ctx, ips, logger); stop != nil {
+				defer stop()
+			}
 		}
 	}
 	var tgBypass *telegramtune.Provider
@@ -798,6 +801,9 @@ func runInterceptAuto(ctx context.Context, cfg *config.Config, domainSet *config
 				return err
 			}
 			logger.Info("свой список IP подключён", "записей", ipListEntries)
+			if stop := startIPListDesync(ctx, ips, logger); stop != nil {
+				defer stop()
+			}
 		}
 	}
 	var tgBypass *telegramtune.Provider

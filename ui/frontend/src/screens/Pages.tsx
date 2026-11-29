@@ -4,7 +4,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { ClipboardSetText } from "../../wailsjs/runtime/runtime";
 import {
   api, type AppState, type CustomIPs, type DiagnosticItem, type DiagnosticTone, type DoctorCheck, type ErrorReportsState, type GameFilterSettings, type GameFilterView,
-  type NetworkTuningView, type PortfolioView, type ServiceDiagnostic, type SpeedSample, type TargetGroup, type TelegramRoute, type TelegramState,
+  type NetworkTuningView, type ServiceDiagnostic, type SpeedSample, type TargetGroup, type TelegramRoute, type TelegramState,
 } from "../api";
 import { loadOptions } from "../preferences";
 import { gameConnectionNote, gameStatus } from "../gameStatus";
@@ -24,21 +24,17 @@ const RU_ZONES = [".ru", ".рф", ".su", ".москва", "yandex", "vk", "mail.
 
 export function ServicesScreen({ state }: { state: AppState | null }) {
   const [query, setQuery] = useState("");
-  const [tab, setTab] = useState<"targets" | "portfolio">("targets");
   const targets = usePoll<TargetGroup[]>(() => api.getTargets(), 4000);
-  const portfolio = usePoll<PortfolioView>(() => api.getPortfolio(), 6000, tab === "portfolio");
   const groups = targets.value ?? [];
   const filtered = useMemo(() => {
     const q = query.trim().toLocaleLowerCase("ru");
     return groups.filter((g) => g.name.toLocaleLowerCase("ru").includes(q) || g.domains.some((d) => d.includes(q)));
   }, [groups, query]);
-  const holdings = portfolio.value?.holdings ?? [];
   const removed = state?.ruGuard ?? [];
   return (
     <div className="page-body">
-      <PageHead kicker="Прямое подключение" title="Сервисы" note="Обход работает только для этих сервисов. Остальной интернет — как обычно."
-        action={<Segmented label="Раздел" value={tab} options={[{ id: "targets", label: "Цели" }, { id: "portfolio", label: "Стратегии" }]} onChange={setTab} />} />
-      {tab === "targets" && <CustomIPList running={state?.engine?.phase === "running" || state?.engine?.phase === "starting"} />}
+      <PageHead kicker="Прямое подключение" title="Сервисы" note="Обход работает только для этих сервисов. Остальной интернет — как обычно." />
+      <CustomIPList running={state?.engine?.phase === "running" || state?.engine?.phase === "starting"} />
       <Glass className="guard">
         <span className="guard__mark"><Icon name="shield" size={20} /></span>
         <div><strong>Российские сервисы не затрагиваются</strong>
@@ -46,33 +42,18 @@ export function ServicesScreen({ state }: { state: AppState | null }) {
           {removed.length > 0 && <Note icon="info">Из вашего config.json убрано: {removed.join(", ")}</Note>}
         </div>
       </Glass>
-      {tab === "targets" ? <>
-        {targets.error && <Note tone="warn" icon="alert">{targets.error}</Note>}
-        <label className="search"><Icon name="search" size={16} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Найти группу или домен" /></label>
-        <div className="list">
-          {filtered.map((g) => (
-            <Glass as="article" className="item" key={g.name}>
-              <span className={`dot${g.active ? " dot--on" : ""}`} />
-              <div className="item__text"><strong>{g.name}</strong><small>{g.domains.join(" · ")}</small>{g.active && <small className="mono">Стратегия {g.active}</small>}</div>
-              <Badge tone={g.active ? "success" : g.ownStrategy ? "accent" : "neutral"}>{g.active ? "Применяется" : g.ownStrategy ? "Своя стратегия" : "Общая"}</Badge>
-            </Glass>
-          ))}
-          {!filtered.length && <p className="empty">{targets.value ? "Ничего не найдено" : "Загрузка…"}</p>}
-        </div>
-      </> : <>
-        {portfolio.error && <Note tone="warn" icon="alert">{portfolio.error}</Note>}
-        <div className="stats">
-          <Glass className="stat"><span className="kicker">Всего</span><strong className="stat__num"><Ticker value={holdings.length} /></strong><small>стратегий</small></Glass>
-          <Glass className="stat"><span className="kicker">Активны</span><strong className="stat__num"><Ticker value={holdings.filter((h) => h.status === "active").length} /></strong><small>в работе</small></Glass>
-          <Glass className="stat"><span className="kicker">В проверке</span><strong className="stat__num"><Ticker value={holdings.filter((h) => h.status !== "active").length} /></strong><small>кандидаты</small></Glass>
-        </div>
-        {holdings.length === 0 ? <Glass className="blank"><Icon name="layers" size={20} /><strong>Портфель пуст</strong><p>Стратегии появятся здесь в режиме автопилота. В обычном режиме Evasion берёт их из конфигурации.</p></Glass> : (
-          <div className="list">{holdings.map((h) => (
-            <Glass as="article" className="item" key={h.strategy_id}><div className="item__text"><strong className="mono">{h.strategy_id}</strong><small>{h.observations} наблюдений · {h.targets} целей</small></div>
-              <Badge tone={h.status === "active" ? "success" : h.status === "testing" || h.status === "candidate" ? "accent" : "neutral"}>{h.status}</Badge></Glass>
-          ))}</div>
-        )}
-      </>}
+      {targets.error && <Note tone="warn" icon="alert">{targets.error}</Note>}
+      <label className="search"><Icon name="search" size={16} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Найти группу или домен" /></label>
+      <div className="list">
+        {filtered.map((g) => (
+          <Glass as="article" className="item" key={g.name}>
+            <span className={`dot${g.active ? " dot--on" : ""}`} />
+            <div className="item__text"><strong>{g.name}</strong><small>{g.domains.join(" · ")}</small>{g.active && <small className="mono">Стратегия {g.active}</small>}</div>
+            <Badge tone={g.active ? "success" : g.ownStrategy ? "accent" : "neutral"}>{g.active ? "Применяется" : g.ownStrategy ? "Своя стратегия" : "Общая"}</Badge>
+          </Glass>
+        ))}
+        {!filtered.length && <p className="empty">{targets.value ? "Ничего не найдено" : "Загрузка…"}</p>}
+      </div>
     </div>
   );
 }
@@ -99,8 +80,8 @@ function CustomIPList({ running }: { running: boolean }) {
     }
   };
   return (
-    <Disclosure icon="route" title="Свои IP-адреса" note={saved?.count ? `Записей: ${saved.count}` : "Если сервис блокируют по адресу, а не по имени"}>
-      <p className="probe__sum" style={{ marginBottom: 10 }}>По одному адресу или подсети на строку: <span className="mono">203.0.113.7</span> или <span className="mono">203.0.113.0/24</span>. Обход включается для защищённых соединений (HTTPS) к этим адресам, даже если сайта нет в списке сервисов.</p>
+    <Disclosure icon="route" title="Свои IP-адреса" note={saved?.count ? `Записей: ${saved.count}` : "Для игр и сервисов, которые блокируют по адресу"}>
+      <p className="probe__sum" style={{ marginBottom: 10 }}>По одному адресу или подсети на строку: <span className="mono">203.0.113.7</span> или <span className="mono">203.0.113.0/24</span>. Обход включается для всего, что идёт к этим адресам, — сайтов, игр и программ, по TCP и UDP на любых портах, даже если их нет в списке сервисов.</p>
       <textarea className="field field--area mono" aria-label="Свои IP-адреса и подсети" spellCheck={false} rows={6} value={text} disabled={!saved || busy}
         placeholder={"# комментарий\n203.0.113.7\n203.0.113.0/24\n2001:db8::/48"} onChange={(e) => { setText(e.target.value); setNotice(null); }} />
       {notice && <Note tone={notice.warn ? "warn" : undefined} icon={notice.warn ? "alert" : "info"}>{notice.text}</Note>}

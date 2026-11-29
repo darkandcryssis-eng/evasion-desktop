@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -104,17 +105,33 @@ func TestTelegramOnlyDelivery(t *testing.T) {
 		t.Fatalf("file body: %s", d.body)
 	}
 
-	// Повтор в течение часа — только счётчик, без сообщения.
+	// Тот же человек снова в течение часа — только счётчик, без сообщения.
 	now = now.Add(10 * time.Minute)
-	post(h, reportWithLogs("bypass_broken", "Не работает дольше 8 мин: Discord · API", "bbbbbbbbbbbbbbbb"))
+	post(h, reportWithLogs("bypass_broken", "Не работает дольше 8 мин: Discord · API", "aaaaaaaaaaaaaaaa"))
 	if len(ft.docs) != 1 || len(ft.messages) != 0 {
-		t.Fatalf("repeat within hour: docs=%d messages=%d", len(ft.docs), len(ft.messages))
+		t.Fatalf("same install within hour: docs=%d messages=%d", len(ft.docs), len(ft.messages))
 	}
-	// Через час — сводка о повторах.
+	// Другой человек с той же ошибкой — его файл, а не «повторилась».
+	post(h, reportWithLogs("bypass_broken", "Не работает дольше 8 мин: Discord · API", "bbbbbbbbbbbbbbbb"))
+	if len(ft.docs) != 2 || len(ft.messages) != 0 {
+		t.Fatalf("new install: docs=%d messages=%d", len(ft.docs), len(ft.messages))
+	}
+	d = ft.docs[1]
+	if d.name == ft.docs[0].name || !strings.Contains(d.caption, "bbbbbbbbbbbbbbbb") || !strings.Contains(d.caption, "установок: 2") {
+		t.Fatalf("new install doc: %q %q", d.name, d.caption)
+	}
+	// Через час повтор с известной установки — сводка о повторах.
 	now = now.Add(time.Hour)
-	post(h, reportWithLogs("bypass_broken", "Не работает дольше 8 мин: Discord · API", "cccccccccccccccc"))
-	if len(ft.messages) != 1 || !strings.Contains(ft.messages[0], "Всего: 3") || !strings.Contains(ft.messages[0], "установок: 3") {
-		t.Fatalf("summary: %v", ft.messages)
+	post(h, reportWithLogs("bypass_broken", "Не работает дольше 8 мин: Discord · API", "aaaaaaaaaaaaaaaa"))
+	if len(ft.docs) != 2 || len(ft.messages) != 1 || !strings.Contains(ft.messages[0], "Всего: 4") || !strings.Contains(ft.messages[0], "установок: 2") {
+		t.Fatalf("summary: docs=%d %v", len(ft.docs), ft.messages)
+	}
+	// Файлов от новых установок — не больше tgFilesPerDay в день.
+	for i := 0; i < tgFilesPerDay+5; i++ {
+		post(h, reportWithLogs("bypass_broken", "Не работает дольше 8 мин: Discord · API", fmt.Sprintf("%016x", 0x1000+i)))
+	}
+	if len(ft.docs) != 2+tgFilesPerDay-1 {
+		t.Fatalf("daily cap: docs=%d", len(ft.docs))
 	}
 }
 
