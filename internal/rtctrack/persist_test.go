@@ -142,10 +142,16 @@ func TestAutoSaverPeriodicSave(t *testing.T) {
 
 	p := Pair{SNI: "p.discord.media", Port: 443}
 	tr.Observe(p)
-	time.Sleep(80 * time.Millisecond)
-
-	tr2, _ := Load(path, nil)
-	if tr2.Snapshot()[p].Observed != 1 {
-		t.Fatal("AutoSaver не записал Observe по таймеру")
+	// Ждём запись по таймеру. В Windows файл может быть занят заменой в момент
+	// чтения, поэтому Load повторяется до срока, а не читается один раз.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		time.Sleep(20 * time.Millisecond)
+		if tr2, err := Load(path, nil); err == nil && tr2 != nil && tr2.Snapshot()[p].Observed == 1 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("AutoSaver не записал Observe по таймеру")
+		}
 	}
 }
