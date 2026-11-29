@@ -1,0 +1,14 @@
+const assert=require("node:assert/strict");const {readFileSync}=require("node:fs");const path=require("node:path");const test=require("node:test");const vm=require("node:vm");const ts=require("typescript");
+const exportsObject={};const source=readFileSync(path.join(__dirname,"../src/musicStatus.ts"),"utf8");const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText;vm.runInNewContext(code,{exports:exportsObject,Date});const {musicStatus,playedAgo}=exportsObject;
+const state={patch:"ok",enabled:true,connected:true,busy:"",reachable:true};
+const view=(over={},st={})=>({available:true,enabled:true,running:true,standalone:false,error:"",repo:"",state:{...state,...st},...over});
+test("one button turns the module on",()=>{const s=musicStatus(view({enabled:false,running:false}));assert.equal(s.phase,"off");assert.equal(s.action,"enable");});
+test("standalone F_ckCensor is replaced, not fought",()=>assert.equal(musicStatus(view({standalone:true,running:false})).action,"closeStandalone"));
+test("missing or outdated patch asks to install",()=>{assert.equal(musicStatus(view({},{patch:"none"})).action,"install");assert.equal(musicStatus(view({},{patch:"outdated"})).label,"Обновить патч");assert.equal(musicStatus(view({},{patch:"broken"})).phase,"repair");});
+test("no client asks for the folder",()=>assert.equal(musicStatus(view({},{patch:"noym"})).action,"selectFolder"));
+test("busy work wins over everything inside the module",()=>assert.equal(musicStatus(view({},{busy:"установка патча…",patch:"none"})).title,"Установка патча…"));
+test("pause and waiting are distinct",()=>{assert.equal(musicStatus(view({},{enabled:false})).phase,"paused");assert.equal(musicStatus(view({},{connected:false})).action,"restartYM");});
+test("working shows success and offers pause",()=>{const s=musicStatus(view());assert.equal(s.phase,"working");assert.equal(s.tone,"success");assert.equal(s.label,"Пауза");});
+test("unreachable list is explained while working",()=>assert.match(musicStatus(view({},{reachable:false})).note,/GitHub/));
+test("non-desktop systems are not offered the module",()=>assert.equal(musicStatus(view({available:false})).action,""));
+test("played time is human",()=>{const now=Date.UTC(2026,10,29,12,0);assert.equal(playedAgo(now-20000,now),"только что");assert.equal(playedAgo(now-5*60000,now),"5 мин назад");});

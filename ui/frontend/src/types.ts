@@ -13,6 +13,6 @@ export type Theme = "black" | "light";
 
 export type Skin = "sakura" | "natural";
 
-export type Page = "home" | "services" | "games" | "telegram" | "diagnostics" | "settings";
+export type Page = "home" | "services" | "games" | "music" | "telegram" | "diagnostics" | "settings";
 
 export type StatusTone = "neutral" | "accent" | "success" | "warning";

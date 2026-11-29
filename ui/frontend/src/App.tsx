@@ -8,12 +8,13 @@ import { loadOptions, readPreference, savePreference } from "./preferences";
 import { Boundary, Button, Dialog, Icon, Tips, type IconName } from "./ui";
 import { HomeScreen, telegramMode } from "./screens/Home";
 import { DiagnosticsScreen, GamesScreen, ServicesScreen, SettingsScreen, TelegramScreen } from "./screens/Pages";
+import { MusicScreen } from "./screens/MusicScreen";
 import type { Page, Theme } from "./types";
 import { setTrayHidden, watchWindowActivity } from "./windowActivity";
 
 const pages: { id: Page; title: string; icon: IconName }[] = [
   { id: "home", title: "Главная", icon: "home" }, { id: "services", title: "Сервисы", icon: "layers" },
-  { id: "telegram", title: "Telegram", icon: "send" }, { id: "games", title: "Игры", icon: "game" },
+  { id: "telegram", title: "Telegram", icon: "send" }, { id: "games", title: "Игры", icon: "game" }, { id: "music", title: "Музыка", icon: "music" },
   { id: "diagnostics", title: "Диагностика", icon: "pulse" }, { id: "settings", title: "Настройки", icon: "settings" },
 ];
 const storedFlag = (key: string, fallback: boolean) => { const value = readPreference(key); return value === null ? fallback : value === "true"; };
@@ -59,6 +60,8 @@ export default function App() {
   }, [theme]);
   useEffect(() => EventsOn("evasion:navigate", (tab: unknown) => {
     if (tab === "Диагностика") { setClosing(false); setPending(null); setPage("diagnostics"); }
+    // F_ckCensor, запущенный отдельно, просит показать окно — открываем «Музыку»
+    if (tab === "Музыка") { setClosing(false); setPending(null); setPage("music"); }
   }), []);
   useEffect(() => {
     savePreference("evasion-ui-theme", theme);
@@ -100,6 +103,7 @@ export default function App() {
     switch (page) {
       case "services": return <ServicesScreen state={engine.state} />;
       case "games": return <GamesScreen onNavigate={setPage} />;
+      case "music": return <MusicScreen />;
       case "telegram": return <TelegramScreen state={engine.state?.telegram} onRefresh={engine.refresh} />;
       case "diagnostics": return <DiagnosticsScreen state={engine.state} />;
       case "settings": return <SettingsScreen motion={motion} startup={startup} onMotion={setMotion} onStartup={setStartup} baseDir={engine.state?.baseDir} />;

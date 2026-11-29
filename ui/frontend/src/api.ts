@@ -32,6 +32,7 @@ import {
   StartEngine,
   StopEngine,
   SetAutoStart,
+  GetYandexMusic, SetYandexMusicEnabled, YandexMusicAction, YandexMusicSetting, YandexMusicOpenReport, YandexMusicSelectFolder,
 } from "../wailsjs/go/main/App";
 
 export type EnginePhase = "stopped" | "starting" | "running" | "stopping" | "failed";
@@ -197,6 +198,25 @@ function normTuning(v: NetworkTuningView): NetworkTuningView {
 }
 const normServices = (list: ServiceDiagnostic[]) => arr(list).map((d) => ({ ...d, steps: arr(d.steps) }));
 
+// Вкладка «Музыка»: ядро F_ckCensor внутри Evasion (ui/internal/fkc).
+export type YMPatch = "noym" | "none" | "outdated" | "broken" | "ok";
+export type YMNowPlaying = { title: string; artist: string; artwork: string; playing: boolean; trackId: string; replaced: boolean; album?: string; local?: boolean };
+export type YMHistoryItem = { title: string; artist: string; cover: string; time: number; failed: boolean; original: boolean };
+export type YMThanksItem = { kind: string; id: string; title: string; artists: string; cover: string; wrong: boolean };
+export type YMThanks = { visible: boolean; total: number; tracks: number; albums: number; new: number; items: YMThanksItem[] };
+export type YMState = {
+  version: string; ymDir: string; ymVersion: string; patch: YMPatch; pulseSync: boolean; pulseSyncAddon: boolean;
+  connected: boolean; enabled: boolean; busy: string; error: string; listCount: number; listReloading: boolean; listReloadError: string; reachable: boolean;
+  nowPlaying: YMNowPlaying | null; stats: { total: number; failed: number; today: number }; history: YMHistoryItem[];
+  settings: { enabled: boolean; restartYM: boolean; metrics: boolean; ymDir: string }; thanks: YMThanks | null; repoUrl: string; donateUrl: string;
+};
+export type YandexMusicView = { available: boolean; enabled: boolean; running: boolean; standalone: boolean; error: string; state: YMState | null; repo: string };
+export type YMAction = "toggle" | "install" | "remove" | "restartYM" | "reloadList" | "clearHistory" | "dismissError" | "findYM" | "thanksSeen" | "thanksHide" | "closeStandalone";
+const normYM = (v: YandexMusicView): YandexMusicView => {
+  const st = v?.state;
+  return { ...v, state: st ? { ...st, history: arr(st.history), thanks: st.thanks ? { ...st.thanks, items: arr(st.thanks.items) } : null } : null };
+};
+
 export const api = {
  importGameRoute: (input: string): Promise<GameRouteView> => ImportGameRoute(input),
  removeGameRoute: (): Promise<void> => RemoveGameRoute(),
@@ -243,6 +263,12 @@ export const api = {
   restartDiscord: (): Promise<string> => RestartDiscord(),
   minimiseToTray: (): Promise<void> => MinimiseToTray(),
   openDataFolder: (): Promise<string> => OpenDataFolder(),
+  getYandexMusic: (): Promise<YandexMusicView> => (GetYandexMusic() as Promise<unknown> as Promise<YandexMusicView>).then(normYM),
+  setYandexMusicEnabled: (on: boolean): Promise<YandexMusicView> => (SetYandexMusicEnabled(on) as Promise<unknown> as Promise<YandexMusicView>).then(normYM),
+  yandexMusicAction: (action: YMAction): Promise<void> => YandexMusicAction(action),
+  yandexMusicSetting: (key: "restartYM" | "metrics", value: boolean): Promise<void> => YandexMusicSetting(key, value),
+  yandexMusicOpenReport: (kind: string, id: string): Promise<void> => YandexMusicOpenReport(kind, id),
+  yandexMusicSelectFolder: (): Promise<string> => YandexMusicSelectFolder(),
 };
 
 export const phaseLabel: Record<EnginePhase, string> = {

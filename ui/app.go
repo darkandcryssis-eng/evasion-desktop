@@ -55,6 +55,7 @@ type App struct {
 	gameArmed       atomic.Bool
 	updates         *updater
 	reports         *autoReporter
+	ymusic          ymusicModule
 }
 
 func NewApp() *App {
@@ -91,6 +92,7 @@ func (a *App) startup(ctx context.Context) {
 	go a.restoreTelegramProxy()
 	a.startUpdater(ctx)
 	a.startAutoReports(ctx)
+	go a.restoreYandexMusic()
 	if r, ok := parseResume(os.Args[1:]); ok {
 		var autoCtx context.Context
 		autoCtx, a.cancelAutoStart = context.WithCancel(ctx)
@@ -125,6 +127,7 @@ func (a *App) shutdown(context.Context) {
 	a.telegramMu.Unlock()
 	_ = a.StopGameFilter()
 	_ = a.StopEngine()
+	a.stopYandexMusic()
 	a.trayQuit()
 	if a.sessionPath != "" {
 		_ = markSession(a.sessionPath, true)
