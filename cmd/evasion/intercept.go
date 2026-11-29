@@ -384,6 +384,9 @@ func runIntercept(opts interceptOptions) error {
 		})
 		rotationProvider.SetOnAdvance(func(group, sni string, from, to core.StrategyID) {
 			logger.Info("ротация: смена стратегии после срыва", "группа", group, "sni", sni, "было", from, "стало", to)
+			// Срыв может быть не в стратегии, а в заблокированном адресе:
+			// запасные адреса перепроверяются сразу, а не по расписанию.
+			nudgeTransportFallback(sni)
 		})
 	}
 

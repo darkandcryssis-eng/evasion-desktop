@@ -10,8 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/config"
@@ -447,6 +449,9 @@ const (
 	// transportFallbackConfirmCheck — повторная проверка, без согласия которой
 	// адрес в hosts не меняется.
 	transportFallbackConfirmCheck = 2 * time.Minute
+	// transportFallbackNudgeGap — внеплановые проверки по срыву соединений не
+	// чаще этого: срыв обычно идёт пачкой ClientHello.
+	transportFallbackNudgeGap = 45 * time.Second
 )
 
 type fallbackCandidateProbe func(context.Context, string, string) error
@@ -467,6 +472,26 @@ func probeTransportFallbackCandidate(ctx context.Context, ip, serverName string)
 }
 
 func selectHealthyTransportFallback(ctx context.Context, f config.TransportFallback, probe fallbackCandidateProbe) (config.TransportFallback, []config.TransportFallbackEntry) {
+	return selectHealthyTransportFallbackFrom(ctx, f, probe, nil)
+}
+
+// fallbackIPsByDomain — нынешний адрес каждой группы по её первому домену.
+func fallbackIPsByDomain(f config.TransportFallback) map[string]string {
+	out := map[string]string{}
+	for _, e := range f.Entries {
+		if len(e.Domains) > 0 {
+			out[e.Domains[0]] = e.SafeIP
+		}
+	}
+	return out
+}
+
+// selectHealthyTransportFallbackFrom выбирает адрес каждой группы. prefer —
+// адреса, которые уже стоят в hosts: рабочий нынешний адрес не меняется, даже
+// если ожил кандидат выше по списку, а без единого прошедшего кандидата
+// остаётся нынешний — иначе «смена» увела бы с рабочего адреса на такой же
+// непроверенный (проверка сама идёт через DPI и может не пройти).
+func selectHealthyTransportFallbackFrom(ctx context.Context, f config.TransportFallback, probe fallbackCandidateProbe, prefer map[string]string) (config.TransportFallback, []config.TransportFallbackEntry) {
 	if probe == nil {
 		probe = probeTransportFallbackCandidate
 	}
@@ -496,12 +521,21 @@ func selectHealthyTransportFallback(ctx context.Context, f config.TransportFallb
 			}
 			inner.Wait()
 			// Проверка до запуска десинка может не пройти из-за самого DPI,
-			// поэтому без рабочего кандидата оставляем первый адрес.
+			// поэтому без рабочего кандидата оставляем нынешний адрес, а при
+			// первом включении — первый.
 			chosen := candidates[0]
-			for i, err := range results {
-				if err == nil {
-					chosen, ok[n] = candidates[i], true
-					break
+			current := slices.Index(candidates, prefer[entry.Domains[0]])
+			if current >= 0 {
+				chosen = candidates[current]
+			}
+			if current >= 0 && results[current] == nil {
+				ok[n] = true
+			} else {
+				for i, err := range results {
+					if err == nil {
+						chosen, ok[n] = candidates[i], true
+						break
+					}
 				}
 			}
 			selected.Entries[n] = config.TransportFallbackEntry{SafeIP: chosen, Domains: entry.Domains}
@@ -582,9 +616,43 @@ func applyTransportFallbackOnStartWithProbe(ctx context.Context, f config.Transp
 	return selected, nil
 }
 
+// transportFallbackNudge — внеплановая перепроверка: движок зовёт её, когда
+// соединения к домену из запасных адресов срываются (ротация стратегии).
+var transportFallbackNudge atomic.Pointer[func(sni string)]
+
+func nudgeTransportFallback(sni string) {
+	if f := transportFallbackNudge.Load(); f != nil {
+		(*f)(sni)
+	}
+}
+
+// fallbackCovers — домен входит в запасные адреса (сам или поддомен).
+func fallbackCovers(domains []string, sni string) bool {
+	sni = strings.ToLower(strings.TrimSuffix(sni, "."))
+	for _, d := range domains {
+		d = strings.ToLower(d)
+		if sni == d || strings.HasSuffix(sni, "."+d) {
+			return true
+		}
+	}
+	return false
+}
+
 func startTransportFallbackMonitor(ctx context.Context, f, current config.TransportFallback, logger *slog.Logger, probe fallbackCandidateProbe) func() {
 	monitorCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
+	nudges := make(chan string, 1)
+	domains := transportFallbackDomains(f)
+	nudge := func(sni string) {
+		if !fallbackCovers(domains, sni) {
+			return
+		}
+		select {
+		case nudges <- sni:
+		default:
+		}
+	}
+	transportFallbackNudge.Store(&nudge)
 	go func() {
 		defer close(done)
 		timer := time.NewTimer(transportFallbackFirstCheck)
@@ -593,8 +661,44 @@ func startTransportFallbackMonitor(ctx context.Context, f, current config.Transp
 		// pending — выбор, который увидела прошлая проверка. Адрес в hosts
 		// меняется, только если две проверки подряд согласны: одиночная неудача
 		// (проверка идёт через тот же десинк) не должна перекидывать приложения,
-		// уже подключённые к рабочему адресу.
+		// уже подключённые к рабочему адресу. Подтверждение — через
+		// transportFallbackConfirmCheck, а не через обычные 10 минут: пока оно
+		// ждёт, сервис на сломанном адресе стоит.
 		var pending *config.TransportFallback
+		var lastCheck time.Time
+		check := func() {
+			lastCheck = time.Now()
+			next, unavailable := selectHealthyTransportFallbackFrom(monitorCtx, f, probe, fallbackIPsByDomain(current))
+			if monitorCtx.Err() != nil {
+				return
+			}
+			warnUnavailableTransportFallback(unavailable, logger)
+			if sameTransportFallbackSelection(current, next) {
+				pending = nil
+				return
+			}
+			if pending == nil || !sameTransportFallbackSelection(*pending, next) {
+				pending = &next
+				timer.Reset(transportFallbackConfirmCheck)
+				logger.Info("transport_fallback: проверка предлагает другой адрес, ждём подтверждения", "смена", transportFallbackDiff(current, next), "через", transportFallbackConfirmCheck.String())
+				return
+			}
+			pending = nil
+			changed, err := applyFallback(next)
+			if err != nil {
+				logger.Warn("transport_fallback: не удалось обновить hosts-блок", "ошибка", err)
+				return
+			}
+			if err := recordHostsBlockApplied(hostsBlockID, transportFallbackDomains(next)); err != nil {
+				logger.Warn("transport_fallback: не удалось обновить журнал системных изменений", "ошибка", err)
+			}
+			logger.Info("transport_fallback: кандидаты перепроверены",
+				"изменён", changed,
+				"смена", transportFallbackDiff(current, next),
+				"групп_IP", len(next.Entries),
+				"доменов", len(transportFallbackDomains(next)))
+			current = next
+		}
 		for {
 			select {
 			case <-monitorCtx.Done():
@@ -602,39 +706,18 @@ func startTransportFallbackMonitor(ctx context.Context, f, current config.Transp
 			case <-timer.C:
 				checks++
 				timer.Reset(transportFallbackNextCheck(checks))
-				next, unavailable := selectHealthyTransportFallback(monitorCtx, f, probe)
-				if monitorCtx.Err() != nil {
-					return
-				}
-				warnUnavailableTransportFallback(unavailable, logger)
-				if sameTransportFallbackSelection(current, next) {
-					pending = nil
+				check()
+			case sni := <-nudges:
+				if time.Since(lastCheck) < transportFallbackNudgeGap {
 					continue
 				}
-				if pending == nil || !sameTransportFallbackSelection(*pending, next) {
-					pending = &next
-					logger.Info("transport_fallback: проверка предлагает другой адрес, ждём подтверждения", "смена", transportFallbackDiff(current, next))
-					continue
-				}
-				pending = nil
-				changed, err := applyFallback(next)
-				if err != nil {
-					logger.Warn("transport_fallback: не удалось обновить hosts-блок", "ошибка", err)
-					continue
-				}
-				if err := recordHostsBlockApplied(hostsBlockID, transportFallbackDomains(next)); err != nil {
-					logger.Warn("transport_fallback: не удалось обновить журнал системных изменений", "ошибка", err)
-				}
-				logger.Info("transport_fallback: кандидаты перепроверены",
-					"изменён", changed,
-					"смена", transportFallbackDiff(current, next),
-					"групп_IP", len(next.Entries),
-					"доменов", len(transportFallbackDomains(next)))
-				current = next
+				logger.Info("transport_fallback: соединения срываются — внеплановая проверка адресов", "sni", sni)
+				check()
 			}
 		}
 	}()
 	return func() {
+		transportFallbackNudge.CompareAndSwap(&nudge, nil)
 		cancel()
 		<-done
 	}

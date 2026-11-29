@@ -141,3 +141,54 @@ func TestTransportFallbackDiffAndSchedule(t *testing.T) {
 		t.Fatal("после первой проверки должна идти подтверждающая, дальше — обычный интервал")
 	}
 }
+
+// Перепроверка держится за адрес, который уже стоит в hosts: рабочий не
+// меняется на ожившего соседа выше по списку, а без прошедших кандидатов не
+// уходит на первый по списку.
+func TestSelectHealthyTransportFallbackPrefersCurrent(t *testing.T) {
+	fallback := config.TransportFallback{Enabled: true, Entries: []config.TransportFallbackEntry{{
+		SafeIP:  "192.0.2.1",
+		SafeIPs: []string{"192.0.2.2", "192.0.2.3"},
+		Domains: []string{"www.example.org", "cdn.example.org"},
+	}}}
+	prefer := map[string]string{"www.example.org": "192.0.2.3"}
+	pick := func(healthy ...string) string {
+		selected, _ := selectHealthyTransportFallbackFrom(context.Background(), fallback, func(_ context.Context, ip, _ string) error {
+			for _, h := range healthy {
+				if h == ip {
+					return nil
+				}
+			}
+			return errors.New("unreachable")
+		}, prefer)
+		return selected.Entries[0].SafeIP
+	}
+	if got := pick("192.0.2.1", "192.0.2.3"); got != "192.0.2.3" {
+		t.Fatalf("working current address replaced with %s", got)
+	}
+	if got := pick(); got != "192.0.2.3" {
+		t.Fatalf("with no healthy candidate the current address must stay, got %s", got)
+	}
+	if got := pick("192.0.2.2"); got != "192.0.2.2" {
+		t.Fatalf("broken current address must move to a healthy one, got %s", got)
+	}
+}
+
+func TestFallbackCovers(t *testing.T) {
+	domains := []string{"instagram.com", "cdninstagram.com", "gateway.discord.gg"}
+	for sni, want := range map[string]bool{
+		"instagram.com": true, "www.instagram.com": true, "scontent-arn2-1.cdninstagram.com": true,
+		"gateway.discord.gg": true, "GATEWAY.discord.gg.": true,
+		"notinstagram.com": false, "discord.gg": false, "": false,
+	} {
+		if got := fallbackCovers(domains, sni); got != want {
+			t.Errorf("fallbackCovers(%q) = %v, want %v", sni, got, want)
+		}
+	}
+}
+
+func TestNudgeTransportFallbackWithoutMonitor(t *testing.T) {
+	// Без запущенной перепроверки вызов из движка ничего не делает и не падает.
+	transportFallbackNudge.Store(nil)
+	nudgeTransportFallback("www.instagram.com")
+}
