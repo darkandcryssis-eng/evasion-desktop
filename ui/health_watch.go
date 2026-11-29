@@ -93,7 +93,7 @@ func (a *App) healthSample(ctx context.Context, lastTG **telegramCounters) healt
 			}
 		}(ep)
 	}
-	for _, ep := range []netcheck.Endpoint{netcheck.DiscordAPI, netcheck.DiscordGateway} {
+	for _, ep := range []netcheck.Endpoint{netcheck.DiscordAPI, netcheck.DiscordGateway, netcheck.InstagramWeb} {
 		wg.Add(1)
 		go func(ep netcheck.Endpoint) {
 			defer wg.Done()

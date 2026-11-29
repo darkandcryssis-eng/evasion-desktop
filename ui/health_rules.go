@@ -81,6 +81,7 @@ func (t *healthTracker) reset() {
 var healthNames = map[string]string{
 	"discord-api":     "Discord · API",
 	"discord-gateway": "Discord · события",
+	"instagram-web":   "Instagram",
 	"youtube":         "YouTube",
 	"telegram":        "Telegram",
 }

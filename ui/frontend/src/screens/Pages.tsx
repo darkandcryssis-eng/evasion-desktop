@@ -301,7 +301,7 @@ export function TelegramScreen({ state, onRefresh }: { state?: TelegramState; on
 }
 
 /* ═════════════ Диагностика ═════════════ */
-const serviceNames = [["telegram", "Telegram · протокол"], ["telegram-web", "Telegram · веб"], ["discord-api", "Discord · API"], ["discord-gateway", "Discord · события"]];
+const serviceNames = [["telegram", "Telegram · протокол"], ["telegram-web", "Telegram · веб"], ["discord-api", "Discord · API"], ["discord-gateway", "Discord · события"], ["instagram-web", "Instagram · веб"]];
 const stageNames: Record<string, string> = { dns: "DNS", tcp: "TCP", tls: "TLS", https: "HTTPS", gateway: "WebSocket", mtproto: "MTProto" };
 const doctorTone = (s: string): DiagnosticTone => (s === "ok" ? "success" : s === "warn" || s === "fail" ? "warning" : "neutral");
 
