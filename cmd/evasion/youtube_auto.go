@@ -722,7 +722,6 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 	a.emit()
 	scanCtx, stopScan := context.WithCancel(ctx)
 	candidates := a.candidates(scanCtx, old)
-	best, bestPasses := "", 0
 	defer func() {
 		stopScan()
 		for range candidates {
@@ -753,9 +752,6 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		if ctx.Err() != nil {
 			a.p.set(old)
 			return 0
-		}
-		if passes > bestPasses {
-			best, bestPasses = name, passes
 		}
 		if passes < youtubeScanPasses {
 			a.p.set(old)
@@ -800,15 +796,11 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		a.emit()
 		return 3 * time.Second
 	}
-	// Надёжного профиля нет, но какой-то проходил хотя бы иногда: лучше он,
-	// чем профиль, не прошедший ни разу.
-	if best != "" && best != old {
-		a.p.set(best)
-		a.state.Profile = best
-		if a.log != nil {
-			a.log.Info("YouTube: надёжного профиля нет, оставлен лучший из найденных", "профиль", best, "проверок_подряд", bestPasses)
-		}
-	}
+	// Надёжного профиля нет. Остаётся прежний: он хотя бы работал на живом
+	// трафике, а профиль, случайно прошедший одну-две проверки, бывает хуже
+	// (так YouTube уходил с «через раз» на почти нерабочий). С прежнего
+	// профиля снимается и пометка ненадёжного — лучше его всё равно нет.
+	delete(a.flakyUntil, old)
 	// Прямой путь не пробивается ни одним профилем — YouTube уходит в туннель
 	// WARP (браузер ведёт его через локальный прокси по сценарию Windows).
 	// Перебор повторится через youtubeWARPRecheck: вдруг прямой путь ожил.
