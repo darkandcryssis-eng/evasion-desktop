@@ -70,6 +70,15 @@ const (
 	youtubeActivityInterval = 5 * time.Second
 	youtubeActiveInterval   = 10 * time.Second
 	youtubeWarmMaxAge       = 7 * 24 * time.Hour
+	// Профиль, при котором браузер повторяет каждое четвёртое рукопожатие и
+	// чаще, считается ненадёжным: YouTube на нём открывается, но с паузами.
+	youtubeFlakyMinHellos = 24
+	youtubeFlakyPercent   = 25
+	// Профиль проходит перебор, только если подряд выдержал столько проверок:
+	// одна удачная проверка у профиля «через раз» — частая случайность.
+	youtubeScanPasses = 3
+	// Ненадёжный профиль не предлагается снова столько времени.
+	youtubeFlakyCooldown = 30 * time.Minute
 	// youtubeScanWorkers — сколько профилей проверяется одновременно при
 	// восстановлении. Пробы разведены по локальным портам (leases), поэтому
 	// параллельность не смешивает профили; 3 вместо 2 сокращает худший перебор
@@ -100,6 +109,10 @@ type youtubeMux struct {
 	// deep — проверка сайта качает страницу целиком, а не ждёт пустой ответ:
 	// так ловится путь, который пропускает рукопожатие и замораживает данные.
 	deep bool
+	// liveHellos/liveRetx — живые ClientHello браузера к YouTube и их повторы
+	// при текущем профиле. Повтор — рукопожатие не прошло с первого раза, и
+	// видео ждёт секунду и больше: так виден профиль, который «работает через раз».
+	liveHellos, liveRetx int
 }
 
 func newYouTubeMux(base proxy.StrategyProvider, scope *config.DomainSet) (*youtubeMux, error) {
@@ -132,6 +145,7 @@ func (p *youtubeMux) Select(m proxy.ConnMeta) proxy.Selection {
 	} else {
 		now := time.Now()
 		p.lastUse = now
+		p.liveHellos++
 		if validMediaHost(m.SNI) {
 			host := strings.ToLower(m.SNI)
 			changed := host != p.media
@@ -178,12 +192,39 @@ func (p *youtubeMux) Select(m proxy.ConnMeta) proxy.Selection {
 }
 
 func (p *youtubeMux) ReportFailure(sni string, failed core.StrategyID) {
+	// Повтор ClientHello или срыв после рукопожатия на живом трафике YouTube.
+	if youtubetune.IsYouTube(sni) {
+		p.noteRetransmit()
+	}
 	if reporter, ok := p.base.(intercept.FailureReporter); ok {
 		reporter.ReportFailure(sni, failed)
 	}
 }
 
-func (p *youtubeMux) set(name string) { p.mu.Lock(); p.active = name; p.mu.Unlock() }
+func (p *youtubeMux) set(name string) {
+	p.mu.Lock()
+	if p.active != name {
+		p.liveHellos, p.liveRetx = 0, 0
+	}
+	p.active = name
+	p.mu.Unlock()
+}
+
+// noteRetransmit — браузер повторил ClientHello к YouTube.
+func (p *youtubeMux) noteRetransmit() { p.mu.Lock(); p.liveRetx++; p.mu.Unlock() }
+
+// flaky — у текущего профиля повторяется заметная доля живых рукопожатий.
+// Счётчики обнуляются, чтобы следующая оценка шла по свежему трафику.
+func (p *youtubeMux) flaky() (hellos, retx int, bad bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	hellos, retx = p.liveHellos, p.liveRetx
+	if hellos < youtubeFlakyMinHellos {
+		return hellos, retx, false
+	}
+	p.liveHellos, p.liveRetx = 0, 0
+	return hellos, retx, retx*100 >= hellos*youtubeFlakyPercent
+}
 func (p *youtubeMux) current() string { p.mu.Lock(); defer p.mu.Unlock(); return p.active }
 func (p *youtubeMux) mediaHost() (string, bool) {
 	p.mu.Lock()
@@ -405,6 +446,8 @@ type youtubeRecovery struct {
 	onTCPExhausted func(context.Context) bool
 	quicRoute      bool
 	lastQUICTry    time.Time
+	// flakyUntil — профили, признанные ненадёжными по живому трафику.
+	flakyUntil map[string]time.Time
 }
 
 // Verify both handshake shapes concurrently, retaining full probe timeouts.
@@ -579,7 +622,22 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 	a.state.Checks = checks
 	a.state.CheckedAt = time.Now().UTC()
 	a.checkedShape[shape] = true
-	if youtubeHealthy(checks) {
+	hellos, retx, flaky := a.p.flaky()
+	if flaky {
+		name := a.p.current()
+		if a.flakyUntil == nil {
+			a.flakyUntil = map[string]time.Time{}
+		}
+		a.flakyUntil[name] = time.Now().Add(youtubeFlakyCooldown)
+		if a.log != nil {
+			a.log.Warn("YouTube: профиль работает через раз — браузер повторяет рукопожатия, ищем надёжнее",
+				"профиль", name, "рукопожатий", hellos, "повторов", retx)
+		}
+		a.lastScan = time.Time{}
+		a.failureByShape[shape] = max(a.failureByShape[shape], 1)
+		a.consecutive = max(a.consecutive, 1)
+	}
+	if youtubeHealthy(checks) && !flaky {
 		a.state.HealthyAt = time.Now().UTC()
 		a.consecutive = 0
 		a.failureByShape[shape] = 0
@@ -657,6 +715,7 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 	a.emit()
 	scanCtx, stopScan := context.WithCancel(ctx)
 	candidates := a.candidates(scanCtx, old)
+	best, bestPasses := "", 0
 	defer func() {
 		stopScan()
 		for range candidates {
@@ -669,14 +728,29 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		if latest, _ := a.p.mediaHost(); latest != media {
 			return 0
 		}
+		if until, bad := a.flakyUntil[name]; bad && time.Now().Before(until) {
+			continue
+		}
 		// Check the committed production selector too; rollback on any regression.
 		a.p.set(name)
-		verified, ok := a.verify(ctx, "active")
+		var verified []youtubeCheck
+		passes := 0
+		for passes < youtubeScanPasses {
+			checks, ok := a.verify(ctx, "active")
+			if ctx.Err() != nil || !ok {
+				break
+			}
+			verified = checks
+			passes++
+		}
 		if ctx.Err() != nil {
 			a.p.set(old)
 			return 0
 		}
-		if !ok {
+		if passes > bestPasses {
+			best, bestPasses = name, passes
+		}
+		if passes < youtubeScanPasses {
 			a.p.set(old)
 			a.state.Rollbacks++
 			continue
@@ -735,6 +809,15 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		a.state.Phase = "quic"
 		a.emit()
 		return 3 * time.Minute
+	}
+	// Надёжного профиля нет, но какой-то проходил хотя бы иногда: лучше он,
+	// чем профиль, не прошедший ни разу.
+	if best != "" && best != old {
+		a.p.set(best)
+		a.state.Profile = best
+		if a.log != nil {
+			a.log.Info("YouTube: надёжного профиля нет, оставлен лучший из найденных", "профиль", best, "проверок_подряд", bestPasses)
+		}
 	}
 	a.state.Phase = "unavailable"
 	a.emit()

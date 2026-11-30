@@ -781,3 +781,30 @@ func TestYouTubeFailedScanTriesSecureDNSBeforeGivingUp(t *testing.T) {
 		t.Fatalf("after secure DNS the scan must be able to give up: enabled=%d phase=%s", enabled, a.state.Phase)
 	}
 }
+
+// Профиль проходит проверки, но браузер повторяет каждое третье рукопожатие —
+// автоподбор помечает его ненадёжным и переходит на другой.
+func TestYouTubeFlakyProfileIsReplacedByLiveRetransmits(t *testing.T) {
+	a, _ := recoveryFixture(t)
+	a.measure = func(context.Context, string, bool) []youtubeCheck { return goodYouTubeChecks(true) }
+	a.p.set("fake-sld")
+	a.p.mu.Lock()
+	a.p.liveHellos, a.p.liveRetx = 30, 10
+	a.p.mu.Unlock()
+	a.round(context.Background())
+	if a.p.current() == "fake-sld" {
+		t.Fatal("flaky profile kept", a.state)
+	}
+	if until, ok := a.flakyUntil["fake-sld"]; !ok || time.Until(until) < 20*time.Minute {
+		t.Fatal("flaky profile not cooled down")
+	}
+	// Мало живого трафика — выводов нет.
+	a.p.mu.Lock()
+	a.p.liveHellos, a.p.liveRetx = 5, 5
+	a.p.mu.Unlock()
+	before := a.p.current()
+	a.round(context.Background())
+	if a.p.current() != before {
+		t.Fatal("profile changed on too little traffic")
+	}
+}
