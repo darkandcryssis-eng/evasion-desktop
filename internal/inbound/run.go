@@ -13,6 +13,16 @@ import (
 )
 
 func Run(ctx context.Context, src capture.PacketSource, table *hops.Table, onRST func(remote netip.AddrPort, localPort uint16)) error {
+	var rst func(netip.AddrPort, uint16, uint8)
+	if onRST != nil {
+		rst = func(remote netip.AddrPort, localPort uint16, _ uint8) { onRST(remote, localPort) }
+	}
+	return RunObserved(ctx, src, table, rst, nil)
+}
+
+// RunObserved — Run с TTL входящих RST и SYN-ACK: по разнице TTL видно, что
+// сброс прислал не сервер, а фильтр провайдера на пути.
+func RunObserved(ctx context.Context, src capture.PacketSource, table *hops.Table, onRST func(remote netip.AddrPort, localPort uint16, ttl uint8), onSynAck func(remote netip.Addr, ttl uint8)) error {
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -41,12 +51,18 @@ func Run(ctx context.Context, src capture.PacketSource, table *hops.Table, onRST
 		}
 		flags := tcp.Flags()
 		if flags&(packet.FlagSYN|packet.FlagACK) == packet.FlagSYN|packet.FlagACK {
-			if ttl, ok := packetTTL(d, pkt.Data); ok && table != nil {
-				table.Observe(ip, ttl)
+			if ttl, ok := packetTTL(d, pkt.Data); ok {
+				if table != nil {
+					table.Observe(ip, ttl)
+				}
+				if onSynAck != nil {
+					onSynAck(ip, ttl)
+				}
 			}
 		}
 		if flags&packet.FlagRST != 0 && onRST != nil {
-			onRST(netip.AddrPortFrom(ip, tcp.SrcPort()), tcp.DstPort())
+			ttl, _ := packetTTL(d, pkt.Data)
+			onRST(netip.AddrPortFrom(ip, tcp.SrcPort()), tcp.DstPort(), ttl)
 		}
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -408,6 +409,7 @@ func (a *App) reportLogLines() []string {
 			out = append(out, format(l))
 		}
 	}
+	out = append(out, connDiagLines(dataDir())...)
 	if tg := a.GetTelegramState().Logs; len(tg) > 0 {
 		out = append(out, "--- прокси Telegram ---")
 		for _, l := range tg[max(0, len(tg)-60):] {
@@ -490,4 +492,41 @@ func (a *App) SendErrorReport() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	return a.reports.flush(ctx)
+}
+
+// connDiagLines — сводка диагностики соединений движка (state/conndiag.json):
+// по каждому сервису сколько подключений прошло, сколько осталось без ответа,
+// сколько сбросил провайдер, и последние срывы с подробностями.
+func connDiagLines(dir string) []string {
+	data, err := os.ReadFile(filepath.Join(dir, "state", "conndiag.json"))
+	if err != nil {
+		return nil
+	}
+	var snap struct {
+		Stats map[string]struct {
+			Connections, OK, NoReply, Reset, ResetForged, Stalled int
+		} `json:"stats"`
+		Recent []struct {
+			At                          time.Time
+			SNI, Kind, Strategy, Detail string
+		} `json:"recent"`
+	}
+	if json.Unmarshal(data, &snap) != nil {
+		return nil
+	}
+	out := []string{"--- диагностика соединений ---"}
+	names := make([]string, 0, len(snap.Stats))
+	for name := range snap.Stats {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		st := snap.Stats[name]
+		out = append(out, fmt.Sprintf("%s: подключений %d, удачно %d, без ответа %d, сброс %d (провайдером %d), зависло %d",
+			name, st.Connections, st.OK, st.NoReply, st.Reset, st.ResetForged, st.Stalled))
+	}
+	for _, e := range snap.Recent[max(0, len(snap.Recent)-15):] {
+		out = append(out, strings.TrimSpace(e.At.Local().Format("15:04:05")+" "+e.Kind+" "+e.SNI+" "+e.Strategy+" "+e.Detail))
+	}
+	return out
 }

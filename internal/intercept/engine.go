@@ -1164,6 +1164,23 @@ func (e *Engine) takeDesync(key desyncKey, now time.Time, window time.Duration) 
 	return record, true
 }
 
+// DesyncSNI — имя и стратегия соединения с адресом remote и локальным портом
+// localPort, если к нему недавно применялся десинк. Запись не забирается:
+// по ней же движок потом засчитывает срыв (OnInboundRST).
+func (e *Engine) DesyncSNI(remote netip.AddrPort, localPort uint16) (string, core.StrategyID, bool) {
+	if e == nil || !remote.IsValid() {
+		return "", "", false
+	}
+	key := desyncKey{remote: netip.AddrPortFrom(remote.Addr().Unmap(), remote.Port()), localPort: localPort}
+	e.failureMu.Lock()
+	defer e.failureMu.Unlock()
+	record, ok := e.recentDesync[key]
+	if !ok {
+		return "", "", false
+	}
+	return record.sni, record.strategyID, true
+}
+
 // rememberPlain запоминает имя соединения вне радиуса: если оно зависнет после
 // рукопожатия, приёмник OnStall узнает, какой это сайт. Без приёмника не
 // делает ничего. Переполненная таблица сбрасывается целиком: записи нужны

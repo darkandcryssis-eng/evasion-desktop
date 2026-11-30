@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -503,6 +504,21 @@ func runIntercept(opts interceptOptions) error {
 	defer rtcSaver.Stop()
 	blocklist := &rtcBlocklist{}
 	observer := &liveObserver{events: eventsWriter, rtc: rtcTracker}
+	// Диагностика: на каком шаге провайдер обрывает соединения к сервисам.
+	diag := newConnDiag(defaultStateDir, logger)
+	go func() {
+		t := time.NewTicker(connDiagInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				diag.report()
+				return
+			case <-t.C:
+				diag.report()
+			}
+		}
+	}()
 	// Автоматический обход дёргающихся голосовых серверов: ловит цикл
 	// переподключений к одному `*.discord.media` и уводит Discord на другой
 	// сервер, не давая крутиться минуту. Только голос — CDN/gateway не трогает.
@@ -519,11 +535,16 @@ func runIntercept(opts interceptOptions) error {
 		Exec:                  packetexec.New(),
 		Parse:                 intercept.TLSHelloParser,
 		Logger:                logger,
-		OnStall:               reportSiteStall,
+		OnStall: func(sni string, desynced bool) {
+			if desynced {
+				diag.stall(sni)
+			}
+			reportSiteStall(sni, desynced)
+		},
 		// Трекер SNI, хук QUIC-only и детектор дёрганья голоса — все слушают
 		// один поток ClientHello.
 		OnClientHello: composeHooks(composeHooks(sniTrack.Observe, quicClientHelloHook(quicTracker)), churn.Observe),
-		Observer:      observer,
+		Observer:      diagObserver{next: observer, diag: diag},
 		// Два источника блокировки: статистика rtctrack и живой детектор
 		// дёрганья голоса. SNI обходится, если его помечает любой из них.
 		Blocklist: anyBlocklist{blocklist, churn},
@@ -545,7 +566,7 @@ func runIntercept(opts interceptOptions) error {
 			}
 		}
 	}
-	stopInbound := startInboundObserver(ctx, engine, logger)
+	stopInbound := startInboundObserver(ctx, engine, logger, diag)
 	defer stopInbound()
 
 	youtubeListen := ""
@@ -682,7 +703,7 @@ func runIntercept(opts interceptOptions) error {
 	return nil
 }
 
-func startInboundObserver(ctx context.Context, engine *intercept.Engine, logger *slog.Logger) func() {
+func startInboundObserver(ctx context.Context, engine *intercept.Engine, logger *slog.Logger, diag *connDiag) func() {
 	handle, err := windivert.Observe(inboundObserveFilter)
 	if err != nil {
 		logger.Warn("наблюдение входящих TCP недоступно; TTL останется резервным", "ошибка", err)
@@ -708,7 +729,13 @@ func startInboundObserver(ctx context.Context, engine *intercept.Engine, logger 
 			case <-loopDone:
 			}
 		}()
-		err := inbound.Run(observerCtx, handle, hops.Default, engine.OnInboundRST)
+		onRST := func(remote netip.AddrPort, localPort uint16, ttl uint8) {
+			if sni, strategy, ok := engine.DesyncSNI(remote, localPort); ok {
+				diag.reset(sni, strategy, remote.Addr(), ttl)
+			}
+			engine.OnInboundRST(remote, localPort)
+		}
+		err := inbound.RunObserved(observerCtx, handle, hops.Default, onRST, diag.synAck)
 		close(loopDone)
 		<-watcherDone
 		if err != nil {
