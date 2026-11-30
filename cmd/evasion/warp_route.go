@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -208,6 +209,41 @@ func (r *warpRoute) Stall(ctx context.Context, host string) {
 	}
 }
 
+// Tunneled — узлы, которые сейчас ведутся через туннель.
+func (r *warpRoute) Tunneled() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.now()
+	var out []string
+	for host, h := range r.hosts {
+		if now.Before(h.until) {
+			out = append(out, host)
+		}
+	}
+	return out
+}
+
+// lookup — запись узла или ближайшего родительского домена, уведённого в
+// туннель целиком (scontent-x.cdninstagram.com → cdninstagram.com).
+func (r *warpRoute) lookup(host string) *warpHost {
+	if h := r.hosts[host]; h != nil {
+		return h
+	}
+	for name := host; ; {
+		i := strings.IndexByte(name, '.')
+		if i < 0 {
+			return nil
+		}
+		name = name[i+1:]
+		if !strings.Contains(name, ".") {
+			return nil
+		}
+		if h := r.hosts[name]; h != nil && r.now().Before(h.until) {
+			return h
+		}
+	}
+}
+
 func (r *warpRoute) host(name string) *warpHost {
 	h := r.hosts[name]
 	if h == nil {
@@ -252,7 +288,7 @@ func (r *warpRoute) fail(ctx context.Context, host string, weight int, reason st
 // routed возвращает туннель, если узел сейчас ведётся через него и туннель поднят.
 func (r *warpRoute) routed(ctx context.Context, host string) warpDialer {
 	r.mu.Lock()
-	h := r.hosts[host]
+	h := r.lookup(host)
 	if h == nil || h.until.IsZero() {
 		r.mu.Unlock()
 		return nil

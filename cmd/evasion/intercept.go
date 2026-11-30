@@ -382,6 +382,12 @@ func runIntercept(opts interceptOptions) error {
 		rotationProvider = &multi
 		rotationProvider.SetOnExhausted(func(group string) {
 			logger.Warn("все стратегии группы сорвались", "группа", group)
+			// Сервис не пробивается ни одним способом — вероятно, заблокированы
+			// сами адреса. Его домены уходят в туннель WARP через сценарий прокси.
+			// Discord и YouTube ведут свои резервы.
+			if !strings.HasPrefix(group, "discord") && group != "video" {
+				go forceSites(cfg.Groups[group], "ни один способ обхода не сработал")
+			}
 		})
 		rotationProvider.SetOnAdvance(func(group, sni string, from, to core.StrategyID) {
 			logger.Info("ротация: смена стратегии после срыва", "группа", group, "sni", sni, "было", from, "стало", to)

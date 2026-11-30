@@ -154,3 +154,31 @@ func TestSiteReserveWaitsLongerUnderDesync(t *testing.T) {
 	s.Stall("wide.example.com", true)
 	waitFor(t, "сайт под приёмом не ушёл в туннель", func() bool { return pac.url() != "" })
 }
+
+// Сервис, для которого не сработал ни один способ, уходит в туннель целиком —
+// со всеми поддоменами; Discord, YouTube и российские домены не трогаются.
+func TestSiteReserveForcesExhaustedServiceWithSubdomains(t *testing.T) {
+	pac := &fakePAC{}
+	s, tn := newTestSiteReserve(t, pac)
+	s.Force([]string{"instagram.com", "cdninstagram.com", "discord.com", "youtube.com", "vk.ru"}, "test")
+	waitFor(t, "сценарий не прописан", func() bool { return pac.url() != "" })
+	body := s.PAC()
+	if !strings.Contains(body, `dnsDomainIs(host, ".cdninstagram.com")`) || !strings.Contains(body, `host == "instagram.com"`) {
+		t.Fatalf("сервис не попал в сценарий:\n%s", body)
+	}
+	for _, alien := range []string{"discord.com", "youtube.com", "vk.ru"} {
+		if strings.Contains(body, alien) {
+			t.Fatalf("в сценарий попал %q:\n%s", alien, body)
+		}
+	}
+	conn, err := s.route.Dial(context.Background(), "tcp", "scontent-arn2-1.cdninstagram.com:443")
+	if err != nil || tn.dials.Load() != 1 {
+		t.Fatalf("поддомен не пошёл через туннель: %v dials=%d", err, tn.dials.Load())
+	}
+	_ = conn.Close()
+	if conn, err := s.route.Dial(context.Background(), "tcp", "example.org:443"); err != nil || tn.dials.Load() != 1 {
+		t.Fatalf("посторонний сайт ушёл в туннель: %v", err)
+	} else {
+		_ = conn.Close()
+	}
+}

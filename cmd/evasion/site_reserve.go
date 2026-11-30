@@ -34,6 +34,16 @@ const (
 // siteStallHook — куда движок перехвата сообщает о зависших соединениях.
 var siteStallHook atomic.Pointer[func(sni string, desynced bool)]
 
+// siteForceHook — куда движок сообщает о сервисе, для которого не сработал ни
+// один способ обхода: его домены целиком уводятся в туннель.
+var siteForceHook atomic.Pointer[func(domains []string, reason string)]
+
+func forceSites(domains []string, reason string) {
+	if hook := siteForceHook.Load(); hook != nil {
+		(*hook)(domains, reason)
+	}
+}
+
 func reportSiteStall(sni string, desynced bool) {
 	if hook := siteStallHook.Load(); hook != nil {
 		(*hook)(sni, desynced)
@@ -68,7 +78,63 @@ func newSiteReserve(ctx context.Context, route *warpRoute, settings pacSettings,
 	clearStaleSitePAC(settings, listen)
 	hook := s.Stall
 	siteStallHook.Store(&hook)
+	force := s.Force
+	siteForceHook.Store(&force)
+	// Сайты, ушедшие в туннель в прошлый запуск (срок ещё не истёк), сразу
+	// снова идут через него: сервис открывается без новой минуты срывов.
+	if restored := route.Tunneled(); len(restored) > 0 {
+		var sites []string
+		for _, host := range restored {
+			if siteHostOK(host) && !discordproxy.AllowedHost(host) && !youtubetune.IsYouTube(host) {
+				sites = append(sites, host)
+			}
+		}
+		if len(sites) > 0 {
+			go s.Force(sites, "в прошлый запуск сайт шёл через туннель")
+		}
+	}
 	return s
+}
+
+// Force уводит домены (с поддоменами) в туннель сразу, без накопления
+// зависаний: так приходят сервисы, для которых не сработал ни один способ.
+func (s *siteReserve) Force(domains []string, reason string) {
+	var hosts []string
+	for _, d := range domains {
+		host := strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(d), "."), "*.")
+		if siteHostOK(host) && !ruguard.IsRussian(host) && !discordproxy.AllowedHost(host) && !youtubetune.IsYouTube(host) {
+			hosts = append(hosts, host)
+		}
+	}
+	if len(hosts) == 0 {
+		return
+	}
+	for _, host := range hosts {
+		s.route.Force(s.ctx, host)
+	}
+	deadline := time.Now().Add(s.wait)
+	for !s.route.Ready() {
+		if s.ctx.Err() != nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			s.log.Warn("резерв сайтов: сервис не пробивается, но туннель WARP недоступен", "домены", hosts)
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	s.mu.Lock()
+	added := false
+	for _, host := range hosts {
+		if !s.sites[host] && len(s.sites) < siteCapacity {
+			s.sites[host] = true
+			added = true
+		}
+	}
+	s.mu.Unlock()
+	if added && s.publish() {
+		s.log.Warn("резерв сайтов: сервис переведён в WARP", "домены", hosts, "причина", reason)
+	}
 }
 
 // Stall засчитывает сайту зависшее соединение. Вызывается с горячего пути
@@ -198,7 +264,7 @@ func (s *siteReserve) PAC() string {
 			if i > 0 {
 				b.WriteString(" ||\n")
 			}
-			fmt.Fprintf(&b, "      host == %q", host)
+			fmt.Fprintf(&b, "      host == %q || dnsDomainIs(host, %q)", host, "."+host)
 		}
 		fmt.Fprintf(&b, ")) {\n    return \"PROXY %s; DIRECT\";\n  }\n", s.listen)
 	}
