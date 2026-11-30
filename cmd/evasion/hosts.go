@@ -704,6 +704,13 @@ func startTransportFallbackMonitor(ctx context.Context, f, current config.Transp
 				return
 			}
 			warnUnavailableTransportFallback(unavailable, logger)
+			// Обход уже работает, а сервис не отвечает ни по запасным, ни по
+			// настоящим адресам — заблокированы сами адреса. Такой сервис сразу
+			// уходит в туннель WARP (резерв сайтов), не дожидаясь, пока ротация
+			// переберёт все способы.
+			for _, entry := range unavailable {
+				go forceSites(entry.Domains, "сервис не отвечает ни по одному адресу")
+			}
 			rememberTransportDirect(f, next, unavailable, time.Now())
 			if sameTransportFallbackSelection(current, next) {
 				pending = nil
