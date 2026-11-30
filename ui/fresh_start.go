@@ -22,6 +22,7 @@ var freshStateKeep = map[string]bool{
 	"warp.json":               true,
 	"warp-telegram.json":      true,
 	"warp-telegram-obfs.json": true,
+	"warp-reserve-obfs.json":  true,
 	"system.json":             true,
 	"engine.lock":             true,
 }

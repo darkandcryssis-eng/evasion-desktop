@@ -385,8 +385,47 @@ func warpWorthy(err error) bool {
 
 // openWARP регистрирует устройство при первом обращении, подбирает порт, на
 // котором провайдер пропускает WARP, и проверяет туннель настоящим соединением.
+// warpReserveObfsFile — с какой маскировкой туннель резерва поднялся в прошлый
+// раз: следующий подъём начинается с неё.
+const warpReserveObfsFile = "warp-reserve-obfs.json"
+
+// warpReserveBatch — сколько портов WARP пробуется одновременно: по одному
+// перебор 41 порта занимал до двух минут на каждую маскировку.
+const warpReserveBatch = 8
+
+// openWARP поднимает туннель резерва. Обычный WireGuard ТСПУ во многих сетях
+// гасит по сигнатуре рукопожатия, поэтому после него пробуются те же
+// маскировки, что у резерва звонков Telegram (мусорные пакеты, мимикрия под
+// QUIC и DNS). Рабочая маскировка запоминается.
 func openWARP(ctx context.Context, dir string, logger *slog.Logger) (warpDialer, error) {
-	return openWARPTunnelFile(ctx, dir, warpStateFile, warpPortWait, 1, tunnel.Obfuscation{}, false, nil, logger)
+	profiles := append([]tunnel.Obfuscation{{}}, tunnel.WARPObfuscationProfiles...)
+	if data, err := os.ReadFile(filepath.Join(dir, warpReserveObfsFile)); err == nil {
+		var saved struct{ Name string }
+		if json.Unmarshal(data, &saved) == nil {
+			for i, p := range profiles {
+				if p.Name == saved.Name && i > 0 {
+					profiles = append([]tunnel.Obfuscation{p}, append(profiles[:i:i], profiles[i+1:]...)...)
+					break
+				}
+			}
+		}
+	}
+	var lastErr error
+	for _, obfs := range profiles {
+		tn, err := openWARPTunnelFile(ctx, dir, warpStateFile, warpPortWait, warpReserveBatch, obfs, false, nil, logger)
+		if err == nil {
+			if data, err := json.Marshal(struct{ Name string }{obfs.Name}); err == nil {
+				_ = os.WriteFile(filepath.Join(dir, warpReserveObfsFile), data, 0o644)
+			}
+			return tn, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			break
+		}
+		logger.Info("резерв WARP: не поднялся с этой маскировкой, следующая", "маскировка", obfuscationLabel(obfs), "err", err)
+	}
+	return nil, lastErr
 }
 
 func openWARPTunnelFile(ctx context.Context, dir, stateFile string, portWait time.Duration, parallelBatch int, obfs tunnel.Obfuscation, multiHost bool, exclude map[string]struct{}, logger *slog.Logger) (*tunnel.Tunnel, error) {
