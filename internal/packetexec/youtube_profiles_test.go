@@ -2,11 +2,13 @@ package packetexec
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/fitting-1c/evasion/internal/capture"
 	"github.com/fitting-1c/evasion/internal/core"
 	"github.com/fitting-1c/evasion/internal/desync"
+	"github.com/fitting-1c/evasion/internal/packet"
 	"github.com/fitting-1c/evasion/internal/youtubetune"
 )
 
@@ -14,7 +16,7 @@ import (
 // сумма, автоматический TTL) должны исполняться на настоящем пакете — и для
 // IPv4, и для IPv6: у YouTube есть адреса обоих видов.
 func TestYouTubeMarkedFakeProfilesExecute(t *testing.T) {
-	fakes := map[string]int{"md5-sld": 2, "md5-multisplit": 6, "badsum-sld": 2, "ttl-multisplit": 6}
+	fakes := map[string]int{"md5-sld": 2, "md5-multisplit": 6, "badsum-sld": 2, "ttl-multisplit": 6, "ack-disorder": 7, "ack-sld": 7, "ack-multisplit": 8, "ack-fake": 6}
 	for name, want := range fakes {
 		s, err := youtubetune.Profile(name, nil)
 		if err != nil {
@@ -38,6 +40,18 @@ func TestYouTubeMarkedFakeProfilesExecute(t *testing.T) {
 			}
 			if got := len(sink.Sent()); got <= want {
 				t.Fatalf("%s v6=%v: sent %d packets, want fakes %d plus the real ClientHello", name, v6, got, want)
+			}
+			if strings.HasPrefix(name, "ack-") {
+				old := 0
+				for _, p := range sink.Sent() {
+					d, _ := packet.Dissect(p.Data)
+					if th, ok := d.TCP(p.Data); ok && th.Ack() == 4294901296 {
+						old++
+					}
+				}
+				if old != want {
+					t.Fatalf("%s v6=%v: %d packets with the stale ack, want exactly the %d fakes", name, v6, old, want)
+				}
 			}
 		}
 	}

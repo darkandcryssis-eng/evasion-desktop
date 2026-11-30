@@ -432,7 +432,7 @@ func (a *youtubeRecovery) verify(ctx context.Context, name string) ([]youtubeChe
 func (a *youtubeRecovery) candidates(ctx context.Context, old string) <-chan string {
 	// Первым идёт профиль, который уже доказал себя в этой сети: восстановление
 	// занимает одну проверку вместо перебора, и лишних переключений не бывает.
-	order := []string{"fake-sld", "media-sld", "md5-sld", "md5-multisplit", "badsum-sld", "ttl-multisplit", "multisplit", "split-forward", "fake-multisplit", "fake-disorder", "fake-forward", "fake-split", "split", "overlap", "fake-overlap", "current"}
+	order := []string{"ack-disorder", "ack-sld", "ack-fake", "ack-multisplit", "fake-sld", "media-sld", "md5-sld", "md5-multisplit", "badsum-sld", "ttl-multisplit", "multisplit", "split-forward", "fake-multisplit", "fake-disorder", "fake-forward", "fake-split", "split", "overlap", "fake-overlap", "current"}
 	jobs := make(chan string, len(order))
 	if warm := a.load(a.identity()); warm != "" && warm != old {
 		next := make([]string, 0, len(order))

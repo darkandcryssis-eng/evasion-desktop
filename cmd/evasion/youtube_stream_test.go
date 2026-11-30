@@ -136,6 +136,12 @@ func streamReceive(sent []capture.Packet, start uint32, total int) (out []byte, 
 			note += " md5"
 			continue
 		}
+		// Номер подтверждения старше окна (RFC 5961) — сервер отбрасывает
+		// сегмент, не принимая данные. Исходные пакеты теста несут ack=0.
+		if a := int32(th.Ack()); a < -65535 || a > 0 {
+			note += " badack"
+			continue
+		}
 		if !deliver(off, pay) {
 			ofo = append(ofo, seg{off, append([]byte{}, pay...)})
 		}
