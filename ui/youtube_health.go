@@ -31,7 +31,7 @@ type YouTubeHealthView struct {
 }
 
 func sanitizeYouTubeHealth(v YouTubeHealthView) YouTubeHealthView {
-	v.Phase = allowed(v.Phase, "waiting", "awaiting_media", "stopped", "disabled", "checking", "healthy", "degraded", "network_down", "recovering", "recovered", "unavailable", "dns_error")
+	v.Phase = allowed(v.Phase, "waiting", "awaiting_media", "stopped", "disabled", "checking", "healthy", "degraded", "network_down", "recovering", "recovered", "unavailable", "dns_error", "quic")
 	if !v.MediaObserved && (v.Phase == "healthy" || v.Phase == "recovered") {
 		v.Phase = "awaiting_media"
 	}

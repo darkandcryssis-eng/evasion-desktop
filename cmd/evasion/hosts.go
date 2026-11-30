@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/config"
+	"github.com/fitting-1c/evasion/internal/dnsfix"
 	"github.com/fitting-1c/evasion/internal/hosts"
 	"github.com/fitting-1c/evasion/internal/sysmanifest"
 )
@@ -472,7 +473,7 @@ func probeTransportFallbackCandidate(ctx context.Context, ip, serverName string)
 }
 
 func selectHealthyTransportFallback(ctx context.Context, f config.TransportFallback, probe fallbackCandidateProbe) (config.TransportFallback, []config.TransportFallbackEntry) {
-	return selectHealthyTransportFallbackFrom(ctx, f, probe, nil)
+	return selectHealthyTransportFallbackFrom(ctx, f, probe, nil, nil)
 }
 
 // fallbackIPsByDomain — нынешний адрес каждой группы по её первому домену.
@@ -491,7 +492,11 @@ func fallbackIPsByDomain(f config.TransportFallback) map[string]string {
 // если ожил кандидат выше по списку, а без единого прошедшего кандидата
 // остаётся нынешний — иначе «смена» увела бы с рабочего адреса на такой же
 // непроверенный (проверка сама идёт через DPI и может не пройти).
-func selectHealthyTransportFallbackFrom(ctx context.Context, f config.TransportFallback, probe fallbackCandidateProbe, prefer map[string]string) (config.TransportFallback, []config.TransportFallbackEntry) {
+// directAddr — настоящий адрес домена в обход hosts (через DoH). Нужен, когда
+// ни один запасной адрес не отвечает: тогда домен лучше оставить обычному DNS.
+type directAddr func(context.Context, string) (string, error)
+
+func selectHealthyTransportFallbackFrom(ctx context.Context, f config.TransportFallback, probe fallbackCandidateProbe, prefer map[string]string, direct directAddr) (config.TransportFallback, []config.TransportFallbackEntry) {
 	if probe == nil {
 		probe = probeTransportFallbackCandidate
 	}
@@ -536,6 +541,14 @@ func selectHealthyTransportFallbackFrom(ctx context.Context, f config.TransportF
 						chosen, ok[n] = candidates[i], true
 						break
 					}
+				}
+			}
+			// Ни один запасной адрес не ответил, а настоящий (через обычное
+			// разрешение имени) отвечает — закреплять домен в hosts за мёртвым
+			// адресом хуже, чем не трогать его: так он и работает у zapret.
+			if !ok[n] && direct != nil {
+				if ip, err := direct(ctx, entry.Domains[0]); err == nil && probe(ctx, ip, entry.Domains[0]) == nil {
+					chosen, ok[n] = "", true
 				}
 			}
 			selected.Entries[n] = config.TransportFallbackEntry{SafeIP: chosen, Domains: entry.Domains}
@@ -668,7 +681,7 @@ func startTransportFallbackMonitor(ctx context.Context, f, current config.Transp
 		var lastCheck time.Time
 		check := func() {
 			lastCheck = time.Now()
-			next, unavailable := selectHealthyTransportFallbackFrom(monitorCtx, f, probe, fallbackIPsByDomain(current))
+			next, unavailable := selectHealthyTransportFallbackFrom(monitorCtx, f, probe, fallbackIPsByDomain(current), resolveDirectAddr)
 			if monitorCtx.Err() != nil {
 				return
 			}
@@ -751,3 +764,22 @@ func transportFallbackDiff(a, b config.TransportFallback) string {
 	}
 	return strings.Join(parts, "; ")
 }
+
+// resolveDirectAddr — первый IPv4-адрес домена через DoH: hosts-блок Evasion
+// и подмена ответов провайдером на него не влияют.
+func resolveDirectAddr(ctx context.Context, domain string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	addrs, err := directResolver.Resolve(ctx, domain)
+	if err != nil {
+		return "", err
+	}
+	for _, a := range addrs {
+		if a.Is4() {
+			return a.String(), nil
+		}
+	}
+	return "", fmt.Errorf("нет IPv4-адреса для %s", domain)
+}
+
+var directResolver = dnsfix.NewResolver()

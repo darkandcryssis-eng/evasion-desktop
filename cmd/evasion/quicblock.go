@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/capture"
@@ -115,6 +116,13 @@ func quicModeLabel(mode config.QUICMode, active bool) string {
 	return string(mode)
 }
 
+// youtubeQUICOverride — режим QUIC для YouTube, выбранный автоподбором на ходу.
+// nil — действует режим запуска. Нужен, когда TCP к YouTube у провайдера не
+// пробивается ни одним профилем, а QUIC (HTTP/3) проходит.
+var youtubeQUICOverride atomic.Pointer[config.QUICMode]
+
+func setYouTubeQUICMode(m config.QUICMode) { youtubeQUICOverride.Store(&m) }
+
 // quicConn — то, что нужно циклу блокировки от дескриптора: приём и
 // повторная инъекция. Сужено до пары методов, чтобы цикл не зависел от
 // windivert целиком.
@@ -194,6 +202,9 @@ func runQUICBlock(ctx context.Context, conn quicConn, domainSet *config.DomainSe
 			selectedSNI, selectedScope = flows.shouldBlock(pkt, domainSet, reasm, time.Now())
 			if selectedScope && youtubetune.IsYouTube(selectedSNI) {
 				packetMode = youtubeMode[0]
+				if m := youtubeQUICOverride.Load(); m != nil {
+					packetMode = *m
+				}
 			}
 		}
 		if packetMode == config.QUICOff {
@@ -477,4 +488,30 @@ func quicFlowKey(buf []byte, d packet.Dissection) (quicFlowID, bool) {
 	copy(key.addrs[len(key.addrs)/2:], dst)
 	copy(key.ports[:], u[:len(key.ports)])
 	return key, true
+}
+
+// tryYouTubeQUIC пускает QUIC к YouTube сначала как есть, затем с десинком, и
+// проверяет HTTP/3 к сайту и превью. Режим, при котором обе проверки прошли,
+// остаётся; если ни один не прошёл — QUIC снова блокируется (откат на TCP).
+func tryYouTubeQUIC(ctx context.Context, logger *slog.Logger, probe func(context.Context, string, string) youtubetune.Check) bool {
+	for _, mode := range []config.QUICMode{config.QUICOff, config.QUICDesync} {
+		setYouTubeQUICMode(mode)
+		ok := true
+		for _, target := range []string{"site", "cdn"} {
+			if c := probe(ctx, target, "h3"); !c.OK {
+				ok = false
+				break
+			}
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		if ok {
+			logger.Warn("YouTube: TCP не пробивается ни одним профилем — видео пойдёт по QUIC (HTTP/3)", "режим_quic", string(mode))
+			return true
+		}
+	}
+	setYouTubeQUICMode(config.QUICBlock)
+	logger.Info("YouTube: QUIC (HTTP/3) тоже не проходит — остаётся TCP")
+	return false
 }

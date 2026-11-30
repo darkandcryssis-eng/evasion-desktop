@@ -160,7 +160,7 @@ func TestSelectHealthyTransportFallbackPrefersCurrent(t *testing.T) {
 				}
 			}
 			return errors.New("unreachable")
-		}, prefer)
+		}, prefer, nil)
 		return selected.Entries[0].SafeIP
 	}
 	if got := pick("192.0.2.1", "192.0.2.3"); got != "192.0.2.3" {
@@ -191,4 +191,33 @@ func TestNudgeTransportFallbackWithoutMonitor(t *testing.T) {
 	// Без запущенной перепроверки вызов из движка ничего не делает и не падает.
 	transportFallbackNudge.Store(nil)
 	nudgeTransportFallback("www.instagram.com")
+}
+
+// Запасные адреса молчат, а настоящий адрес домена отвечает — домен снимается
+// с hosts (остаётся обычному DNS), а не закрепляется за мёртвым адресом.
+func TestTransportFallbackUnpinsWhenOnlyDirectAddressWorks(t *testing.T) {
+	fallback := config.TransportFallback{Entries: []config.TransportFallbackEntry{
+		{SafeIPs: []string{"192.0.2.1", "192.0.2.2"}, Domains: []string{"gateway.example.org"}},
+		{SafeIPs: []string{"192.0.2.5"}, Domains: []string{"cdn.example.org"}},
+	}}
+	probe := func(_ context.Context, ip, _ string) error {
+		if ip == "198.51.100.7" || ip == "192.0.2.5" {
+			return nil
+		}
+		return errors.New("unreachable")
+	}
+	direct := func(context.Context, string) (string, error) { return "198.51.100.7", nil }
+	selected, unavailable := selectHealthyTransportFallbackFrom(context.Background(), fallback, probe, nil, direct)
+	if len(unavailable) != 0 {
+		t.Fatalf("unavailable = %+v", unavailable)
+	}
+	if len(selected.Entries) != 1 || selected.Entries[0].Domains[0] != "cdn.example.org" || selected.Entries[0].SafeIP != "192.0.2.5" {
+		t.Fatalf("selected = %+v, want only the cdn pin", selected.Entries)
+	}
+	// Настоящий адрес тоже молчит — остаётся прежнее поведение: первый кандидат.
+	dead := func(context.Context, string) (string, error) { return "203.0.113.9", nil }
+	selected, unavailable = selectHealthyTransportFallbackFrom(context.Background(), fallback, probe, nil, dead)
+	if len(unavailable) != 1 || len(selected.Entries) != 2 || selected.Entries[0].SafeIP != "192.0.2.1" {
+		t.Fatalf("selected = %+v unavailable = %+v", selected.Entries, unavailable)
+	}
 }

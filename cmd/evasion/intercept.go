@@ -560,6 +560,9 @@ func runIntercept(opts interceptOptions) error {
 		dnsFix := &youtubeDNSFix{ctx: ctx, logger: logger}
 		defer dnsFix.close()
 		monitor.onDNSBlocked = dnsFix.enable
+		monitor.onTCPExhausted = func(ctx context.Context) bool {
+			return tryYouTubeQUIC(ctx, logger, childYouTubeProbe)
+		}
 		if youtubeProfile != "" {
 			yt, err := startYouTubeTunnel(ctx, youtubeProfile, "", defaultYouTubeTunnelListen, defaultStateDir, true, false, logger)
 			if err != nil {

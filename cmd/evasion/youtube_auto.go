@@ -400,6 +400,11 @@ type youtubeRecovery struct {
 	// (провайдер не отдаёт адреса). true — подмена DNS включена, стоит
 	// перепроверить сразу.
 	onDNSBlocked func() bool
+	// onTCPExhausted вызывается, когда ни один профиль TCP не прошёл и DoH не
+	// помог: пробует пустить YouTube по QUIC (HTTP/3). true — QUIC работает.
+	onTCPExhausted func(context.Context) bool
+	quicRoute      bool
+	lastQUICTry    time.Time
 }
 
 // Verify both handshake shapes concurrently, retaining full probe timeouts.
@@ -691,6 +696,7 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		a.checkedShape = [2]bool{true, true}
 		a.state.Failures = 0
 		a.setFallback(false)
+		a.quicRoute = false
 		a.state.Phase = "recovered"
 		if observed {
 			a.store(id, name, media)
@@ -713,6 +719,22 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		a.state.Phase = "recovering"
 		a.emit()
 		return 3 * time.Second
+	}
+	// TCP к YouTube закрыт при любом профиле. У части провайдеров при этом
+	// проходит QUIC — так YouTube и работает у zapret, который QUIC не роняет.
+	if a.onTCPExhausted != nil && !a.quicRoute && time.Since(a.lastQUICTry) > 10*time.Minute {
+		a.lastQUICTry = time.Now()
+		if a.onTCPExhausted(ctx) {
+			a.quicRoute = true
+			a.state.Phase = "quic"
+			a.emit()
+			return 3 * time.Minute
+		}
+	}
+	if a.quicRoute {
+		a.state.Phase = "quic"
+		a.emit()
+		return 3 * time.Minute
 	}
 	a.state.Phase = "unavailable"
 	a.emit()
