@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -446,7 +447,7 @@ const (
 	// transportFallbackFirstCheck — первая перепроверка после включения:
 	// стартовая проверка идёт до десинка и при DPI не проходит, а через
 	// полминуты обход уже работает и проверка видит настоящие рабочие адреса.
-	transportFallbackFirstCheck = 30 * time.Second
+	transportFallbackFirstCheck = 15 * time.Second
 	// transportFallbackConfirmCheck — повторная проверка, без согласия которой
 	// адрес в hosts не меняется.
 	transportFallbackConfirmCheck = 2 * time.Minute
@@ -606,6 +607,23 @@ func applyTransportFallbackOnStartWithProbe(ctx context.Context, f config.Transp
 	if err := ctx.Err(); err != nil {
 		return config.TransportFallback{}, err
 	}
+	// Домены, которые прошлый сеанс оставил обычному DNS (все запасные адреса
+	// молчали, настоящий отвечал), сразу не закрепляем: иначе после каждого
+	// запуска сервис стоял бы, пока монитор не снимет их заново.
+	if direct := loadTransportDirect(time.Now()); len(direct) > 0 {
+		var skipped []string
+		selected.Entries, skipped = withoutDirect(selected.Entries, direct)
+		var still []config.TransportFallbackEntry
+		for _, e := range unavailable {
+			if !direct[e.Domains[0]] {
+				still = append(still, e)
+			}
+		}
+		unavailable = still
+		if len(skipped) > 0 {
+			logger.Info("transport_fallback: домены оставлены обычному DNS — запасные адреса не отвечали в прошлый раз", "домены", skipped)
+		}
+	}
 	warnUnavailableTransportFallback(unavailable, logger)
 	changed, err := applyFallback(selected)
 	if err != nil {
@@ -686,11 +704,15 @@ func startTransportFallbackMonitor(ctx context.Context, f, current config.Transp
 				return
 			}
 			warnUnavailableTransportFallback(unavailable, logger)
+			rememberTransportDirect(f, next, unavailable, time.Now())
 			if sameTransportFallbackSelection(current, next) {
 				pending = nil
 				return
 			}
-			if pending == nil || !sameTransportFallbackSelection(*pending, next) {
+			// Снять домен с мёртвого адреса можно сразу: настоящий адрес только
+			// что ответил, а ждать подтверждения — значит держать сервис лежащим.
+			unpinOnly := onlyUnpins(current, next)
+			if !unpinOnly && (pending == nil || !sameTransportFallbackSelection(*pending, next)) {
 				pending = &next
 				timer.Reset(transportFallbackConfirmCheck)
 				logger.Info("transport_fallback: проверка предлагает другой адрес, ждём подтверждения", "смена", transportFallbackDiff(current, next), "через", transportFallbackConfirmCheck.String())
@@ -704,6 +726,13 @@ func startTransportFallbackMonitor(ctx context.Context, f, current config.Transp
 			}
 			if err := recordHostsBlockApplied(hostsBlockID, transportFallbackDomains(next)); err != nil {
 				logger.Warn("transport_fallback: не удалось обновить журнал системных изменений", "ошибка", err)
+			}
+			if changed {
+				flushDNSCache() // приложения сразу получат новые адреса
+			}
+			if unpinOnly {
+				logger.Info("transport_fallback: запасные адреса не отвечают, настоящие отвечают — домены сняты с hosts",
+					"групп_снято", len(current.Entries)-len(next.Entries))
 			}
 			logger.Info("transport_fallback: кандидаты перепроверены",
 				"изменён", changed,
@@ -783,3 +812,101 @@ func resolveDirectAddr(ctx context.Context, domain string) (string, error) {
 }
 
 var directResolver = dnsfix.NewResolver()
+
+// transportDirectFile — домены, оставленные обычному DNS, с временем решения.
+const (
+	transportDirectFile = "transport-direct.json"
+	transportDirectTTL  = 24 * time.Hour
+)
+
+func loadTransportDirect(now time.Time) map[string]bool {
+	data, err := os.ReadFile(filepath.Join(defaultStateDir, transportDirectFile))
+	if err != nil {
+		return nil
+	}
+	var stored map[string]time.Time
+	if json.Unmarshal(data, &stored) != nil {
+		return nil
+	}
+	out := map[string]bool{}
+	for d, at := range stored {
+		if now.Sub(at) < transportDirectTTL {
+			out[d] = true
+		}
+	}
+	return out
+}
+
+// rememberTransportDirect записывает, какие группы сейчас оставлены обычному
+// DNS (их нет в выборе, хотя кандидаты есть, и они не в списке недоступных).
+func rememberTransportDirect(all, chosen config.TransportFallback, unavailable []config.TransportFallbackEntry, now time.Time) {
+	pinned := map[string]bool{}
+	for _, e := range chosen.Entries {
+		if len(e.Domains) > 0 {
+			pinned[e.Domains[0]] = true
+		}
+	}
+	down := map[string]bool{}
+	for _, e := range unavailable {
+		if len(e.Domains) > 0 {
+			down[e.Domains[0]] = true
+		}
+	}
+	path := filepath.Join(defaultStateDir, transportDirectFile)
+	stored := map[string]time.Time{}
+	if data, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(data, &stored)
+	}
+	changed := false
+	for _, e := range all.Entries {
+		if len(e.Domains) == 0 || len(e.Candidates()) == 0 {
+			continue
+		}
+		d := e.Domains[0]
+		_, had := stored[d]
+		switch {
+		case !pinned[d] && !down[d]:
+			stored[d] = now
+			changed = changed || !had
+		case had:
+			delete(stored, d)
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	if data, err := json.Marshal(stored); err == nil {
+		_ = os.MkdirAll(defaultStateDir, 0o755)
+		_ = os.WriteFile(path, data, 0o644)
+	}
+}
+
+// withoutDirect убирает группы, оставленные обычному DNS.
+func withoutDirect(entries []config.TransportFallbackEntry, direct map[string]bool) ([]config.TransportFallbackEntry, []string) {
+	var kept []config.TransportFallbackEntry
+	var skipped []string
+	for _, e := range entries {
+		if len(e.Domains) > 0 && direct[e.Domains[0]] {
+			skipped = append(skipped, e.Domains[0])
+			continue
+		}
+		kept = append(kept, e)
+	}
+	return kept, skipped
+}
+
+// onlyUnpins — next отличается от current только снятыми группами: адреса
+// оставшихся групп те же.
+func onlyUnpins(current, next config.TransportFallback) bool {
+	if len(next.Entries) >= len(current.Entries) {
+		return false
+	}
+	cur := fallbackIPsByDomain(current)
+	for _, e := range next.Entries {
+		if len(e.Domains) == 0 || cur[e.Domains[0]] != e.SafeIP {
+			return false
+		}
+	}
+	return true
+}

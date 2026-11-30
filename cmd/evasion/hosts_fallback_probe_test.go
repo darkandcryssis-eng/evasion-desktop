@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"testing"
 	"time"
 
@@ -219,5 +220,44 @@ func TestTransportFallbackUnpinsWhenOnlyDirectAddressWorks(t *testing.T) {
 	selected, unavailable = selectHealthyTransportFallbackFrom(context.Background(), fallback, probe, nil, dead)
 	if len(unavailable) != 1 || len(selected.Entries) != 2 || selected.Entries[0].SafeIP != "192.0.2.1" {
 		t.Fatalf("selected = %+v unavailable = %+v", selected.Entries, unavailable)
+	}
+}
+
+func TestTransportDirectIsRememberedAndOnlyUnpinsDetected(t *testing.T) {
+	dir := t.TempDir()
+	wd, _ := os.Getwd()
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(wd)
+	all := config.TransportFallback{Entries: []config.TransportFallbackEntry{
+		{SafeIPs: []string{"192.0.2.1"}, Domains: []string{"gateway.example.org"}},
+		{SafeIPs: []string{"192.0.2.5"}, Domains: []string{"cdn.example.org"}},
+	}}
+	chosen := config.TransportFallback{Entries: []config.TransportFallbackEntry{{SafeIP: "192.0.2.5", Domains: []string{"cdn.example.org"}}}}
+	current := config.TransportFallback{Entries: []config.TransportFallbackEntry{
+		{SafeIP: "192.0.2.1", Domains: []string{"gateway.example.org"}},
+		{SafeIP: "192.0.2.5", Domains: []string{"cdn.example.org"}},
+	}}
+	if !onlyUnpins(current, chosen) || onlyUnpins(chosen, current) || onlyUnpins(current, current) {
+		t.Fatal("onlyUnpins misjudged")
+	}
+	now := time.Now()
+	rememberTransportDirect(all, chosen, nil, now)
+	direct := loadTransportDirect(now)
+	if !direct["gateway.example.org"] || direct["cdn.example.org"] {
+		t.Fatalf("direct = %v", direct)
+	}
+	if len(loadTransportDirect(now.Add(25*time.Hour))) != 0 {
+		t.Fatal("stale direct decision kept")
+	}
+	kept, skipped := withoutDirect(current.Entries, direct)
+	if len(kept) != 1 || kept[0].Domains[0] != "cdn.example.org" || len(skipped) != 1 {
+		t.Fatalf("kept=%v skipped=%v", kept, skipped)
+	}
+	// Группа снова закреплена — запись о «обычном DNS» снимается.
+	rememberTransportDirect(all, current, nil, now)
+	if len(loadTransportDirect(now)) != 0 {
+		t.Fatal("re-pinned group still marked direct")
 	}
 }

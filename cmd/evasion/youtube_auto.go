@@ -79,6 +79,8 @@ const (
 	youtubeScanPasses = 3
 	// Ненадёжный профиль не предлагается снова столько времени.
 	youtubeFlakyCooldown = 30 * time.Minute
+	// Как часто перепроверять, проходит ли YouTube по QUIC.
+	youtubeQUICRecheck = 10 * time.Minute
 	// youtubeScanWorkers — сколько профилей проверяется одновременно при
 	// восстановлении. Пробы разведены по локальным портам (leases), поэтому
 	// параллельность не смешивает профили; 3 вместо 2 сокращает худший перебор
@@ -704,6 +706,22 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		}
 		return 30 * time.Second
 	}
+	// Прежде чем перебирать профили TCP, проверяем QUIC (HTTP/3): у части
+	// провайдеров TCP к YouTube закрыт или работает через раз, а QUIC проходит —
+	// так YouTube и работает у zapret, который QUIC не роняет. Проверка занимает
+	// секунды, перебор TCP — минуты. Маршрут перепроверяется раз в 10 минут.
+	if a.onTCPExhausted != nil && time.Since(a.lastQUICTry) > youtubeQUICRecheck {
+		a.lastQUICTry = time.Now()
+		a.quicRoute = a.onTCPExhausted(ctx)
+		if ctx.Err() != nil || a.identity() != id {
+			return 0
+		}
+	}
+	if a.quicRoute {
+		a.state.Phase = "quic"
+		a.emit()
+		return youtubeActiveInterval
+	}
 	if !a.lastScan.IsZero() && time.Since(a.lastScan) < 2*time.Minute {
 		a.state.Phase = "unavailable"
 		a.emit()
@@ -793,22 +811,6 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		a.state.Phase = "recovering"
 		a.emit()
 		return 3 * time.Second
-	}
-	// TCP к YouTube закрыт при любом профиле. У части провайдеров при этом
-	// проходит QUIC — так YouTube и работает у zapret, который QUIC не роняет.
-	if a.onTCPExhausted != nil && !a.quicRoute && time.Since(a.lastQUICTry) > 10*time.Minute {
-		a.lastQUICTry = time.Now()
-		if a.onTCPExhausted(ctx) {
-			a.quicRoute = true
-			a.state.Phase = "quic"
-			a.emit()
-			return 3 * time.Minute
-		}
-	}
-	if a.quicRoute {
-		a.state.Phase = "quic"
-		a.emit()
-		return 3 * time.Minute
 	}
 	// Надёжного профиля нет, но какой-то проходил хотя бы иногда: лучше он,
 	// чем профиль, не прошедший ни разу.
