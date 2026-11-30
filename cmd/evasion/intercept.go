@@ -587,6 +587,9 @@ func runIntercept(opts interceptOptions) error {
 		dnsFix := &youtubeDNSFix{ctx: ctx, logger: logger}
 		defer dnsFix.close()
 		monitor.onDNSBlocked = dnsFix.enable
+		monitor.onExhausted = func() {
+			go forceSites(youtubetune.Domains, "ни один способ обхода YouTube не сработал")
+		}
 		if youtubeProfile != "" {
 			yt, err := startYouTubeTunnel(ctx, youtubeProfile, "", defaultYouTubeTunnelListen, defaultStateDir, true, false, logger)
 			if err != nil {

@@ -79,6 +79,8 @@ const (
 	youtubeScanPasses = 3
 	// Ненадёжный профиль не предлагается снова столько времени.
 	youtubeFlakyCooldown = 30 * time.Minute
+	// Через сколько после ухода в WARP прямой путь YouTube проверяется снова.
+	youtubeWARPRecheck = 10 * time.Minute
 	// youtubeScanWorkers — сколько профилей проверяется одновременно при
 	// восстановлении. Пробы разведены по локальным портам (leases), поэтому
 	// параллельность не смешивает профили; 3 вместо 2 сокращает худший перебор
@@ -443,6 +445,11 @@ type youtubeRecovery struct {
 	onDNSBlocked func() bool
 	// flakyUntil — профили, признанные ненадёжными по живому трафику.
 	flakyUntil map[string]time.Time
+	// onExhausted уводит YouTube в туннель WARP, когда не помог ни один
+	// профиль; warpUntil — до каких пор перебор не повторяется (YouTube идёт
+	// через туннель, а прямой путь перепроверяется после этого срока).
+	onExhausted func()
+	warpUntil   time.Time
 }
 
 // Verify both handshake shapes concurrently, retaining full probe timeouts.
@@ -699,6 +706,11 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		}
 		return 30 * time.Second
 	}
+	if time.Now().Before(a.warpUntil) {
+		a.state.Phase = "warp"
+		a.emit()
+		return youtubeActiveInterval
+	}
 	if !a.lastScan.IsZero() && time.Since(a.lastScan) < 2*time.Minute {
 		a.state.Phase = "unavailable"
 		a.emit()
@@ -796,6 +808,19 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		if a.log != nil {
 			a.log.Info("YouTube: надёжного профиля нет, оставлен лучший из найденных", "профиль", best, "проверок_подряд", bestPasses)
 		}
+	}
+	// Прямой путь не пробивается ни одним профилем — YouTube уходит в туннель
+	// WARP (браузер ведёт его через локальный прокси по сценарию Windows).
+	// Перебор повторится через youtubeWARPRecheck: вдруг прямой путь ожил.
+	if a.onExhausted != nil {
+		a.onExhausted()
+		a.warpUntil = time.Now().Add(youtubeWARPRecheck)
+		if a.log != nil {
+			a.log.Warn("YouTube: ни один способ обхода не прошёл — YouTube идёт через туннель WARP")
+		}
+		a.state.Phase = "warp"
+		a.emit()
+		return youtubeActiveInterval
 	}
 	a.state.Phase = "unavailable"
 	a.emit()

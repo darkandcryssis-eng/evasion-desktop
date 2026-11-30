@@ -85,7 +85,7 @@ func newSiteReserve(ctx context.Context, route *warpRoute, settings pacSettings,
 	if restored := route.Tunneled(); len(restored) > 0 {
 		var sites []string
 		for _, host := range restored {
-			if siteHostOK(host) && !discordproxy.AllowedHost(host) && !youtubetune.IsYouTube(host) {
+			if siteHostOK(host) && !discordproxy.AllowedHost(host) {
 				sites = append(sites, host)
 			}
 		}
@@ -102,7 +102,9 @@ func (s *siteReserve) Force(domains []string, reason string) {
 	var hosts []string
 	for _, d := range domains {
 		host := strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(d), "."), "*.")
-		if siteHostOK(host) && !ruguard.IsRussian(host) && !discordproxy.AllowedHost(host) && !youtubetune.IsYouTube(host) {
+		// YouTube сюда приходит от своего автоподбора, когда не помог ни один
+		// профиль; Discord ведёт свой прокси и свой резерв.
+		if siteHostOK(host) && !ruguard.IsRussian(host) && !discordproxy.AllowedHost(host) {
 			hosts = append(hosts, host)
 		}
 	}

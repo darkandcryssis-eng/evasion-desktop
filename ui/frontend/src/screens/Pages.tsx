@@ -460,7 +460,7 @@ export function DiagnosticsScreen({ state }: { state: AppState | null }) {
 
 /* ═════════════ Настройки ═════════════ */
 const ytProfiles: Record<string, string> = { current: "Базовый способ", "media-sld": "Защита видеоподключений", "split-sld": "Разделение домена", "fake-sld": "Защита домена", split: "Разделение соединения", "split-forward": "Совместимый способ", overlap: "Альтернативный способ", "fake-forward": "Совместимая защита", "fake-split": "Дополнительная защита", "fake-overlap": "Альтернативная защита" };
-const ytPhases: Record<string, string> = { waiting: "Проверка запускается", awaiting_media: "Сайт доступен — откройте видео для проверки видеосервера", stopped: "Начнёт работу после включения обхода", disabled: "YouTube исключён из текущего обхода", checking: "Проверяем соединение", healthy: "Проверенные подключения доступны", degraded: "Перепроверяем сбой", recovering: "Подбираем рабочий способ в фоне", recovered: "Рабочий способ заменён и проверен", network_down: "Контрольные сайты тоже недоступны", dns_error: "Прямое подключение к YouTube остановилось на DNS. Проверим адрес снова автоматически.", unavailable: "Проверенные способы пока не помогли — повторим автоматически" };
+const ytPhases: Record<string, string> = { waiting: "Проверка запускается", awaiting_media: "Сайт доступен — откройте видео для проверки видеосервера", stopped: "Начнёт работу после включения обхода", disabled: "YouTube исключён из текущего обхода", checking: "Проверяем соединение", healthy: "Проверенные подключения доступны", degraded: "Перепроверяем сбой", recovering: "Подбираем рабочий способ в фоне", recovered: "Рабочий способ заменён и проверен", network_down: "Контрольные сайты тоже недоступны", dns_error: "Прямое подключение к YouTube остановилось на DNS. Проверим адрес снова автоматически.", unavailable: "Проверенные способы пока не помогли — повторим автоматически", warp: "Прямой путь закрыт — YouTube идёт через туннель WARP" };
 const ytTargets: Record<string, string> = { site: "YouTube", image: "Изображения", media_transport: "Видеосеть" };
 const ytStages: Record<string, string> = { dns: "ошибка DNS", tcp: "нет соединения", tls: "не отвечает HTTPS", http: "нет ответа" };
 const ytDNS: Record<string, string> = { not_found: "адрес не найден", timeout: "DNS не ответил", error: "ошибка DNS" };
@@ -476,7 +476,7 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, 
   const change = async (fn: () => Promise<void>) => { setBusy(true); setError(""); try { await fn(); } catch (e) { setError(String(e)); } finally { setBusy(false); } };
   const health = tuning.value?.health;
   const phase = health?.phase ?? "waiting";
-  const tone: Tone = phase === "healthy" || phase === "recovered" ? "success" : phase === "unavailable" || phase === "network_down" || phase === "dns_error" || phase === "degraded" ? "warning" : "neutral";
+  const tone: Tone = phase === "healthy" || phase === "recovered" || phase === "warp" ? "success" : phase === "unavailable" || phase === "network_down" || phase === "dns_error" || phase === "degraded" ? "warning" : "neutral";
   const themes: { id: Theme; label: string }[] = [{ id: "black", label: "Тёмная" }, { id: "light", label: "Светлая" }];
   return (
     <div className="page-body settings">

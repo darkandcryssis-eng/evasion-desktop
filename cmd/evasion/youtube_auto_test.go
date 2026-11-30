@@ -808,3 +808,27 @@ func TestYouTubeFlakyProfileIsReplacedByLiveRetransmits(t *testing.T) {
 		t.Fatal("profile changed on too little traffic")
 	}
 }
+
+// Ни один профиль не прошёл — YouTube уходит в WARP, и перебор не крутится
+// заново до перепроверки прямого пути.
+func TestYouTubeExhaustedScanMovesToWARP(t *testing.T) {
+	a, _ := recoveryFixture(t)
+	var calls atomic.Int32
+	a.measure = func(context.Context, string, bool) []youtubeCheck {
+		calls.Add(1)
+		return goodYouTubeChecks(false)
+	}
+	moved := 0
+	a.onExhausted = func() { moved++ }
+	for range 3 {
+		a.round(context.Background())
+	}
+	if moved != 1 || a.state.Phase != "warp" {
+		t.Fatalf("moved=%d phase=%s", moved, a.state.Phase)
+	}
+	before := calls.Load()
+	a.round(context.Background())
+	if moved != 1 || calls.Load() > before+2 {
+		t.Fatalf("scan repeated while YouTube is in WARP: moved=%d probes=%d", moved, calls.Load()-before)
+	}
+}

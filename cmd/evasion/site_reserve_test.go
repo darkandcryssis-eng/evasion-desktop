@@ -160,13 +160,13 @@ func TestSiteReserveWaitsLongerUnderDesync(t *testing.T) {
 func TestSiteReserveForcesExhaustedServiceWithSubdomains(t *testing.T) {
 	pac := &fakePAC{}
 	s, tn := newTestSiteReserve(t, pac)
-	s.Force([]string{"instagram.com", "cdninstagram.com", "discord.com", "youtube.com", "vk.ru"}, "test")
+	s.Force([]string{"instagram.com", "cdninstagram.com", "discord.com", "vk.ru"}, "test")
 	waitFor(t, "сценарий не прописан", func() bool { return pac.url() != "" })
 	body := s.PAC()
 	if !strings.Contains(body, `dnsDomainIs(host, ".cdninstagram.com")`) || !strings.Contains(body, `host == "instagram.com"`) {
 		t.Fatalf("сервис не попал в сценарий:\n%s", body)
 	}
-	for _, alien := range []string{"discord.com", "youtube.com", "vk.ru"} {
+	for _, alien := range []string{"discord.com", "vk.ru"} {
 		if strings.Contains(body, alien) {
 			t.Fatalf("в сценарий попал %q:\n%s", alien, body)
 		}
