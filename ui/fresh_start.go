@@ -6,13 +6,14 @@ import (
 	"strings"
 )
 
-// После обновления Evasion начинает с чистого листа: всё, что движок выучил и
-// накопил прошлой версией (выбранные способы обхода, ротации, кэш маршрутов
-// Telegram, журналы событий), удаляется — старые выводы о сети не мешают новой
-// логике. Настройки пользователя и то, без чего что-то сломается, остаются:
-// параметры запуска и сервисов, свои IP, профиль маршрута игр, регистрация
-// WARP, журнал системных изменений (по нему снимаются правки hosts), отчёты,
-// очередь отчётов, распакованные WinDivert и xray.
+// После обновления Evasion начинает с чистого листа: папка данных
+// (%LOCALAPPDATA%\Evasion) очищается от всего, что прошлая версия выучила и
+// накопила — выбранные способы обхода, ротации, кэши маршрутов, журналы, старый
+// config.json, игровая копия движка. Остаются только настройки пользователя и
+// то, без чего что-то сломается: параметры запуска, прокси Telegram (его секрет
+// уже вписан в Telegram), согласие на отчёты и их очередь, свои IP, профиль
+// маршрута игр, регистрация WARP и журнал системных изменений (по нему
+// снимаются правки hosts). runtime\ распаковывается заново.
 
 const installedVersionFile = "installed-version"
 
@@ -25,14 +26,30 @@ var freshStateKeep = map[string]bool{
 	"engine.lock":             true,
 }
 
-// freshTopRemove — выученные и накопленные файлы в корне папки данных.
-func freshTopRemove(name string) bool {
-	switch name {
-	case "crash.log", "crash.previous.log", "telegram-disconnects.jsonl", "session.json":
-		return true
-	}
-	return strings.HasPrefix(name, "telegram-routes-") && strings.HasSuffix(name, ".json") ||
-		strings.HasPrefix(name, "youtube-profile-") && strings.HasSuffix(name, ".json")
+// freshRuntimeKeep — что остаётся в runtime\: WinDivert (драйвер может быть
+// загружен) и xray (в пакет не входит). Остальное распакуется заново.
+var freshRuntimeKeep = map[string]bool{
+	payloadDivertDLL: true, payloadDivertSys: true, payloadDivertLic: true,
+	payloadXray: true, payloadXrayLicense: true,
+}
+
+// freshTopKeep — что в корне папки данных переживает обновление: настройки
+// пользователя и то, без чего что-то сломается (секрет прокси Telegram уже
+// вписан в Telegram, согласие на отчёты, свои IP, профиль маршрута игр).
+// Всё остальное — выученное и накопленное — удаляется.
+var freshTopKeep = map[string]bool{
+	installedVersionFile:         true,
+	"launch-settings.json":       true,
+	"telegram-proxy.json":        true,
+	"network-settings.json":      true,
+	"game-filter.json":           true,
+	"yandex-music.json":          true,
+	customIPsFile:                true,
+	gameRouteFile:                true,
+	gameRouteFile + ".info.json": true,
+	"reports":                    true,
+	"runtime":                    true, // распаковывается заново; WinDivert64.sys занят драйвером
+	"state":                      true, // чистится по freshStateKeep
 }
 
 func cleanAfterUpdate() { cleanDataAfterUpdate(dataDir(), appVersion) }
@@ -55,14 +72,20 @@ func cleanDataAfterUpdate(dir, version string) bool {
 			}
 		}
 	}
-	if entries, err := os.ReadDir(dir); err == nil {
+	if entries, err := os.ReadDir(filepath.Join(dir, "runtime")); err == nil {
 		for _, e := range entries {
-			if !e.IsDir() && freshTopRemove(e.Name()) {
-				_ = os.Remove(filepath.Join(dir, e.Name()))
+			if !freshRuntimeKeep[e.Name()] {
+				_ = os.RemoveAll(filepath.Join(dir, "runtime", e.Name()))
 			}
 		}
 	}
-	_ = os.RemoveAll(filepath.Join(dir, "game-runtime", "state"))
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			if !freshTopKeep[e.Name()] {
+				_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+			}
+		}
+	}
 	if err := os.MkdirAll(dir, 0o755); err == nil {
 		_ = os.WriteFile(marker, []byte(version+"\n"), 0o644)
 	}

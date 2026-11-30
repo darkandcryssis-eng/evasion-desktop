@@ -17,10 +17,10 @@ func TestCleanDataAfterUpdateKeepsSettings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	keep := []string{"launch-settings.json", "game-filter.json", "telegram-proxy.json", "config.json", gameRouteFile, "reports/settings.json",
+	keep := []string{"launch-settings.json", "game-filter.json", "telegram-proxy.json", customIPsFile, gameRouteFile, "reports/settings.json", "reports/outbox/1.json",
 		"runtime/WinDivert.dll", "runtime/xray.exe", "state/warp.json", "state/system.json"}
 	gone := []string{"state/rotation.json", "state/events.jsonl", "state/youtube-known-good.json", "state/warp-hosts.json",
-		"telegram-routes-abc.json", "youtube-profile-abc.json", "crash.log", "session.json", "game-runtime/state/gamefilter.json"}
+		"telegram-routes-abc.json", "youtube-profile-abc.json", "crash.log", "session.json", "game-runtime/state/gamefilter.json", "config.json", "icon.png", "telegram-disconnects.jsonl", "runtime/evasion.exe", "runtime/zapret/bin/winws2.exe"}
 	for _, f := range append(append([]string{}, keep...), gone...) {
 		write(f)
 	}

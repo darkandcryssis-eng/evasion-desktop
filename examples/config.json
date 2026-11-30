@@ -2467,6 +2467,34 @@
           "rules": [
             {
               "direction": "outbound",
+              "trigger": { "match": "client_hello" },
+              "action": {
+                "kind": "fragment",
+                "params": { "proto": "tcp", "at": "inside_sld", "order": "reverse" },
+                "left": { "kind": "send" },
+                "right": { "kind": "send" }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": { "match": "client_hello" },
+              "action": {
+                "kind": "fragment",
+                "params": { "proto": "tcp", "at": "inside_sld", "order": "forward" },
+                "left": { "kind": "send" },
+                "right": { "kind": "send" }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
               "trigger": {
                 "match": "client_hello"
               },

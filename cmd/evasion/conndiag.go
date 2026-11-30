@@ -132,7 +132,10 @@ func (d *connDiag) hello(flowID uint64, sni string) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if _, ok := d.flows[flowID]; ok {
+	if f, ok := d.flows[flowID]; ok {
+		// Тот же ClientHello того же соединения ещё раз — браузер не получил
+		// подтверждения и повторил: пакеты погашены на пути.
+		d.retransmitLocked(f, "")
 		return
 	}
 	if len(d.flows) >= connDiagMaxFlows {
@@ -159,17 +162,22 @@ func (d *connDiag) retransmit(flowID uint64, sni string, strategy core.StrategyI
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	f := d.flows[flowID]
-	if f == nil {
-		return
+	if f := d.flows[flowID]; f != nil {
+		d.retransmitLocked(f, string(strategy))
 	}
+}
+
+func (d *connDiag) retransmitLocked(f *connDiagFlow, strategy string) {
 	f.retx++
 	if f.failed {
 		return
 	}
 	f.failed = true
+	if strategy == "" {
+		strategy = f.strategy
+	}
 	d.stat(f.sni).NoReply++
-	d.event(connDiagEvent{At: d.now(), SNI: f.sni, Kind: "без ответа", Strategy: string(strategy),
+	d.event(connDiagEvent{At: d.now(), SNI: f.sni, Kind: "без ответа", Strategy: strategy,
 		Detail: "ClientHello не подтверждён — пакеты погашены на пути"})
 }
 

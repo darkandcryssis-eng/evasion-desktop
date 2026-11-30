@@ -16,7 +16,7 @@ func TestConnDiagClassifiesOutcomes(t *testing.T) {
 	d.hello(3, "gateway.discord.gg")
 	d.hello(4, "gateway.discord.gg")
 	d.retransmit(2, "rr1---sn-x.googlevideo.com", "s1")
-	d.retransmit(2, "rr1---sn-x.googlevideo.com", "s1") // повтор того же соединения — один срыв
+	d.hello(2, "rr1---sn-x.googlevideo.com") // ClientHello повторён тем же соединением — один срыв
 	ip := netip.MustParseAddr("162.159.135.232")
 	d.synAck(ip, 57)
 	d.reset("gateway.discord.gg", "s2", ip, 249)

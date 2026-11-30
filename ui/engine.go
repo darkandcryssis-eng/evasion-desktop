@@ -197,7 +197,10 @@ func (m *engineManager) start(l layout, opts StartOptions, gameFlags ...string) 
 		"--stop-on-stdin-eof",
 	}
 	if opts.Boost {
-		args = append(args, "--youtube-profile", "media-sld")
+		// Разрез внутри домена без ложных пакетов: с 30.11.2026 у части
+		// провайдеров ложные ClientHello гасят соединение, а чистый разрез
+		// проходит (видеосерверы на нём работали, сайт и превью на fake — нет).
+		args = append(args, "--youtube-profile", "split-sld")
 	}
 	if gameRouteView(l.Base).Configured {
 		args = append(args,
