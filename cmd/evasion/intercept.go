@@ -260,6 +260,7 @@ type interceptOptions struct {
 	ytStartProfile, discordProfile              string
 	youtubeProfile, telegramProfile, ipListPath string
 	siteReserve                                 bool
+	zapretDir                                   string
 }
 
 // runIntercept запускает системный перехват этапа 1 через WinDivert.
@@ -278,7 +279,22 @@ func runIntercept(opts interceptOptions) error {
 	jsonOut, auto, search, voice, redirect := opts.jsonOut, opts.auto, opts.search, opts.voice, opts.redirect
 	ytStartProfile, discordProfile := opts.ytStartProfile, opts.discordProfile
 	youtubeProfile, telegramProfile, ipListPath := opts.youtubeProfile, opts.telegramProfile, opts.ipListPath
-	if !auto {
+	// Режим zapret: TCP к HTTPS-портам и QUIC ведёт winws2. Если он не поднялся,
+	// работает собственный обход Evasion.
+	zapretOn := false
+	if opts.zapretDir != "" && !cfg.Observe {
+		stopZapret, err := startZapret(ctx, opts.zapretDir, defaultStateDir, cfg.Groups, logger)
+		if err != nil {
+			logger.Warn("zapret не запустился — работает собственный обход Evasion", "err", err)
+		} else {
+			zapretOn = true
+			defer stopZapret()
+			cfg.QUICMode = config.QUICOff
+			cfg.YouTubeQUICMode = nil
+			logger.Info("zapret: обход YouTube, Discord и Instagram ведёт winws2 (стратегии flowseal)")
+		}
+	}
+	if !auto && !zapretOn {
 		domainSet, _ = prepareYouTubeAuto(cfg, domainSet, groupNames)
 	}
 	// Права администратора на этапе 1 обязательны: WinDivert при первом
@@ -406,7 +422,7 @@ func runIntercept(opts interceptOptions) error {
 	}
 
 	var youtube *youtubeMux
-	if !cfg.Observe && domainSet.Matches("www.youtube.com", "www.youtube.com") && youtubetune.ValidateVideoGroup(cfg) == nil {
+	if !zapretOn && !cfg.Observe && domainSet.Matches("www.youtube.com", "www.youtube.com") && youtubetune.ValidateVideoGroup(cfg) == nil {
 		youtube, err = newYouTubeMux(provider, domainSet)
 		if err != nil {
 			return err
@@ -476,6 +492,11 @@ func runIntercept(opts interceptOptions) error {
 	filter := interceptFilter
 	if redirect {
 		filter = interceptFilterRedirect
+	}
+	if zapretOn {
+		// Пакеты к HTTPS-портам целиком у winws2: второй перехватчик на тех же
+		// пакетах ломал бы его десинк.
+		filter = "false"
 	}
 
 	handle, err := windivert.Open(filter)

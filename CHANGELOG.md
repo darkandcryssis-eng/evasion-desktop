@@ -5,6 +5,14 @@
 
 ## YouTube, Discord и Instagram снова открываются
 
+- **Обход YouTube, Discord и Instagram теперь ведёт zapret.** В Evasion встроен движок winws2 из
+  сборки [flowseal/zapret-discord-youtube](https://github.com/flowseal/zapret-discord-youtube)
+  (лицензия MIT) со всеми её стратегиями. При включении Evasion запускает стратегию, которая
+  сработала в прошлый раз, за секунду проверяет YouTube и чат Discord и, если не прошло, сразу
+  переходит к следующей. Раз в две минуты проверка повторяется. Голос Discord, Telegram, игры и
+  свои списки IP по-прежнему ведёт Evasion. Адреса Discord и Instagram больше не закрепляются в
+  hosts — работает обычный DNS.
+
 - **YouTube сначала пробует QUIC.** Когда проверка YouTube не проходит, Evasion за несколько
   секунд проверяет HTTP/3 и, если он работает, пускает видео по QUIC — до долгого перебора
   способов TCP. Маршрут перепроверяется раз в 10 минут.
