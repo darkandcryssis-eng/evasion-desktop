@@ -244,3 +244,39 @@ func TestWARPPortsPutSavedFirst(t *testing.T) {
 		t.Fatalf("порядок портов: %v", ports[:3])
 	}
 }
+
+// Узел, ушедший в туннель, после перезапуска сразу идёт через WARP: туннель
+// поднимается заранее, первое соединение не ждёт новых срывов.
+func TestWARPRouteRemembersTunneledHostsAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	direct := func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("direct must not be used")
+	}
+	first := newWARPRoute(dir, direct, logger)
+	first.open = func(context.Context) (warpDialer, error) { return &fakeWARP{}, nil }
+	first.Force(context.Background(), "gateway.discord.gg")
+
+	var opened atomic.Int32
+	tn := &fakeWARP{}
+	second := newWARPRoute(dir, direct, logger)
+	second.open = func(context.Context) (warpDialer, error) { opened.Add(1); return tn, nil }
+	second.Prewarm(context.Background())
+	waitTunnel(t, second)
+	conn, err := second.Dial(context.Background(), "tcp", "gateway.discord.gg:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if opened.Load() != 1 || tn.dials.Load() != 1 {
+		t.Fatalf("opened=%d tunnel dials=%d", opened.Load(), tn.dials.Load())
+	}
+	// Истёкший срок не восстанавливается.
+	third := newWARPRoute(dir, direct, logger)
+	third.now = func() time.Time { return time.Now().Add(warpHostTTL + time.Minute) }
+	third.hosts = map[string]*warpHost{}
+	third.restore()
+	if len(third.hosts) != 0 {
+		t.Fatal("expired host restored")
+	}
+}

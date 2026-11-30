@@ -162,6 +162,7 @@ func startDiscordWatchProxy(parent context.Context, listen string, sites bool, l
 	// Узел Discord, который не открывается напрямую ни на одной стратегии,
 	// уходит в туннель WARP; сторонние узлы остаются на прямом пути.
 	reserve := newWARPRoute(defaultStateDir, dial, logger)
+	go reserve.Prewarm(ctx)
 	// Через тот же прокси и тот же туннель идут сайты, которые браузер
 	// приводит сюда по PAC: их соединения замерзали на прямом пути.
 	var siteList *siteReserve

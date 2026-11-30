@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -68,12 +69,88 @@ type warpRoute struct {
 	retryAt time.Time
 	broken  int
 	carried map[string]bool // узлы, о соединении которых через туннель уже записано
+	// file — где запомнены узлы, ушедшие в туннель: после перезапуска Evasion
+	// они сразу идут через WARP, а не набирают срывы заново (это минута
+	// нерабочего Discord при каждом включении).
+	file string
 }
+
+// warpHostsFile — узлы, ведомые через WARP, со сроком.
+const warpHostsFile = "warp-hosts.json"
 
 func newWARPRoute(dir string, direct func(context.Context, string, string) (net.Conn, error), logger *slog.Logger) *warpRoute {
 	r := &warpRoute{direct: direct, log: logger, now: time.Now, hosts: map[string]*warpHost{}}
+	if dir != "" {
+		r.file = filepath.Join(dir, warpHostsFile)
+	}
 	r.open = func(ctx context.Context) (warpDialer, error) { return openWARP(ctx, dir, logger) }
+	r.restore()
 	return r
+}
+
+// restore поднимает запомненные узлы, срок которых не истёк.
+func (r *warpRoute) restore() {
+	if r.file == "" {
+		return
+	}
+	data, err := os.ReadFile(r.file)
+	if err != nil {
+		return
+	}
+	var saved map[string]time.Time
+	if json.Unmarshal(data, &saved) != nil {
+		return
+	}
+	now := r.now()
+	var names []string
+	for host, until := range saved {
+		if now.Before(until) {
+			r.host(host).until = until
+			names = append(names, host)
+		}
+	}
+	if len(names) > 0 && r.log != nil {
+		r.log.Info("резерв WARP: узлы из прошлого запуска сразу идут через туннель", "узлы", names)
+	}
+}
+
+// Prewarm поднимает туннель сразу, если есть запомненные узлы: первое же
+// соединение к ним пойдёт через WARP, без ожидания.
+func (r *warpRoute) Prewarm(ctx context.Context) {
+	r.mu.Lock()
+	need := false
+	now := r.now()
+	for _, h := range r.hosts {
+		if now.Before(h.until) {
+			need = true
+		}
+	}
+	r.mu.Unlock()
+	if need {
+		r.ensure(ctx)
+	}
+}
+
+// persist записывает узлы, ведомые через туннель. Вызывается без r.mu.
+func (r *warpRoute) persist() {
+	if r.file == "" {
+		return
+	}
+	r.mu.Lock()
+	saved := map[string]time.Time{}
+	now := r.now()
+	for host, h := range r.hosts {
+		if now.Before(h.until) {
+			saved[host] = h.until
+		}
+	}
+	r.mu.Unlock()
+	data, err := json.Marshal(saved)
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(r.file), 0o755)
+	_ = os.WriteFile(r.file, data, 0o644)
 }
 
 // Dial ведёт соединение прямым путём, а узел, набравший срывы, — через туннель.
@@ -105,6 +182,7 @@ func (r *warpRoute) Force(ctx context.Context, host string) {
 	r.mu.Lock()
 	r.host(host).until = r.now().Add(warpHostTTL)
 	r.mu.Unlock()
+	r.persist()
 	r.ensure(ctx)
 }
 
@@ -167,6 +245,7 @@ func (r *warpRoute) fail(ctx context.Context, host string, weight int, reason st
 	h.until = now.Add(warpHostTTL)
 	r.mu.Unlock()
 	r.log.Warn("резерв WARP: узел переводится в туннель", "узел", host, "причина", reason, "на", warpHostTTL.String())
+	r.persist()
 	r.ensure(ctx)
 }
 
