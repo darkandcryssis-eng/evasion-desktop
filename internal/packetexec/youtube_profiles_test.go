@@ -26,6 +26,10 @@ func TestYouTubeMarkedFakeProfilesExecute(t *testing.T) {
 			pkt := clientHelloPacketV4(t, tlsPayload, baseSeq)
 			if v6 {
 				pkt = clientHelloPacketV6(t, tlsPayload, baseSeq)
+			} else {
+				pkt[4], pkt[5] = 0x12, 0x34 // ненулевой IP ID, как у Windows
+				d, _ := packet.Dissect(pkt)
+				d.RecomputeChecksums(pkt)
 			}
 			sink := &capture.SyntheticSink{}
 			// Точку разреза «внутри домена» в работе даёт разбор ClientHello.
@@ -40,6 +44,15 @@ func TestYouTubeMarkedFakeProfilesExecute(t *testing.T) {
 			}
 			if got := len(sink.Sent()); got <= want {
 				t.Fatalf("%s v6=%v: sent %d packets, want fakes %d plus the real ClientHello", name, v6, got, want)
+			}
+			// Куски и фейки не повторяют IP ID оригинала: у всех он 0.
+			for i, p := range sink.Sent() {
+				if !v6 && (p.Data[4] != 0 || p.Data[5] != 0) {
+					t.Fatalf("%s: packet %d keeps IP ID %02x%02x", name, i, p.Data[4], p.Data[5])
+				}
+				if d, err := packet.Dissect(p.Data); err != nil || !d.VerifyChecksums(p.Data) && p.Data[8] > 1 && !strings.HasPrefix(name, "badsum") {
+					t.Fatalf("%s: packet %d has a broken checksum", name, i)
+				}
 			}
 			if strings.HasPrefix(name, "ack-") {
 				old := 0
