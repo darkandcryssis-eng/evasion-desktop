@@ -17,7 +17,32 @@ var Domains = []string{
 	"youtubei.googleapis.com", "youtube.googleapis.com", "youtubeembeddedplayer.googleapis.com",
 	"jnn-pa.googleapis.com", "youtube-ui.l.google.com", "wide-youtube.l.google.com", "yt-video-upload.l.google.com",
 }
-var Profiles = []string{"current", "split", "overlap", "multisplit", "split-forward", "fake-split", "fake-overlap", "fake-multisplit", "fake-disorder", "fake-forward", "split-sld", "fake-sld"}
+var Profiles = []string{"current", "split", "overlap", "multisplit", "split-forward", "fake-split", "fake-overlap", "fake-multisplit", "fake-disorder", "fake-forward", "split-sld", "fake-sld", "md5-sld", "md5-multisplit", "badsum-sld", "ttl-multisplit"}
+
+// Чем помечен ложный ClientHello, чтобы до сервера он не дошёл, а фильтр
+// провайдера его прочёл. Сдвинутый номер последовательности (badseq) фильтр
+// может научиться отбрасывать — тогда не помогает ни один профиль с ним, и
+// нужны другие пометки, как --dpi-desync-fooling=md5sig,badsum и autottl в zapret.
+const (
+	markMD5    = `{"kind":"md5sig","left":%s}`
+	markBadsum = `{"kind":"tamper","params":{"field":"tcp_checksum","mode":"corrupt"},"left":%s}`
+	markTTL    = `{"kind":"tamper","params":{"field":"ipv4_ttl","mode":"auto_ttl","value":1},"left":%s}`
+)
+
+const (
+	innerSLD        = `{"kind":"fragment","params":{"proto":"tcp","at":"inside_sld","order":"reverse"},"left":{"kind":"send"},"right":{"kind":"send"}}`
+	innerMultisplit = `{"kind":"tcp_overlap","params":{"preset":"tls_cover_681","offset":1}}`
+)
+
+// markedBurst — count ложных ClientHello Google с пометкой mark перед inner.
+func markedBurst(mark, inner string, count int) string {
+	fake := strings.Replace(mark, "%s", `{"kind":"tamper","params":{"field":"payload","mode":"replace","preset":"tls_clienthello_google"},"left":{"kind":"send"}}`, 1)
+	action := inner
+	for range count {
+		action = `{"kind":"duplicate","left":` + fake + `,"right":` + action + `}`
+	}
+	return action
+}
 
 func fakeBurst(inner string, count int, badseqDelta uint64) string {
 	fake := `{"kind":"tamper","params":{"field":"tcp_seq","mode":"add","value":` + strconv.FormatUint(badseqDelta, 10) + `},"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","preset":"tls_clienthello_google"},"left":{"kind":"send"}}}`
@@ -49,6 +74,14 @@ func Profile(name string, current *strategy.Strategy) (*strategy.Strategy, error
 	case "fake-disorder":
 		inner := `{"kind":"fragment","params":{"proto":"tcp","offset":1,"order":"reverse"},"left":{"kind":"send"},"right":{"kind":"fragment","params":{"proto":"tcp","at":"inside_sld","order":"reverse"},"left":{"kind":"send"},"right":{"kind":"send"}}}`
 		action = fakeBurst(inner, 6, 4294957296)
+	case "md5-sld":
+		action = markedBurst(markMD5, innerSLD, 2)
+	case "md5-multisplit":
+		action = markedBurst(markMD5, innerMultisplit, 6)
+	case "badsum-sld":
+		action = markedBurst(markBadsum, innerSLD, 2)
+	case "ttl-multisplit":
+		action = markedBurst(markTTL, innerMultisplit, 6)
 	case "fake-split", "fake-overlap", "fake-forward", "fake-sld":
 		inner := `{"kind":"fragment","params":{"proto":"tcp","at":"inside_sni","order":"reverse"},"left":{"kind":"send"},"right":{"kind":"send"}}`
 		if name == "fake-sld" {

@@ -96,7 +96,20 @@ jobs:
           sha256sum Evasion.exe > Evasion.exe.sha256
           cat Evasion.exe.sha256
 
+      # Ручной запуск с другой ветки — тестовая сборка: релиз не публикуется,
+      # Evasion.exe выкладывается файлом этого запуска (Actions → запуск → Artifacts).
+      - name: Upload test build
+        if: github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Evasion-test-${{ steps.version.outputs.version }}
+          path: |
+            ui/build/bin/Evasion.exe
+            ui/build/bin/Evasion.exe.sha256
+          retention-days: 14
+
       - name: Publish release
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -118,6 +131,7 @@ jobs:
   # задерживает Evasion.exe.
   macos:
     needs: release
+    if: github.ref == 'refs/heads/main'
     runs-on: macos-latest
     env:
       VERSION: ${{ needs.release.outputs.version }}
