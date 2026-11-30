@@ -145,7 +145,6 @@ func extractPayload(l layout) error {
 			return err
 		}
 	}
-	extractZapret(l)
 	if runtime.GOOS != "windows" {
 		return nil
 	}
@@ -181,38 +180,4 @@ func writeAtomic(path string, data []byte) error {
 		return err
 	}
 	return nil
-}
-
-// payloadZapretDir — каталог zapret (winws2, стратегии и списки flowseal) в
-// пакете и в runtime\.
-const payloadZapretDir = "zapret"
-
-// zapretRuntimeDir — каталог zapret, если он распакован целиком.
-func zapretRuntimeDir(l layout) string {
-	dir := filepath.Join(l.Runtime, payloadZapretDir)
-	if _, err := os.Stat(filepath.Join(dir, "bin", "winws2.exe")); err != nil {
-		return ""
-	}
-	return dir
-}
-
-// extractZapret распаковывает zapret в runtime\zapret. Ошибки не роняют
-// запуск: без zapret движок работает собственным обходом. Пользовательские
-// списки (*-user.txt) пишет движок, их тут нет.
-func extractZapret(l layout) {
-	root := "payload/" + payloadZapretDir
-	_ = fs.WalkDir(payloadFS, root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		data, err := fs.ReadFile(payloadFS, path)
-		if err != nil {
-			return nil
-		}
-		dst := filepath.Join(l.Runtime, payloadZapretDir, filepath.FromSlash(path[len(root)+1:]))
-		if os.MkdirAll(filepath.Dir(dst), 0o755) == nil {
-			_ = writeIfChanged(dst, data)
-		}
-		return nil
-	})
 }

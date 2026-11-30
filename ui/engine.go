@@ -45,9 +45,6 @@ type StartOptions struct {
 	// чтобы браузер сразу шёл по TCP с обходом. Автовосстановление работает
 	// поверх, как обычно.
 	Boost bool `json:"boost"`
-	// NoZapret — не отдавать обход YouTube, Discord и Instagram движку zapret
-	// (winws2), а вести его собственным десинком. По умолчанию zapret включён.
-	NoZapret bool `json:"noZapret,omitempty"`
 }
 
 var (
@@ -210,9 +207,6 @@ func (m *engineManager) start(l layout, opts StartOptions, gameFlags ...string) 
 		)
 	}
 	args = append(args, customIPArgs(l.Base)...)
-	if dir := zapretRuntimeDir(l); dir != "" && !opts.NoZapret {
-		args = append(args, "--zapret", dir)
-	}
 	if len(gameFlags) > 0 {
 		args = append([]string{"run", "--game-only", "--json", "--stop-on-stdin-eof"}, gameFlags...)
 	}

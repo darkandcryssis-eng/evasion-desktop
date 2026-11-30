@@ -83,8 +83,7 @@ func (p sel) Select(m proxy.ConnMeta) proxy.Selection { return p.s }
 // streamReceive — модель серверного TCP: байты по порядку принимаются сразу,
 // сегмент с опережением ждёт в очереди и принимается, как только поток до него
 // дошёл; уже принятые байты не перезаписываются. Фейки с seq вне окна и с
-// неверной суммой, с малым TTL и с подписью TCP-MD5 (RFC 2385: сервер без
-// ключа такой сегмент отбрасывает) не принимаются, как на настоящем сервере.
+// неверной суммой отбрасываются, как на настоящем сервере.
 func streamReceive(sent []capture.Packet, start uint32, total int) (out []byte, maxPay int, note string) {
 	type seg struct {
 		off int
@@ -110,12 +109,6 @@ func streamReceive(sent []capture.Packet, start uint32, total int) (out []byte, 
 		}
 		th, _ := d.TCP(p.Data)
 		pay, _ := d.Payload(p.Data)
-		md5 := false
-		for o := range th.Options() {
-			if o.Kind == 19 {
-				md5 = true
-			}
-		}
 		if len(pay) > maxPay {
 			maxPay = len(pay)
 		}
@@ -130,16 +123,6 @@ func streamReceive(sent []capture.Packet, start uint32, total int) (out []byte, 
 		}
 		if p.Data[8] < 20 {
 			note += fmt.Sprintf(" ttl%d", p.Data[8])
-			continue
-		}
-		if md5 {
-			note += " md5"
-			continue
-		}
-		// Номер подтверждения старше окна (RFC 5961) — сервер отбрасывает
-		// сегмент, не принимая данные. Исходные пакеты теста несут ack=0.
-		if a := int32(th.Ack()); a < -65535 || a > 0 {
-			note += " badack"
 			continue
 		}
 		if !deliver(off, pay) {

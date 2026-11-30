@@ -31,11 +31,11 @@ type YouTubeHealthView struct {
 }
 
 func sanitizeYouTubeHealth(v YouTubeHealthView) YouTubeHealthView {
-	v.Phase = allowed(v.Phase, "waiting", "awaiting_media", "stopped", "disabled", "checking", "healthy", "degraded", "network_down", "recovering", "recovered", "unavailable", "dns_error", "quic")
+	v.Phase = allowed(v.Phase, "waiting", "awaiting_media", "stopped", "disabled", "checking", "healthy", "degraded", "network_down", "recovering", "recovered", "unavailable", "dns_error")
 	if !v.MediaObserved && (v.Phase == "healthy" || v.Phase == "recovered") {
 		v.Phase = "awaiting_media"
 	}
-	v.Profile = allowed(v.Profile, "current", "split", "split-forward", "overlap", "multisplit", "fake-split", "fake-overlap", "fake-multisplit", "fake-disorder", "fake-forward", "split-sld", "fake-sld", "media-sld", "md5-sld", "md5-multisplit", "badsum-sld", "ttl-multisplit", "ack-disorder", "ack-sld", "ack-multisplit", "ack-fake")
+	v.Profile = allowed(v.Profile, "current", "split", "split-forward", "overlap", "multisplit", "fake-split", "fake-overlap", "fake-multisplit", "fake-disorder", "fake-forward", "split-sld", "fake-sld", "media-sld")
 	v.Route = allowed(v.Route, "", "direct", "vless")
 	if v.Route == "unknown" {
 		v.Route = ""

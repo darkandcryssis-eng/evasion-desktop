@@ -17,49 +17,7 @@ var Domains = []string{
 	"youtubei.googleapis.com", "youtube.googleapis.com", "youtubeembeddedplayer.googleapis.com",
 	"jnn-pa.googleapis.com", "youtube-ui.l.google.com", "wide-youtube.l.google.com", "yt-video-upload.l.google.com",
 }
-var Profiles = []string{"current", "split", "overlap", "multisplit", "split-forward", "fake-split", "fake-overlap", "fake-multisplit", "fake-disorder", "fake-forward", "split-sld", "fake-sld", "md5-sld", "md5-multisplit", "badsum-sld", "ttl-multisplit", "ack-disorder", "ack-sld", "ack-multisplit", "ack-fake"}
-
-// Чем помечен ложный ClientHello, чтобы до сервера он не дошёл, а фильтр
-// провайдера его прочёл. Сдвинутый номер последовательности (badseq) фильтр
-// может научиться отбрасывать — тогда не помогает ни один профиль с ним, и
-// нужны другие пометки, как --dpi-desync-fooling=md5sig,badsum и autottl в zapret.
-const (
-	markMD5    = `{"kind":"md5sig","left":%s}`
-	markBadsum = `{"kind":"tamper","params":{"field":"tcp_checksum","mode":"corrupt"},"left":%s}`
-	markTTL    = `{"kind":"tamper","params":{"field":"ipv4_ttl","mode":"auto_ttl","value":1},"left":%s}`
-)
-
-const (
-	innerSLD        = `{"kind":"fragment","params":{"proto":"tcp","at":"inside_sld","order":"reverse"},"left":{"kind":"send"},"right":{"kind":"send"}}`
-	innerMultisplit = `{"kind":"tcp_overlap","params":{"preset":"tls_cover_681","offset":1}}`
-)
-
-// markedBurst — count ложных ClientHello Google с пометкой mark перед inner.
-func markedBurst(mark, inner string, count int) string {
-	fake := strings.Replace(mark, "%s", `{"kind":"tamper","params":{"field":"payload","mode":"replace","preset":"tls_clienthello_google"},"left":{"kind":"send"}}`, 1)
-	action := inner
-	for range count {
-		action = `{"kind":"duplicate","left":` + fake + `,"right":` + action + `}`
-	}
-	return action
-}
-
-// ackBurst — count ложных ClientHello Google со сдвигом seq и заведомо старым
-// номером подтверждения (ack-66000), перед inner. Так сейчас обходит ТСПУ
-// zapret (flowseal: tcp_seq=-10000:tcp_ack=-66000): фильтр, который стал
-// отсеивать фейки только по сдвинутому seq, читает фейк с правдоподобными
-// номерами, а сервер отбрасывает сегмент по устаревшему ack.
-func ackBurst(inner string, count int, seqDelta uint64) string {
-	fake := `{"kind":"tamper","params":{"field":"tcp_ack","mode":"add","value":4294901296},"left":{"kind":"tamper","params":{"field":"tcp_seq","mode":"add","value":` + strconv.FormatUint(seqDelta, 10) + `},"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","preset":"tls_clienthello_google"},"left":{"kind":"send"}}}}`
-	action := inner
-	for range count {
-		action = `{"kind":"duplicate","left":` + fake + `,"right":` + action + `}`
-	}
-	return action
-}
-
-// innerDisorder — multidisorder pos=1,midsld: три куска в обратном порядке.
-const innerDisorder = `{"kind":"fragment","params":{"proto":"tcp","offset":1,"order":"reverse"},"left":{"kind":"send"},"right":{"kind":"fragment","params":{"proto":"tcp","at":"inside_sld","order":"reverse"},"left":{"kind":"send"},"right":{"kind":"send"}}}`
+var Profiles = []string{"current", "split", "overlap", "multisplit", "split-forward", "fake-split", "fake-overlap", "fake-multisplit", "fake-disorder", "fake-forward", "split-sld", "fake-sld"}
 
 func fakeBurst(inner string, count int, badseqDelta uint64) string {
 	fake := `{"kind":"tamper","params":{"field":"tcp_seq","mode":"add","value":` + strconv.FormatUint(badseqDelta, 10) + `},"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","preset":"tls_clienthello_google"},"left":{"kind":"send"}}}`
@@ -89,23 +47,8 @@ func Profile(name string, current *strategy.Strategy) (*strategy.Strategy, error
 	case "fake-multisplit":
 		action = fakeBurst(`{"kind":"tcp_overlap","params":{"preset":"tls_cover_681","offset":1}}`, 6, 4294966296)
 	case "fake-disorder":
-		action = fakeBurst(innerDisorder, 6, 4294957296)
-	case "ack-disorder":
-		action = ackBurst(innerDisorder, 7, 4294957296)
-	case "ack-sld":
-		action = ackBurst(innerSLD, 7, 4294957296)
-	case "ack-multisplit":
-		action = ackBurst(innerMultisplit, 8, 10000000)
-	case "ack-fake":
-		action = ackBurst(`{"kind":"send"}`, 6, 2)
-	case "md5-sld":
-		action = markedBurst(markMD5, innerSLD, 2)
-	case "md5-multisplit":
-		action = markedBurst(markMD5, innerMultisplit, 6)
-	case "badsum-sld":
-		action = markedBurst(markBadsum, innerSLD, 2)
-	case "ttl-multisplit":
-		action = markedBurst(markTTL, innerMultisplit, 6)
+		inner := `{"kind":"fragment","params":{"proto":"tcp","offset":1,"order":"reverse"},"left":{"kind":"send"},"right":{"kind":"fragment","params":{"proto":"tcp","at":"inside_sld","order":"reverse"},"left":{"kind":"send"},"right":{"kind":"send"}}}`
+		action = fakeBurst(inner, 6, 4294957296)
 	case "fake-split", "fake-overlap", "fake-forward", "fake-sld":
 		inner := `{"kind":"fragment","params":{"proto":"tcp","at":"inside_sni","order":"reverse"},"left":{"kind":"send"},"right":{"kind":"send"}}`
 		if name == "fake-sld" {

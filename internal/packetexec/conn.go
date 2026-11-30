@@ -197,15 +197,6 @@ func (c *Conn) emitSegment(payload []byte, streamOffset int, edits []strategy.Ta
 		}
 	}
 
-	// IP ID каждого собранного сегмента — 0, как ip_id=zero у zapret. Иначе
-	// все куски и фейки несут один и тот же ID исходного пакета: несколько
-	// разных сегментов с одинаковым ID фильтр провайдера опознаёт как подделку
-	// и гасит соединение. Ноль при DF — обычное значение «атомарного» пакета
-	// (RFC 6864), так шлёт и Linux. Явная правка ipv4_id ниже его переопределит.
-	if h, ok := d.IPv4(out); ok {
-		h.SetID(0)
-	}
-
 	for i := range edits {
 		if isChecksumField(edits[i].Field) {
 			continue

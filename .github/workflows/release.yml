@@ -21,7 +21,6 @@ env:
   WINDIVERT_VER: 2.2.2
   WINDIVERT_DLL_SHA: c1e060ee19444a259b2162f8af0f3fe8c4428a1c6f694dce20de194ac8d7d9a2
   WINDIVERT_SYS_SHA: 8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2
-  ZAPRET_COMMIT: 7b09000c6dd41d616525c8f9ca9b66161fa0d6fe
   WAILS_VER: v2.17.0
   # Адрес сервиса отчётов об ошибках (server/report-relay, ставится
   # server/report-relay/deploy/setup.sh). Переопределяется переменной
@@ -84,29 +83,6 @@ jobs:
           echo "$WINDIVERT_SYS_SHA *$src/x64/WinDivert64.sys" | sha256sum -c -
           cp "$src/x64/WinDivert.dll" "$src/x64/WinDivert64.sys" ui/payload/
           cp "$src/LICENSE" ui/payload/WinDivert-LICENSE.txt
-
-      # zapret (flowseal/zapret-discord-youtube, MIT): winws2 и стратегии.
-      # Фиксированный коммит и проверка SHA-256 исполняемых файлов.
-      - name: zapret
-        run: |
-          src="$RUNNER_TEMP/zapret"
-          git clone -q https://github.com/flowseal/zapret-discord-youtube.git "$src"
-          git -C "$src" checkout -q "$ZAPRET_COMMIT"
-          ( cd "$src/bin" && sha256sum -c - <<EOF2
-          9f25492575ff7c3f9e0d6211daac85704c309a0ca695423f0276d9ebde3156aa *winws2.exe
-          103104a52e5293ce418944725df19e2bf81ad9269b9a120d71d39028e821499b *cygwin1.dll
-          16abd6a029e65557c6a309bea7b13bf81fff4e193567582e1cddbf6719f323e0 *WinDivert.dll
-          8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2 *WinDivert64.sys
-          EOF2
-          )
-          dst=ui/payload/zapret
-          mkdir -p "$dst/bin" "$dst/lua" "$dst/lists" "$dst/strategies"
-          cp "$src"/bin/winws2.exe "$src"/bin/cygwin1.dll "$src"/bin/WinDivert.dll "$src"/bin/WinDivert64.sys "$src"/bin/*.bin "$dst/bin/"
-          cp "$src"/lua/*.lua "$dst/lua/"
-          cp "$src"/lists/list-general.txt "$src"/lists/list-google.txt "$src"/lists/list-exclude.txt "$src"/lists/ipset-exclude.txt "$src"/lists/ipset-all.txt "$dst/lists/"
-          cp "$src"/general*.bat "$dst/strategies/"
-          cp "$src/LICENSE.txt" "$dst/LICENSE.txt"
-          ls -R "$dst" | head -80
 
       - name: Build Evasion.exe
         working-directory: ui

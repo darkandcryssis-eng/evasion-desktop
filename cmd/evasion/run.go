@@ -104,7 +104,6 @@ func runCommand(ctx context.Context, args []string) error {
 		youtubeProfile  = fs.String("youtube-tunnel-profile", "", "intercept: зашифрованный VLESS-профиль автоматического резерва YouTube")
 		telegramProfile = fs.String("telegram-tunnel-profile", "", "intercept: зашифрованный VLESS-профиль резервного маршрута Telegram")
 		ipListFlag      = fs.String("ip-list", "", "intercept: файл со своими IP и подсетями, к которым обход применяется по адресу назначения")
-		zapretFlag      = fs.String("zapret", "", "intercept: каталог zapret (winws2 и стратегии flowseal) — обход TCP и QUIC к YouTube, Discord и Instagram ведёт он")
 		redirectF       = fs.Bool("rtc-redirect", false, "intercept: переклеивать душимые RTC-порты Discord (2053/2083/2087/2096) на живой 8443")
 		jsonOut         = fs.Bool("json", false, "машинно-читаемый вывод")
 		stdinStop       = fs.Bool("stop-on-stdin-eof", false, "штатно остановиться, когда закроется stdin (запуск из оболочки Evasion UI)")
@@ -197,17 +196,6 @@ func runCommand(ctx context.Context, args []string) error {
 	// отдавал нужные IP к моменту старта клиента. Идемпотентно: если блок уже
 	// совпадает с конфигом, hosts не трогается. Нужны права администратора,
 	// без них — внятная ошибка (а не тихий пропуск с «молча не работает»).
-	// В режиме zapret адреса не закрепляются: zapret работает с обычным DNS, а
-	// закреплённый в hosts мёртвый адрес сломал бы Discord и Instagram.
-	if *zapretFlag != "" && *mode == "intercept" && cfg.TransportFallback.Enabled {
-		cfg.TransportFallback.Enabled = false
-		if changed, err := applyFallback(config.TransportFallback{}); err != nil {
-			logger.Warn("zapret: не удалось убрать закреплённые адреса из hosts", "err", err)
-		} else if changed {
-			flushDNSCache()
-			logger.Info("zapret: закреплённые адреса убраны из hosts — работает обычный DNS")
-		}
-	}
 	if cfg.TransportFallback.Enabled {
 		selected, err := applyTransportFallbackOnStart(ctx, cfg.TransportFallback, logger)
 		if err != nil {
@@ -241,7 +229,6 @@ func runCommand(ctx context.Context, args []string) error {
 			telegramProfile: *telegramProfile,
 			ipListPath:      *ipListFlag,
 			siteReserve:     *siteReserveFlag,
-			zapretDir:       *zapretFlag,
 		})
 	}
 

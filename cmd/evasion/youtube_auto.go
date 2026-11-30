@@ -71,16 +71,14 @@ const (
 	youtubeActiveInterval   = 10 * time.Second
 	youtubeWarmMaxAge       = 7 * 24 * time.Hour
 	// Профиль, при котором браузер повторяет каждое четвёртое рукопожатие и
-	// чаще, считается ненадёжным: YouTube на нём открывается, но с паузами.
+	// чаще, ненадёжен: YouTube на нём открывается, а видео грузится с паузами.
 	youtubeFlakyMinHellos = 24
 	youtubeFlakyPercent   = 25
-	// Профиль проходит перебор, только если подряд выдержал столько проверок:
-	// одна удачная проверка у профиля «через раз» — частая случайность.
+	// При переборе профиль принимается, только если выдержал столько проверок
+	// подряд: одна удачная проверка у профиля «через раз» — частая случайность.
 	youtubeScanPasses = 3
 	// Ненадёжный профиль не предлагается снова столько времени.
 	youtubeFlakyCooldown = 30 * time.Minute
-	// Как часто перепроверять, проходит ли YouTube по QUIC.
-	youtubeQUICRecheck = 10 * time.Minute
 	// youtubeScanWorkers — сколько профилей проверяется одновременно при
 	// восстановлении. Пробы разведены по локальным портам (leases), поэтому
 	// параллельность не смешивает профили; 3 вместо 2 сокращает худший перебор
@@ -194,7 +192,6 @@ func (p *youtubeMux) Select(m proxy.ConnMeta) proxy.Selection {
 }
 
 func (p *youtubeMux) ReportFailure(sni string, failed core.StrategyID) {
-	// Повтор ClientHello или срыв после рукопожатия на живом трафике YouTube.
 	if youtubetune.IsYouTube(sni) {
 		p.noteRetransmit()
 	}
@@ -212,7 +209,8 @@ func (p *youtubeMux) set(name string) {
 	p.mu.Unlock()
 }
 
-// noteRetransmit — браузер повторил ClientHello к YouTube.
+// noteRetransmit — браузер повторил ClientHello к YouTube или соединение
+// сорвалось после рукопожатия.
 func (p *youtubeMux) noteRetransmit() { p.mu.Lock(); p.liveRetx++; p.mu.Unlock() }
 
 // flaky — у текущего профиля повторяется заметная доля живых рукопожатий.
@@ -443,11 +441,6 @@ type youtubeRecovery struct {
 	// (провайдер не отдаёт адреса). true — подмена DNS включена, стоит
 	// перепроверить сразу.
 	onDNSBlocked func() bool
-	// onTCPExhausted вызывается, когда ни один профиль TCP не прошёл и DoH не
-	// помог: пробует пустить YouTube по QUIC (HTTP/3). true — QUIC работает.
-	onTCPExhausted func(context.Context) bool
-	quicRoute      bool
-	lastQUICTry    time.Time
 	// flakyUntil — профили, признанные ненадёжными по живому трафику.
 	flakyUntil map[string]time.Time
 }
@@ -482,7 +475,7 @@ func (a *youtubeRecovery) verify(ctx context.Context, name string) ([]youtubeChe
 func (a *youtubeRecovery) candidates(ctx context.Context, old string) <-chan string {
 	// Первым идёт профиль, который уже доказал себя в этой сети: восстановление
 	// занимает одну проверку вместо перебора, и лишних переключений не бывает.
-	order := []string{"ack-disorder", "ack-sld", "ack-fake", "ack-multisplit", "fake-sld", "media-sld", "md5-sld", "md5-multisplit", "badsum-sld", "ttl-multisplit", "multisplit", "split-forward", "fake-multisplit", "fake-disorder", "fake-forward", "fake-split", "split", "overlap", "fake-overlap", "current"}
+	order := []string{"fake-sld", "media-sld", "multisplit", "split-forward", "fake-multisplit", "fake-disorder", "fake-forward", "fake-split", "split", "overlap", "fake-overlap", "current"}
 	jobs := make(chan string, len(order))
 	if warm := a.load(a.identity()); warm != "" && warm != old {
 		next := make([]string, 0, len(order))
@@ -706,22 +699,6 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		}
 		return 30 * time.Second
 	}
-	// Прежде чем перебирать профили TCP, проверяем QUIC (HTTP/3): у части
-	// провайдеров TCP к YouTube закрыт или работает через раз, а QUIC проходит —
-	// так YouTube и работает у zapret, который QUIC не роняет. Проверка занимает
-	// секунды, перебор TCP — минуты. Маршрут перепроверяется раз в 10 минут.
-	if a.onTCPExhausted != nil && time.Since(a.lastQUICTry) > youtubeQUICRecheck {
-		a.lastQUICTry = time.Now()
-		a.quicRoute = a.onTCPExhausted(ctx)
-		if ctx.Err() != nil || a.identity() != id {
-			return 0
-		}
-	}
-	if a.quicRoute {
-		a.state.Phase = "quic"
-		a.emit()
-		return youtubeActiveInterval
-	}
 	if !a.lastScan.IsZero() && time.Since(a.lastScan) < 2*time.Minute {
 		a.state.Phase = "unavailable"
 		a.emit()
@@ -788,7 +765,6 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		a.checkedShape = [2]bool{true, true}
 		a.state.Failures = 0
 		a.setFallback(false)
-		a.quicRoute = false
 		a.state.Phase = "recovered"
 		if observed {
 			a.store(id, name, media)
