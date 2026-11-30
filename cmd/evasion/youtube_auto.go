@@ -700,6 +700,20 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		a.emit()
 		return youtubeActiveInterval
 	}
+	// Ни один профиль не помог. Частая причина — провайдер подменяет ответы
+	// обычного DNS: проверка (системный DNS) идёт на поддельные адреса и
+	// обрывается на TCP или TLS, хотя браузер с защищённым DNS видео смотрит.
+	// Подмена ответов — не отказ DNS, поэтому ветка dns_error её не ловит.
+	// Включаем ответы через DoH для имён YouTube и сразу перепроверяем профили.
+	if a.onDNSBlocked != nil && a.onDNSBlocked() {
+		if a.log != nil {
+			a.log.Info("YouTube: ни один профиль не прошёл — адреса YouTube теперь берутся через защищённый DNS, перепроверка")
+		}
+		a.lastScan = time.Time{}
+		a.state.Phase = "recovering"
+		a.emit()
+		return 3 * time.Second
+	}
 	a.state.Phase = "unavailable"
 	a.emit()
 	return 30 * time.Second

@@ -761,3 +761,23 @@ func TestYouTubeFallbackRequiresHealthyTunnel(t *testing.T) {
 		t.Fatal("unhealthy VLESS route was enabled")
 	}
 }
+
+// Ни один профиль не помог: провайдер мог подменить ответы DNS, и проверка
+// ходит на поддельные адреса, хотя браузер с защищённым DNS видео смотрит.
+// Тогда включаются ответы через DoH и профили сразу перепроверяются; второй раз
+// DoH не включается, и только тогда YouTube признаётся недоступным.
+func TestYouTubeFailedScanTriesSecureDNSBeforeGivingUp(t *testing.T) {
+	a, _ := recoveryFixture(t)
+	a.measure = func(context.Context, string, bool) []youtubeCheck { return goodYouTubeChecks(false) }
+	enabled := 0
+	a.onDNSBlocked = func() bool { enabled++; return enabled == 1 }
+	a.round(context.Background())
+	wait := a.round(context.Background())
+	if enabled != 1 || a.state.Phase != "recovering" || wait > 5*time.Second || !a.lastScan.IsZero() {
+		t.Fatalf("secure DNS not tried after a failed scan: enabled=%d phase=%s wait=%v", enabled, a.state.Phase, wait)
+	}
+	a.round(context.Background())
+	if enabled != 2 || a.state.Phase != "unavailable" {
+		t.Fatalf("after secure DNS the scan must be able to give up: enabled=%d phase=%s", enabled, a.state.Phase)
+	}
+}
