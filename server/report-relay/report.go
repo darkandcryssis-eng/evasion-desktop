@@ -35,6 +35,7 @@ type Report struct {
 	sender            telegramUser
 	linkID, signature string
 	telegramMessage   int64
+	telegramChat      int64
 }
 
 const (

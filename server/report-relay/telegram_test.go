@@ -66,7 +66,7 @@ func newFakeTelegram(t *testing.T) (*fakeTelegram, *telegram) {
 		default:
 			t.Errorf("unexpected %s", r.URL.Path)
 		}
-		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":123}}`))
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":123,"chat":{"id":42}}}`))
 	}))
 	t.Cleanup(srv.Close)
 	return f, &telegram{base: srv.URL, token: "tok", chat: "42", client: srv.Client()}

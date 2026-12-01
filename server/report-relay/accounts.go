@@ -305,8 +305,8 @@ func (r *relay) handleTelegram(ctx context.Context, update telegramUpdate) error
 	if chat == r.tg.chat && msg.Reply.ID > 0 && msg.Text != "" {
 		var recipient int64
 		err := r.db.QueryRowContext(ctx, `SELECT telegram_links.telegram_id FROM reports JOIN telegram_links
-			ON telegram_links.id=reports.link_id WHERE message_id=? AND received>=?`,
-			msg.Reply.ID, r.now().Add(-reportRetention).Unix()).Scan(&recipient)
+			ON telegram_links.id=reports.link_id WHERE message_chat_id=? AND message_id=? AND received>=?`,
+			msg.Chat.ID, msg.Reply.ID, r.now().Add(-reportRetention).Unix()).Scan(&recipient)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -330,11 +330,15 @@ func (r *relay) deliverReport(ctx context.Context, rep *Report, fp string, e *en
 		return r.tg.sendDocument(ctx, caption, filename, body)
 	}
 	var sent struct {
-		ID int64 `json:"message_id"`
+		ID   int64 `json:"message_id"`
+		Chat struct {
+			ID int64 `json:"id"`
+		} `json:"chat"`
 	}
 	if err := r.tg.document(ctx, caption, filename, body, &sent); err != nil {
 		return err
 	}
 	rep.telegramMessage = sent.ID
+	rep.telegramChat = sent.Chat.ID
 	return nil
 }

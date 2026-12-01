@@ -107,6 +107,20 @@ func TestTelegramLinkAndSignedReports(t *testing.T) {
 		!strings.Contains(ft.docs[0].caption, "@alice · Test ISP (AS123) · Казань · v") {
 		t.Fatalf("signed report or duplicate: docs=%v", ft.docs)
 	}
+	result, err := r.db.Exec("UPDATE reports SET message_chat_id=99 WHERE message_chat_id=42 AND message_id=123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		t.Fatalf("stored delivery location: %d %v", n, err)
+	}
+	messageCount := len(ft.messages)
+	if err := r.handleTelegram(context.Background(), botMessage(t, "42", "Неверный чат", 123)); err != nil || len(ft.messages) != messageCount {
+		t.Fatalf("reply crossed chat boundary: %v %v", ft.messages, err)
+	}
+	if _, err := r.db.Exec("UPDATE reports SET message_chat_id=42 WHERE message_chat_id=99"); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.handleTelegram(context.Background(), botMessage(t, "42", "Исправлено", 123)); err != nil || !strings.Contains(ft.messages[len(ft.messages)-1], "Исправлено") {
 		t.Fatalf("reply: %v %v", ft.messages, err)
 	}

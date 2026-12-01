@@ -48,7 +48,6 @@ CREATE TABLE IF NOT EXISTS telegram_links (
 CREATE TABLE IF NOT EXISTS signed_requests (
 	signature TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, expires INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS reports_message ON reports(message_id) WHERE message_id > 0;
 `
 
 func openReports(dir string) (*sql.DB, error) {
@@ -66,6 +65,9 @@ func openReports(dir string) (*sql.DB, error) {
 	}
 	db.SetMaxOpenConns(1)
 	if _, err = db.Exec(schema); err == nil {
+		err = migrateReportChat(db)
+	}
+	if err == nil {
 		err = importLegacy(db, filepath.Join(dir, "state.json"))
 	}
 	if err != nil {
@@ -73,6 +75,25 @@ func openReports(dir string) (*sql.DB, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+func migrateReportChat(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var done int
+	if err := tx.QueryRow("SELECT count(*) FROM migrations WHERE name = 'report-message-chat'").Scan(&done); err != nil || done != 0 {
+		return err
+	}
+	if _, err := tx.Exec(`ALTER TABLE reports ADD COLUMN message_chat_id INTEGER NOT NULL DEFAULT 0;
+		DROP INDEX IF EXISTS reports_message;
+		CREATE INDEX reports_message_chat ON reports(message_chat_id, message_id) WHERE message_id > 0;
+		INSERT INTO migrations VALUES ('report-message-chat');`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func importLegacy(db *sql.DB, path string) error {
@@ -150,10 +171,10 @@ func (r *relay) storeReport(ctx context.Context, rep *Report, fp string, e *entr
 	geo, who := rep.geo, rep.sender
 	_, err = tx.ExecContext(ctx, `INSERT INTO reports (received, day, fingerprint, kind, service,
 		asn, isp, city, country, version, major, minor, patch, install, telegram_id, username, name,
-		summary, payload, digest, message_id, link_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		summary, payload, digest, message_id, link_id, message_chat_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		now.Unix(), dayOf(now), fp, rep.Kind, rep.service(), geo.ASN, geo.ISP, geo.City, geo.Country,
 		rep.Version, major, minor, patch, rep.Install, who.ID, who.Username, who.Name, rep.Summary,
-		compressed.Bytes(), digest, rep.telegramMessage, rep.linkID)
+		compressed.Bytes(), digest, rep.telegramMessage, rep.linkID, rep.telegramChat)
 	if err != nil {
 		return err
 	}
