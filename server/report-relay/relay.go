@@ -195,17 +195,25 @@ func (r *relay) clientIP(req *http.Request) string {
 func (r *relay) handleReport(w http.ResponseWriter, req *http.Request) {
 	ip := r.clientIP(req)
 	auth := req.Header.Get("X-Evasion-Signature")
-	if auth == "" && !r.limiter.allow(ip, r.now()) {
-		retryLater(w, r.limiter.window, "rate limited")
-		return
-	}
-	if auth != "" && !r.authLimiter.allow(ip, r.now()) {
+	now := r.now()
+	if auth != "" && !r.authLimiter.allow(ip, now) {
 		retryLater(w, r.authLimiter.window, "rate limited")
 		return
 	}
 	slots := r.anonymousSlots
-	if auth != "" {
-		slots = r.signedSlots
+	if linkID, _, _, err := parseReportSignature(auth, now); err == nil {
+		known, err := r.knownReportKey(req.Context(), linkID)
+		if err != nil {
+			reply(w, http.StatusBadGateway, "upstream")
+			return
+		}
+		if known {
+			slots = r.signedSlots
+		}
+	}
+	if slots == r.anonymousSlots && !r.limiter.allow(ip, now) {
+		retryLater(w, r.limiter.window, "rate limited")
+		return
 	}
 	select {
 	case slots <- struct{}{}:

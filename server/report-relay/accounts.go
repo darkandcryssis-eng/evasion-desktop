@@ -201,19 +201,36 @@ func (r *relay) unlink(w http.ResponseWriter, req *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (r *relay) authenticateReport(ctx context.Context, rep *Report, payload []byte, auth string) error {
+func parseReportSignature(auth string, now time.Time) (linkID, timestamp string, mac []byte, err error) {
 	parts := strings.Split(auth, ":")
 	if len(parts) != 3 || len(parts[0]) != 64 || len(parts[2]) != 64 {
-		return errReportAuth
+		return "", "", nil, errReportAuth
 	}
 	stamp, err := strconv.ParseInt(parts[1], 10, 64)
-	now := r.now()
 	if err != nil || stamp < now.Add(-signatureWindow).Unix() || stamp > now.Add(signatureWindow).Unix() {
-		return errReportAuth
+		return "", "", nil, errReportAuth
+	}
+	got, err := hex.DecodeString(parts[2])
+	if err != nil {
+		return "", "", nil, errReportAuth
+	}
+	return parts[0], parts[1], got, nil
+}
+
+func (r *relay) knownReportKey(ctx context.Context, linkID string) (bool, error) {
+	var present bool
+	err := r.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM telegram_links WHERE id=?)", linkID).Scan(&present)
+	return present, err
+}
+
+func (r *relay) authenticateReport(ctx context.Context, rep *Report, payload []byte, auth string) error {
+	linkID, timestamp, got, err := parseReportSignature(auth, r.now())
+	if err != nil {
+		return err
 	}
 	var secret string
 	err = r.db.QueryRowContext(ctx, "SELECT secret, telegram_id, username, name FROM telegram_links WHERE id=? AND install=?",
-		parts[0], rep.Install).Scan(&secret, &rep.sender.ID, &rep.sender.Username, &rep.sender.Name)
+		linkID, rep.Install).Scan(&secret, &rep.sender.ID, &rep.sender.Username, &rep.sender.Name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errReportAuth
 	}
@@ -221,13 +238,12 @@ func (r *relay) authenticateReport(ctx context.Context, rep *Report, payload []b
 		return err
 	}
 	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = fmt.Fprintln(mac, parts[1])
+	_, _ = fmt.Fprintln(mac, timestamp)
 	_, _ = mac.Write(payload)
-	got, err := hex.DecodeString(parts[2])
-	if err != nil || !hmac.Equal(got, mac.Sum(nil)) {
+	if !hmac.Equal(got, mac.Sum(nil)) {
 		return errReportAuth
 	}
-	rep.linkID, rep.signature = parts[0], hex.EncodeToString(got)
+	rep.linkID, rep.signature = linkID, hex.EncodeToString(got)
 	return nil
 }
 

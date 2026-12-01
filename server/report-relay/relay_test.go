@@ -353,6 +353,7 @@ func TestReportIntakeSlotsAreIndependent(t *testing.T) {
 	signed := report("manual", "signed", "aaaaaaaaaaaaaaaa")
 	anonymous := report("manual", "anonymous", "bbbbbbbbbbbbbbbb")
 	auth := map[string]string{"X-Evasion-Signature": testSignature(secret, now, signed)}
+	unknown := map[string]string{"X-Evasion-Signature": testSignature("unknown-key", now, signed)}
 	for _, tc := range []struct {
 		name                     string
 		full                     chan struct{}
@@ -376,6 +377,13 @@ func TestReportIntakeSlotsAreIndependent(t *testing.T) {
 			}
 			if w := request(h, "POST", "/v1/report", tc.allowed, tc.allowedAuth); w.Code != http.StatusAccepted {
 				t.Fatalf("other pool: %d %s", w.Code, w.Body)
+			}
+			want := http.StatusUnauthorized
+			if tc.full == r.anonymousSlots {
+				want = http.StatusTooManyRequests
+			}
+			if w := request(h, "POST", "/v1/report", signed, unknown); w.Code != want {
+				t.Fatalf("unknown key: status=%d want=%d body=%s", w.Code, want, w.Body)
 			}
 		})
 	}
