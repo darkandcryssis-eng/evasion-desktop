@@ -51,6 +51,10 @@ CREATE TABLE IF NOT EXISTS telegram_links (
 CREATE TABLE IF NOT EXISTS signed_requests (
 	signature TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, expires INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS heartbeats (
+	install_hash BLOB PRIMARY KEY NOT NULL, last_seen INTEGER NOT NULL, version TEXT NOT NULL, os TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS heartbeats_last_seen ON heartbeats(last_seen);
 `
 
 func openReports(dir string) (*sql.DB, error) {
@@ -376,6 +380,7 @@ func (r *relay) purge(ctx context.Context, now time.Time) error {
 		{"DELETE FROM digest_days WHERE day < ?", dayOf(cutoff)},
 		{"DELETE FROM signed_requests WHERE expires < ?", now.Unix()},
 		{"DELETE FROM telegram_pending WHERE expires < ?", now.Unix()},
+		{"DELETE FROM heartbeats WHERE last_seen < ?", now.Add(-heartbeatRetention).Unix()},
 	} {
 		if _, err := r.db.ExecContext(ctx, q.statement, q.arg); err != nil {
 			return err

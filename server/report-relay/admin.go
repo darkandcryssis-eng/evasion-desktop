@@ -123,6 +123,10 @@ label{display:grid;gap:.2rem}input,button{padding:.45rem;font:inherit}button{cur
 <p>Отправьте команду <code>/admin</code> боту отчётов в Telegram, чтобы получить ссылку для входа.</p>
 {{else}}
 <form method="post" action="/admin/logout"><button>Выйти</button></form>
+{{with .Activity}}<section aria-label="Активные установки">
+<p><strong>Онлайн сейчас:</strong> {{.Online}} · <strong>За день:</strong> {{.Day}} · <strong>За неделю:</strong> {{.Week}}</p>
+<p>Уникальные установки Evasion, которые связались с сервером за последние 10 минут, 24 часа или 7 дней. Данные обновляются при открытии страницы.</p>
+</section>{{else}}<p>Статистика активности недоступна.</p>{{end}}
 <form action="/admin">
 {{range .Filters}}<label>{{.Label}} <input name="{{.Key}}" value="{{.Value}}" maxlength="100"></label>{{end}}
 <button>Фильтровать</button> <a href="/admin">Сбросить</a>
@@ -148,6 +152,7 @@ type adminView struct {
 	Bot, Next  string
 	Confirm    bool
 	Authorized bool
+	Activity   *activityCounts
 	Filters    []adminFilter
 	Reports    []adminRow
 }
@@ -229,14 +234,18 @@ func (r *relay) adminLogout(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *relay) showAdmin(w http.ResponseWriter, req *http.Request) {
-	if !r.admin.authorized(req, r.now()) {
+	now := r.now()
+	if !r.admin.authorized(req, now) {
 		renderAdmin(w, adminView{Bot: r.botName})
 		return
 	}
 	view := adminView{Authorized: true}
+	if activity, err := r.heartbeatCounts(req.Context(), now); err == nil {
+		view.Activity = &activity
+	}
 	p := req.URL.Query()
 	where := []string{"received >= ?"}
-	args := []any{r.now().Add(-reportRetention).Unix()}
+	args := []any{now.Add(-reportRetention).Unix()}
 	for _, filter := range []struct{ key, label, clause string }{
 		{"version", "Версия", "version = ?"},
 		{"since", "Начиная с версии", ""},
