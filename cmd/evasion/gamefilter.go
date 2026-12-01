@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/core"
-	"github.com/fitting-1c/evasion/internal/enginelock"
 	"github.com/fitting-1c/evasion/internal/flow"
 	"github.com/fitting-1c/evasion/internal/gamefilter"
 	"github.com/fitting-1c/evasion/internal/intercept"
@@ -136,7 +135,7 @@ func runGamesOnly(ctx context.Context, o gamefilter.Options, adaptive bool, logg
 	}
 	defer driver.Close()
 
-	lock, err := enginelock.Acquire(enginelock.Options{Path: filepath.Join(defaultStateDir, "game-engine.lock"), Filter: "games"})
+	lock, err := acquireStateLock(defaultStateDir, "game-engine.lock", "games", 0)
 	if err != nil {
 		return err
 	}

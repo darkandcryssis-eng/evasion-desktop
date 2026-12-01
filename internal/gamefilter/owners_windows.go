@@ -317,3 +317,27 @@ func (o *Owners) OwnsCurrent(protocol string, port uint16) bool {
 // Changed fires when a new socket of a selected application is first seen, so
 // the capture filter can include it before the server replies.
 func (o *Owners) Changed() <-chan struct{} { return o.changed }
+
+// RunningImages returns the full paths of running processes with the given
+// executable names, so a game can be selected without asking for its folder.
+func RunningImages(names ...string) []string {
+	processes, err := processList()
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	out := []string{}
+	for _, p := range processes {
+		for _, name := range names {
+			if !strings.EqualFold(p.name, name) || Protected(p.name) {
+				continue
+			}
+			image := processImage(p.pid)
+			if key := strings.ToLower(image); image != "" && strings.EqualFold(filepath.Base(image), p.name) && !seen[key] {
+				seen[key] = true
+				out = append(out, image)
+			}
+		}
+	}
+	return out
+}

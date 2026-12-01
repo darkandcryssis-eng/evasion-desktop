@@ -41,6 +41,13 @@ type Options struct {
 	Observe  func(capture.Packet)
 	Opened   func(bool)
 	Error    func()
+	// Route ограничивает канал адресами назначения; nil — все адреса.
+	Route func(netip.Addr) bool
+	// ListenUDP заменяет SOCKS-прокси для UDP: сокет открывается прямо в туннеле.
+	ListenUDP func(ipv6 bool) (net.PacketConn, error)
+	// Filter сужает перехват до нужных пакетов (язык WinDivert); пустой — весь
+	// исходящий TCP и UDP.
+	Filter string
 }
 type key struct {
 	local, remote netip.AddrPort
@@ -70,7 +77,7 @@ type Bridge struct {
 }
 
 func Start(ctx context.Context, o Options) (*Bridge, error) {
-	if !loopbackProxy(o.Proxy) || o.Owner == nil {
+	if o.Owner == nil || (o.ListenUDP == nil && !loopbackProxy(o.Proxy)) || (o.ListenUDP != nil && o.TCP) {
 		return nil, errors.New("некорректный локальный игровой канал")
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -100,7 +107,11 @@ func Start(ctx context.Context, o Options) (*Bridge, error) {
 	b.stack.SetSpoofing(1, true)
 	b.stack.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: 1}, {Destination: header.IPv6EmptySubnet, NIC: 1}})
 	var err error
-	b.h, err = windivert.OpenPriority("outbound and not loopback and not impostor and (tcp or udp)", 200)
+	filter := "outbound and not loopback and not impostor and (tcp or udp)"
+	if o.Filter != "" {
+		filter += " and (" + o.Filter + ")"
+	}
+	b.h, err = windivert.OpenPriority(filter, 200)
 	if err != nil {
 		cancel()
 		b.stack.Close()
@@ -185,6 +196,10 @@ func (b *Bridge) receive() {
 			continue
 		}
 		k := packetKey(d, p.Data)
+		if b.o.Route != nil && !b.o.Route(k.remote.Addr()) {
+			b.send(p)
+			continue
+		}
 		b.mu.Lock()
 		v := b.flows[k]
 		b.mu.Unlock()
@@ -382,6 +397,10 @@ func (b *Bridge) udp(r *udp.ForwarderRequest) {
 	}
 	defer b.untrack(c)
 	defer b.finished(k, c)
+	if b.o.ListenUDP != nil {
+		b.udpTunnel(k, c)
+		return
+	}
 	control, relay, err := socks(b.ctx, b.o.Proxy, 3, netip.AddrPortFrom(netip.IPv4Unspecified(), 0))
 	if err != nil {
 		b.fail()
@@ -437,6 +456,62 @@ func (b *Bridge) udp(r *udp.ForwarderRequest) {
 	up.Close()
 	<-finished
 }
+
+// udpTunnel ведёт один UDP-поток игры через сокет, открытый в туннеле.
+func (b *Bridge) udpTunnel(k key, c *gonet.UDPConn) {
+	up, err := b.o.ListenUDP(k.remote.Addr().Is6())
+	if err != nil {
+		b.fail()
+		return
+	}
+	closer := packetCloser{up}
+	if !b.track(closer) {
+		return
+	}
+	defer b.untrack(closer)
+	peer := net.UDPAddrFromAddrPort(k.remote)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		defer c.Close()
+		buf := make([]byte, 65535)
+		for {
+			up.SetReadDeadline(time.Now().Add(45 * time.Second))
+			n, from, e := up.ReadFrom(buf)
+			if e != nil {
+				return
+			}
+			if a, ok := from.(*net.UDPAddr); !ok || a.Port != peer.Port || !a.IP.Equal(peer.IP) {
+				continue
+			}
+			if _, e = c.Write(buf[:n]); e != nil {
+				return
+			}
+		}
+	}()
+	buf := make([]byte, 65507)
+	for {
+		c.SetReadDeadline(time.Now().Add(45 * time.Second))
+		n, e := c.Read(buf)
+		if e != nil {
+			break
+		}
+		up.SetWriteDeadline(time.Now().Add(3 * time.Second))
+		if _, e = up.WriteTo(buf[:n], peer); e != nil {
+			b.fail()
+			break
+		}
+	}
+	up.Close()
+	<-finished
+}
+
+// packetCloser даёт net.PacketConn место в общем списке закрываемых соединений.
+type packetCloser struct{ net.PacketConn }
+
+func (packetCloser) Read([]byte) (int, error)  { return 0, net.ErrClosed }
+func (packetCloser) Write([]byte) (int, error) { return 0, net.ErrClosed }
+func (packetCloser) RemoteAddr() net.Addr      { return nil }
 
 func (b *Bridge) Close() {
 	b.cancel()

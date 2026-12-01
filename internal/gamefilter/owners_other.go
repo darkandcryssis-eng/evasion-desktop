@@ -23,3 +23,5 @@ func (*Owners) Processes() []ProcessState { return []ProcessState{} }
 func (*Owners) OwnsCurrent(string, uint16) bool { return false }
 
 func (*Owners) Changed() <-chan struct{} { return nil }
+
+func RunningImages(...string) []string { return nil }

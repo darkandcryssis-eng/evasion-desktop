@@ -312,7 +312,7 @@ func newTelegramCallTunnel(parent context.Context, owner telegramUDPOwner, logge
 	}
 	t.openTunnel = func(c context.Context, exclude map[string]struct{}) (tgUDPTunnel, error) {
 		obfuscation, retry := t.warpAttempt()
-		return openWARPTunnelFile(c, t.stateDir, telegramCallWARPStateFile, telegramCallWARPPortWait, telegramCallWARPBatch, obfuscation, true, retry, exclude, logger)
+		return openWARPTunnelFile(c, t.stateDir, telegramCallWARPStateFile, telegramCallWARPPortWait, telegramCallWARPBatch, obfuscation, true, retry, false, exclude, logger)
 	}
 	return t
 }

@@ -5,6 +5,9 @@ package gameproxy
 import (
 	"context"
 	"errors"
+	"net"
+	"net/netip"
+
 	"github.com/fitting-1c/evasion/internal/capture"
 )
 
@@ -21,6 +24,13 @@ type Options struct {
 	Observe  func(capture.Packet)
 	Opened   func(bool)
 	Error    func()
+	// Route ограничивает канал адресами назначения; nil — все адреса.
+	Route func(netip.Addr) bool
+	// ListenUDP заменяет SOCKS-прокси для UDP: сокет открывается прямо в туннеле.
+	ListenUDP func(ipv6 bool) (net.PacketConn, error)
+	// Filter сужает перехват до нужных пакетов (язык WinDivert); пустой — весь
+	// исходящий TCP и UDP.
+	Filter string
 }
 type Bridge struct{}
 
