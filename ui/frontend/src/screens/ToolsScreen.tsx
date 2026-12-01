@@ -10,8 +10,8 @@ import type { Page } from "../types";
 
 export const toolPages: Page[] = ["telegram", "games", "music", "diagnostics"];
 
-const tgTop = ["Прокси", "Звонки", "Маскировка", "Медиа", "Резервные узлы", "Одна кнопка"];
-const tgBottom = ["Cloudflare WARP", "DC 1–5", "Без VPN", "Подбор маршрута", "Локальный прокси", "Журнал звонков"];
+const tgTop = ["Чаты", "Звонки", "Фото и видео", "Медиа", "Запасные подключения", "Подключение"];
+const tgBottom = ["Сообщения", "Файлы", "Видео", "Звонки", "Подключение", "Журнал звонков"];
 const checks = ["Discord", "YouTube", "Telegram", "Instagram"];
 
 /* Музыка: звуковая волна с запиканным куском посередине. Курсор воспроизведения
@@ -81,11 +81,11 @@ export function ToolsScreen({ state, onOpen }: { state: AppState | null; onOpen:
 
   return (
     <div className="page-body page-body--wide tools">
-      <PageHead kicker="Инструменты" title="Всё под рукой" note="Telegram, игры, музыка и проверка связи. Наведите на плитку, чтобы оживить её, нажмите — чтобы открыть раздел." />
+      <PageHead title="Инструменты" />
 
       <div className="toolgrid">
         <Tool className="toolgrid__hero" onOpen={() => onOpen("telegram")} label="Открыть Telegram"
-          title="Telegram" sub="Прокси и звонки через обход" badge={tgOn ? "Прокси работает" : "Выключен"} tone={tgOn ? "success" : "neutral"} hero>
+          title="Telegram" sub="Сообщения и звонки" badge={tgOn ? "Включён" : "Выключен"} tone={tgOn ? "success" : "neutral"} hero>
           <div className="marquee" aria-hidden="true">
             <div className="marquee__row"><div className="marquee__track">{[...tgTop, ...tgTop].map((t, i) => <span key={i} className="chip-xl">{t}</span>)}</div></div>
             <div className="marquee__ruler" />
@@ -93,27 +93,27 @@ export function ToolsScreen({ state, onOpen }: { state: AppState | null; onOpen:
           </div>
         </Tool>
 
-        <Tool onOpen={() => onOpen("music")} label="Открыть музыку" icon="music" title="Музыка" sub="Яндекс Музыка без цензуры" badge={ms.badge} tone={ms.tone}>
+        <Tool onOpen={() => onOpen("music")} label="Открыть музыку" icon="music" title="Музыка" sub="Яндекс Музыка" badge={ms.badge} tone={ms.tone}>
           <MusicWave />
         </Tool>
 
-        <Tool onOpen={() => onOpen("games")} label="Открыть игры" icon="game" title="Игры" sub="Обход только для выбранной игры" badge={gameOn ? gameStatus(games.value, false) : "Выключен"} tone={gameOn ? "success" : "neutral"}>
+        <Tool onOpen={() => onOpen("games")} label="Открыть игры" icon="game" title="Игры" sub="Только выбранная игра" badge={gameOn ? gameStatus(games.value, false) : "Выключен"} tone={gameOn ? "success" : "neutral"}>
           <GamePad />
         </Tool>
       </div>
 
       <div className="toolgrid toolgrid--row2">
-        <Tool className="toolcard--wide" onOpen={() => onOpen("diagnostics")} label="Открыть диагностику" icon="pulse" title="Диагностика"
-          sub="Проверка связи, журнал подключений и отчёт разработчику" badge={phase === "running" ? "Обход работает" : "Обход выключен"} tone={phase === "running" ? "success" : "neutral"}>
+        <Tool className="toolcard--wide" onOpen={() => onOpen("diagnostics")} label="Открыть проверку связи" icon="pulse" title="Проверка связи"
+          sub="Журнал и отчёт" badge={phase === "running" ? "Обход включён" : "Обход выключен"} tone={phase === "running" ? "success" : "neutral"}>
           <div className="scan" aria-hidden="true">
             <span className="scan__beam" />
             {checks.map((c, i) => <span key={c} className="scan__row" style={{ animationDelay: `${0.35 + i * 0.45}s` } as never}><i />{c}<b>ok</b></span>)}
           </div>
         </Tool>
-        <Small icon="refresh" title="Перезапуск Discord" sub="Без DoH — обход цепляется надёжнее" busy={busy === "discord"}
+        <Small icon="refresh" title="Перезапустить Discord" busy={busy === "discord"}
           onClick={() => void quick("discord", () => api.restartDiscord(), (r) => (typeof r === "string" && r) || "Discord перезапущен")} />
-        <Small icon="send" title="Прокси в Telegram" sub="Подключить одной ссылкой" busy={busy === "tg"}
-          onClick={() => void quick("tg", () => api.openTelegramProxy(), () => "Подтвердите подключение прокси в Telegram")} />
+        <Small icon="send" title="Подключить Telegram" busy={busy === "tg"}
+          onClick={() => void quick("tg", () => api.openTelegramProxy(), () => "Подтвердите подключение в Telegram")} />
       </div>
       {notice && <p className="tools__notice" role="status">{notice}</p>}
     </div>
@@ -137,11 +137,11 @@ function Tool({ title, sub, badge, tone, icon, hero, className = "", label, onOp
   );
 }
 
-function Small({ icon, title, sub, busy, onClick }: { icon: IconName; title: string; sub: string; busy?: boolean; onClick: () => void }) {
+function Small({ icon, title, busy, onClick }: { icon: IconName; title: string; busy?: boolean; onClick: () => void }) {
   return (
     <button type="button" className="toolcard toolcard--small" disabled={busy} aria-busy={busy} onClick={onClick}>
       <span className="toolcard__title"><Icon name={icon} size={16} />{title}</span>
-      <span className="toolcard__sub">{busy ? "Подождите…" : sub}</span>
+      {busy && <span className="toolcard__sub" role="status">Подождите…</span>}
     </button>
   );
 }

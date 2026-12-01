@@ -440,7 +440,7 @@ select.field option { background: var(--tile-2); color: var(--ink); }
 .toolcard:active { transform: translateY(-1px) scale(.995); }
 .toolcard__head { position: relative; display: grid; gap: 3px; padding: 14px 16px 14px; border-radius: calc(var(--r-xl) - 6px); background: var(--tile-lit); }
 .toolcard__title { display: inline-flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
-.toolcard__title svg { color: var(--accent); transition: transform .6s var(--spring); }
+.toolcard__title svg { flex: none; color: var(--accent); transition: transform .6s var(--spring); }
 .toolcard:hover .toolcard__title svg { transform: scale(1.15) rotate(-6deg); }
 .toolcard__sub { font-size: 12px; color: var(--ink-2); line-height: 1.45; }
 .toolcard__badge { margin-top: 6px; }
@@ -664,12 +664,12 @@ select.field option { background: var(--tile-2); color: var(--ink); }
 .settile--lumen { justify-content: space-between; }
 .settile--lumen .lumen-btn { align-self: flex-start; height: 34px; }
 .settile .meta { margin: 0; }
-.settile__foot { display: flex; align-items: center; gap: 12px; margin-top: auto; }
+.settile__foot { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: auto; }
 .settile__foot p { flex: 1; color: var(--ink-3); font-size: 11.5px; }
 .settile__label { color: var(--ink-2); font-size: 12px; white-space: nowrap; }
 .setrow { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 11px 0; border-top: 1px solid var(--line); }
 .settile__col--rows .setrow:first-child, .settile__kicker + .setrow { border-top: 0; }
-.setrow strong { display: block; font-weight: 500; }
+.setrow strong { display: block; min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
 .setrow small { display: block; color: var(--ink-3); font-size: 11.5px; }
 .settile__folder { margin-top: auto; display: flex; align-items: center; justify-content: center; gap: 8px; height: 40px; border-radius: 14px; background: var(--tile-lit); font-size: 12.5px; font-weight: 500; transition: background .3s, transform .5s var(--spring); }
 .settile__folder:hover { background: var(--raise-2); transform: translateY(-1px); }

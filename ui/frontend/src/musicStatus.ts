@@ -22,30 +22,30 @@ export function musicStatus(view: YandexMusicView | undefined): MusicStatus {
   const s = (phase: MusicPhase, tone: MusicStatus["tone"], badge: string, title: string, note: string, action: MusicAction = "", label = "", on = false): MusicStatus =>
     ({ phase, tone, badge, title, note, action, label, on });
   if (!view) return s("loading", "neutral", "Проверка", "Проверяем Яндекс Музыку…", "");
-  if (!view.available) return s("unavailable", "neutral", "Недоступно", "Только для Windows и macOS", "Десктопная Яндекс Музыка выходит только для Windows и macOS.");
-  if (view.standalone) return s("standalone", "warning", "Мешает другая программа", "Запущена другая программа подмены треков",
-    "Evasion делает то же самое сам. Закроем её, уберём из автозапуска и продолжим здесь — история и настройки сохранятся.", "closeStandalone", "Продолжить в Evasion");
+  if (!view.available) return s("unavailable", "neutral", "Недоступно", "Только для Windows и macOS", "");
+  if (view.standalone) return s("standalone", "warning", "Мешает программа", "Другая программа заменяет треки",
+    "Закроем её и уберём из автозапуска. История и настройки сохранятся.", "closeStandalone", "Продолжить в Evasion");
   const st = view.state;
   if (!view.enabled || !view.running || !st) return s("off", "neutral", "Выключено", "Музыка без цензуры выключена",
-    view.ymDir ? "Яндекс Музыка найдена. Включите — Evasion поставит патч и перезапустит её."
-      : "Включите — Evasion сам найдёт Яндекс Музыку, поставит патч и перезапустит её.", "enable", "Включить");
+    view.ymDir ? "Яндекс Музыка найдена. При включении установится патч, приложение перезапустится."
+      : "Evasion найдёт Яндекс Музыку, установит патч и перезапустит её.", "enable", "Включить");
   if (st.busy) return s("busy", "accent", "Подождите", capitalize(st.busy), "Яндекс Музыка закроется и запустится снова.", "", "", true);
   switch (st.patch) {
     case "noym": return s("noym", "warning", "Не найдена", "Яндекс Музыка не найдена",
-      "Установите десктопную Яндекс Музыку или укажите папку, где она лежит.", "selectFolder", "Указать папку", true);
+      "Установите Яндекс Музыку или укажите её папку.", "selectFolder", "Указать папку", true);
     case "none": return s("install", "accent", "Нужен патч", "Патч не установлен",
-      "Патч встраивает подмену треков в Яндекс Музыку. Она перезапустится.", "install", "Установить патч", true);
-    case "outdated": return s("update", "warning", "Патч устарел", "Яндекс Музыка обновилась — патч устарел",
-      "Обновите патч, чтобы треки снова играли без цензуры.", "install", "Обновить патч", true);
-    case "broken": return s("repair", "warning", "Патч повреждён", "Патч повреждён — Яндекс Музыка может не запуститься",
-      "Восстановите патч: Evasion вернёт файлы и поставит его заново.", "install", "Восстановить", true);
+      "Установка перезапустит Яндекс Музыку.", "install", "Установить патч", true);
+    case "outdated": return s("update", "warning", "Патч устарел", "Обновите патч",
+      "Яндекс Музыка обновилась.", "install", "Обновить патч", true);
+    case "broken": return s("repair", "warning", "Патч повреждён", "Восстановите патч",
+      "Иначе Яндекс Музыка может не запуститься.", "install", "Восстановить", true);
   }
   if (!st.enabled) return s("paused", "neutral", "На паузе", "Подмена на паузе",
-    "Яндекс Музыка играет обычные версии треков. Патч остаётся на месте.", "toggle", "Продолжить", true);
+    "Играют обычные версии. Патч остаётся на месте.", "toggle", "Продолжить", true);
   if (!st.connected) return s("waiting", "accent", "Ждёт Яндекс Музыку", "Готово — откройте Яндекс Музыку",
-    "Подмена включится, как только Яндекс Музыка запустится.", "restartYM", "Запустить Яндекс Музыку", true);
+    "Замена треков включится вместе с приложением.", "restartYM", "Открыть Яндекс Музыку", true);
   return s("working", "success", "Работает", "Музыка без цензуры работает",
-    st.reachable ? "Треки играют без запикивания, удалённые альбомы снова на месте." : "Список замен сейчас недоступен: GitHub не отвечает. Пока он не загрузится, играют обычные версии.",
+    st.reachable ? "" : "GitHub не отвечает. Пока играют обычные версии.",
     "toggle", "Пауза", true);
 }
 

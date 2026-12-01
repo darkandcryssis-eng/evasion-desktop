@@ -47,8 +47,8 @@ export function RoutePanel() {
 
 export function DisconnectJournalPanel({ disconnects = [], switches = 0 }: { disconnects?: TelegramDisconnect[]; switches?: number }) {
   const recent = disconnects.slice(-12).reverse();
-  return <Disclosure icon="pulse" title="Журнал обрывов" note={`Бесшовных переключений: ${switches}`} defaultOpen>
-    {recent.length === 0 ? <p className="empty">Обрывов пока не зафиксировано. При сбое здесь появится причина (сброс, таймаут), маршрут и результат переключения.</p> :
+  return <Disclosure icon="pulse" title="Журнал обрывов" note={`Переключений без обрыва: ${switches}`} defaultOpen>
+    {recent.length === 0 ? <p className="empty">Обрывов не было</p> :
       <div className="routes">{recent.map((d, i) => <div className="route" key={`${d.at}-${i}`}>
         <div><strong>{causeLabels[d.cause] || d.cause} · {d.routeLabel || d.route}</strong>
           <small>{d.transport.toUpperCase()} · DC{d.dc}{d.media ? " media" : ""} · {d.durationMs > 0 ? `${Math.round(d.durationMs / 1000)} с` : "старт"}{d.at ? ` · ${new Date(d.at).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}` : ""}</small>

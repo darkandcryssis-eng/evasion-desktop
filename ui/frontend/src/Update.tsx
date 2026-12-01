@@ -29,7 +29,7 @@ export function UpdateBanner() {
     <aside className="update-banner" role="status">
       <div className="update-banner__text">
         <strong>Доступно обновление {state.latest}</strong>
-        <small>{error || `У вас ${state.current}. Evasion перезапустится, включённый обход вернётся сам.`}</small>
+        <small>{error || `Сейчас ${state.current}. После обновления Evasion перезапустится и восстановит обход.`}</small>
       </div>
       <Button kind="ghost" icon="external" onClick={() => BrowserOpenURL(state.url)}>Что нового</Button>
       {!state.downloading && <Button kind="ghost" onClick={() => setHidden(state.latest)}>Позже</Button>}
@@ -42,10 +42,10 @@ export function UpdateBanner() {
 export function UpdateTile() {
   const { state, error, install, check } = useUpdate();
   const dev = state?.current === "dev";
-  const note = !state ? "Проверяем…" : error || (dev ? "Локальная сборка: обновления не проверяются"
+  const note = !state ? "Проверяем…" : error || (dev ? "Тестовая сборка · без обновлений"
     : state.available ? `Доступна версия ${state.latest}`
-    : state.checkedAt ? `Последняя версия · проверено в ${new Date(state.checkedAt).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}`
-    : "Проверяется после запуска и каждые две минуты");
+    : state.checkedAt ? "Последняя версия"
+    : "Ждём проверки");
   return (
     <section className="settile settile--lumen" aria-label="Обновления">
       <div className="lumen" aria-hidden="true"><i /><i /><i /></div>
