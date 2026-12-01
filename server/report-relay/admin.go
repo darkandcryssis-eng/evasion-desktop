@@ -12,12 +12,16 @@ import (
 )
 
 const adminCookie = "__Secure-EvasionAdmin"
+const adminLoginCookie = "__Secure-EvasionAdminLogin"
+const adminConfirmWindow = time.Minute
 
 type adminSessions struct {
-	mu         sync.Mutex
-	login      string
-	loginUntil time.Time
-	sessions   map[string]time.Time
+	mu           sync.Mutex
+	login        string
+	loginUntil   time.Time
+	confirm      string
+	confirmUntil time.Time
+	sessions     map[string]time.Time
 }
 
 func (a *adminSessions) loginLink(now time.Time, origin string) (string, error) {
@@ -28,20 +32,43 @@ func (a *adminSessions) loginLink(now time.Time, origin string) (string, error) 
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.login, a.loginUntil = tokenHash(token), now.Add(5*time.Minute)
+	a.confirm = ""
 	return origin + "/admin/login?token=" + url.QueryEscape(token), nil
 }
 
-func (a *adminSessions) redeem(code string, now time.Time) (string, error) {
+func (a *adminSessions) exchange(code string, now time.Time) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !randomCode.MatchString(code) || a.login != tokenHash(code) || !now.Before(a.loginUntil) {
+		return "", nil
+	}
+	confirmation, err := randomToken()
+	if err != nil {
+		return "", err
+	}
+	a.login = ""
+	a.confirm, a.confirmUntil = tokenHash(confirmation), minTime(a.loginUntil, now.Add(adminConfirmWindow))
+	return confirmation, nil
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+func (a *adminSessions) redeem(confirmation string, now time.Time) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !randomCode.MatchString(confirmation) || a.confirm != tokenHash(confirmation) || !now.Before(a.confirmUntil) {
 		return "", nil
 	}
 	session, err := randomToken()
 	if err != nil {
 		return "", err
 	}
-	a.login = ""
+	a.confirm = ""
 	a.sessions = map[string]time.Time{tokenHash(session): now.Add(12 * time.Hour)}
 	return session, nil
 }
@@ -72,8 +99,8 @@ func (r *relay) adminRoutes(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("GET /admin", protect(r.showAdmin))
 	mux.HandleFunc("GET /admin/login", protect(r.adminLogin))
-	mux.HandleFunc("POST /admin/login", protect(r.adminLogin))
-	mux.HandleFunc("POST /admin/logout", protect(r.adminLogout))
+	mux.HandleFunc("POST /admin/login", protect(r.checkOrigin(r.adminLogin, true)))
+	mux.HandleFunc("POST /admin/logout", protect(r.checkOrigin(r.adminLogout, true)))
 	mux.HandleFunc("GET /admin/report/{id}", protect(r.adminReport))
 }
 
@@ -88,8 +115,8 @@ label{display:grid;gap:.2rem}input,button{padding:.45rem;font:inherit}button{cur
 .table{overflow:auto}table{border-collapse:collapse;background:#fff;width:100%}td,th{text-align:left;padding:.5rem;border-bottom:1px solid #d9dee6}
 </style>
 <main><h1>Отчёты Evasion</h1>
-{{if .Token}}
-<form method="post" action="/admin/login"><input type="hidden" name="token" value="{{.Token}}"><button>Войти</button></form>
+{{if .Confirm}}
+<form method="post" action="/admin/login"><button>Войти</button></form>
 {{else if .Bot}}
 <p>Чтобы получить одноразовую ссылку для входа, отправьте команду <code>/admin</code> боту <a href="https://t.me/{{.Bot}}">@{{.Bot}}</a>.</p>
 {{else if not .Authorized}}
@@ -118,10 +145,11 @@ type adminRow struct {
 	}
 }
 type adminView struct {
-	Bot, Token, Next string
-	Authorized       bool
-	Filters          []adminFilter
-	Reports          []adminRow
+	Bot, Next  string
+	Confirm    bool
+	Authorized bool
+	Filters    []adminFilter
+	Reports    []adminRow
 }
 
 func renderAdmin(w http.ResponseWriter, view adminView) {
@@ -131,20 +159,45 @@ func renderAdmin(w http.ResponseWriter, view adminView) {
 
 func (r *relay) adminLogin(w http.ResponseWriter, req *http.Request) {
 	if req.Method == http.MethodGet {
-		token := req.URL.Query().Get("token")
-		if !randomCode.MatchString(token) {
+		if req.URL.Query().Has("token") {
+			if !r.loginLimiter.allow(r.clientIP(req), r.now()) {
+				retryLater(w, r.loginLimiter.window, "rate limited")
+				return
+			}
+			confirmation, err := r.admin.exchange(req.URL.Query().Get("token"), r.now())
+			if err != nil {
+				http.Error(w, "Вход недоступен", http.StatusInternalServerError)
+				return
+			}
+			if confirmation == "" {
+				http.Redirect(w, req, "/admin", http.StatusSeeOther)
+				return
+			}
+			setAdminConfirmCookie(w, confirmation, int(adminConfirmWindow/time.Second))
+			http.Redirect(w, req, "/admin/login", http.StatusSeeOther)
+			return
+		}
+		if c, err := req.Cookie(adminLoginCookie); err != nil || !randomCode.MatchString(c.Value) {
 			http.Redirect(w, req, "/admin", http.StatusSeeOther)
 			return
 		}
-		renderAdmin(w, adminView{Token: token})
+		renderAdmin(w, adminView{Confirm: true})
 		return
 	}
-	req.Body = http.MaxBytesReader(w, req.Body, 1024)
-	if req.ParseForm() != nil {
-		http.Error(w, "Некорректный запрос", http.StatusBadRequest)
+	if !r.loginLimiter.allow(r.clientIP(req), r.now()) {
+		retryLater(w, r.loginLimiter.window, "rate limited")
 		return
 	}
-	session, err := r.admin.redeem(req.PostForm.Get("token"), r.now())
+	if !emptyRequestBody(w, req) {
+		return
+	}
+	c, _ := req.Cookie(adminLoginCookie)
+	var confirmation string
+	if c != nil {
+		confirmation = c.Value
+	}
+	session, err := r.admin.redeem(confirmation, r.now())
+	setAdminConfirmCookie(w, "", -1)
 	if err != nil {
 		http.Error(w, "Вход недоступен", http.StatusInternalServerError)
 		return
@@ -157,7 +210,14 @@ func (r *relay) adminLogin(w http.ResponseWriter, req *http.Request) {
 	http.Redirect(w, req, "/admin", http.StatusSeeOther)
 }
 
+func setAdminConfirmCookie(w http.ResponseWriter, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{Name: adminLoginCookie, Value: value, Path: "/admin/login", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: maxAge})
+}
+
 func (r *relay) adminLogout(w http.ResponseWriter, req *http.Request) {
+	if !emptyRequestBody(w, req) {
+		return
+	}
 	if c, err := req.Cookie(adminCookie); err == nil {
 		r.admin.mu.Lock()
 		delete(r.admin.sessions, tokenHash(c.Value))

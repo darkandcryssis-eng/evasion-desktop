@@ -48,7 +48,7 @@ func TestTelegramLinkAndSignedReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.db.Close()
-	if err := r.configureTelegram("ReportTestBot", "", "https://reports.example.com"); err != nil {
+	if err := r.configureTelegram("ReportTestBot", "42", "https://reports.example.com"); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
@@ -137,20 +137,18 @@ func TestTelegramLinkAndSignedReports(t *testing.T) {
 	}
 }
 
-func TestOwnerFallbackRequiresPrivateChat(t *testing.T) {
+func TestOwnerIsNeverInferredFromRecipient(t *testing.T) {
 	for _, tc := range []struct {
 		id, kind, owner string
 		want            int64
 	}{
-		{"42", "private", "", 42},
+		{"42", "private", "", 0},
 		{"41", "private", "", 0},
 		{"42", "group", "", 0},
 		{"42", "group", "99", 99},
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			if !strings.HasSuffix(req.URL.Path, "/getChat") {
-				t.Errorf("unexpected Telegram method: %s", req.URL.Path)
-			}
+			t.Errorf("owner configuration should not call Telegram: %s", req.URL.Path)
 			fmt.Fprintf(w, `{"ok":true,"result":{"id":%s,"type":%q}}`, tc.id, tc.kind)
 		}))
 		r := relay{tg: &telegram{base: server.URL, token: "tok", chat: "42", client: server.Client()}}
@@ -169,7 +167,7 @@ func TestOwnerAdminAndReportFilters(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.db.Close()
-	if err := r.configureTelegram("ReportTestBot", "", "https://reports.example.com"); err != nil {
+	if err := r.configureTelegram("ReportTestBot", "42", "https://reports.example.com"); err != nil {
 		t.Fatal(err)
 	}
 	h := r.routes()
@@ -192,14 +190,35 @@ func TestOwnerAdminAndReportFilters(t *testing.T) {
 	if w := request(h, "GET", "/admin/report/1", "", nil); w.Code != 404 {
 		t.Fatalf("unauthenticated download: %d", w.Code)
 	}
-	login := func() *httptest.ResponseRecorder {
-		return request(h, "POST", "/admin/login", "token="+code, map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	exchange := request(h, "GET", "/admin/login?token="+code, "", nil)
+	if exchange.Code != 303 || exchange.Header().Get("Location") != "/admin/login" || len(exchange.Result().Cookies()) != 1 ||
+		strings.Contains(exchange.Body.String(), code) {
+		t.Fatalf("exchange status=%d location=%q", exchange.Code, exchange.Header().Get("Location"))
 	}
-	session := login()
-	if session.Code != 303 || len(session.Result().Cookies()) != 1 || login().Code != 403 {
+	if replay := request(h, "GET", "/admin/login?token="+code, "", nil); replay.Code != 303 ||
+		replay.Header().Get("Location") != "/admin" || len(replay.Result().Cookies()) != 0 {
+		t.Fatalf("URL token was exchanged twice: %d", replay.Code)
+	}
+	confirmation := exchange.Result().Cookies()[0]
+	if !confirmation.Secure || !confirmation.HttpOnly || confirmation.Value == code || confirmation.MaxAge != 60 {
+		t.Fatalf("invalid confirmation cookie: %v", confirmation)
+	}
+	login := func(origin string) *httptest.ResponseRecorder {
+		return request(h, "POST", "/admin/login", "", map[string]string{
+			"Cookie": confirmation.Name + "=" + confirmation.Value, "Origin": origin,
+		})
+	}
+	if w := request(h, "GET", "/admin/login", "", map[string]string{"Cookie": confirmation.Name + "=" + confirmation.Value}); w.Code != 200 || !strings.Contains(w.Body.String(), "<button>Войти</button>") || strings.Contains(w.Body.String(), code) {
+		t.Fatalf("confirmation page: %d", w.Code)
+	}
+	if login("https://other.example.com").Code != 403 || login("").Code != 403 {
+		t.Fatal("login should require the configured origin")
+	}
+	session := login("https://reports.example.com")
+	if session.Code != 303 || len(session.Result().Cookies()) != 2 || login("https://reports.example.com").Code != 403 {
 		t.Fatalf("login status/redeem: %d", session.Code)
 	}
-	c := session.Result().Cookies()[0]
+	c := session.Result().Cookies()[1]
 	if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteStrictMode {
 		t.Fatalf("session cookie attributes: %v", c)
 	}
@@ -216,6 +235,38 @@ func TestOwnerAdminAndReportFilters(t *testing.T) {
 		w := request(h, "GET", tc.path, "", headers)
 		if w.Code != 200 || strings.Contains(w.Body.String(), tc.contains) != tc.show {
 			t.Fatalf("%s: %d %s", tc.path, w.Code, w.Body)
+		}
+	}
+	headers["Origin"] = "https://other.example.com"
+	if w := request(h, "POST", "/admin/logout", "", headers); w.Code != 403 {
+		t.Fatalf("cross-origin logout: %d", w.Code)
+	}
+	headers["Origin"] = "https://reports.example.com"
+	if w := request(h, "POST", "/admin/logout", "", headers); w.Code != 303 {
+		t.Fatalf("same-origin logout: %d", w.Code)
+	}
+}
+
+func TestTelegramBodiesAndQuotas(t *testing.T) {
+	_, tg := newFakeTelegram(t)
+	r, err := newRelay(nil, tg, t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.db.Close()
+	r.botName = "ReportTestBot"
+	h := r.routes()
+	if w := request(h, "POST", "/v1/telegram/start", `{"install":"aaaaaaaaaaaaaaaa"} {}`, nil); w.Code != 400 {
+		t.Fatalf("trailing JSON: %d", w.Code)
+	}
+	for route, limiter := range map[string]*limiter{"start": r.linkLimiter, "claim": r.claimLimiter, "unlink": r.unlinkLimiter} {
+		path := "/v1/telegram/" + route
+		if w := request(h, "POST", path, strings.Repeat(" ", 513), nil); w.Code != 413 {
+			t.Fatalf("%s oversize: %d", route, w.Code)
+		}
+		limiter.global = 0
+		if w := request(h, "POST", path, "", nil); w.Code != 429 || w.Header().Get("Retry-After") == "" {
+			t.Fatalf("%s rate limit: %d", route, w.Code)
 		}
 	}
 }

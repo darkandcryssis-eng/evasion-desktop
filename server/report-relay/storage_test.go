@@ -96,3 +96,72 @@ func TestSQLiteRetentionAndLegacyMigration(t *testing.T) {
 		}
 	}
 }
+
+func TestReportBudgetPrunesOldestAndKeepsWALSettings(t *testing.T) {
+	ctx := context.Background()
+	r, err := newRelay(nil, nil, t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.db.Close()
+	r.db.SetMaxIdleConns(0)
+	for key, want := range map[string]string{"journal_mode": "wal", "secure_delete": "1", "busy_timeout": "5000"} {
+		var value string
+		if err := r.db.QueryRow("PRAGMA " + key).Scan(&value); err != nil || value != want {
+			t.Fatalf("PRAGMA %s=%q, want %q: %v", key, value, want, err)
+		}
+	}
+	rep := &Report{Kind: "manual", Install: "aaaaaaaaaaaaaaaa"}
+	now := time.Now()
+	for i := range 4 {
+		if _, err := r.persistReport(ctx, rep, "test", now.Add(time.Duration(i)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var rowBytes int
+	if err := tx.QueryRow("SELECT size_bytes FROM reports WHERE id=4").Scan(&rowBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := pruneReportBudget(ctx, tx, 3, 2*rowBytes); err != nil {
+		t.Fatal(err)
+	}
+	var oldest, newest, rows, storageBytes int
+	if err := tx.QueryRow("SELECT (SELECT min(id) FROM reports), (SELECT max(id) FROM reports), rows, bytes FROM report_budget").
+		Scan(&oldest, &newest, &rows, &storageBytes); err != nil || oldest != 3 || newest != 4 || rows != 2 || storageBytes != 2*rowBytes {
+		t.Fatalf("oldest=%d newest=%d rows=%d bytes=%d error=%v", oldest, newest, rows, storageBytes, err)
+	}
+	if err := pruneReportBudget(ctx, tx, 1, 2*rowBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow("SELECT rows FROM report_budget").Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("row cap rows=%d: %v", rows, err)
+	}
+}
+
+func BenchmarkPersistReport(b *testing.B) {
+	for _, journal := range []string{"DELETE", "WAL"} {
+		b.Run(journal, func(b *testing.B) {
+			r, err := newRelay(nil, nil, b.TempDir(), false)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer r.db.Close()
+			if _, err := r.db.Exec("PRAGMA journal_mode=" + journal); err != nil {
+				b.Fatal(err)
+			}
+			rep := &Report{Kind: "manual", Install: "aaaaaaaaaaaaaaaa", Logs: strings.Repeat("INFO example message\n", 128)}
+			now := time.Now()
+			b.ResetTimer()
+			for range b.N {
+				if _, err := r.persistReport(context.Background(), rep, "benchmark", now); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

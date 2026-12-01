@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,10 +23,9 @@ type github struct {
 
 type apiError struct {
 	Status int
-	Body   string
 }
 
-func (e *apiError) Error() string { return fmt.Sprintf("github: HTTP %d: %s", e.Status, e.Body) }
+func (e *apiError) Error() string { return fmt.Sprintf("github: HTTP %d", e.Status) }
 
 func (g *github) do(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader
@@ -54,15 +54,17 @@ func (g *github) do(ctx context.Context, method, path string, in, out any) error
 		return err
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode/100 != 2 {
-		if len(data) > 300 {
-			data = data[:300]
-		}
-		return &apiError{Status: resp.StatusCode, Body: string(data)}
+		return &apiError{Status: resp.StatusCode}
 	}
 	if out != nil {
-		return json.Unmarshal(data, out)
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if err != nil {
+			return errors.New("github: unreadable response")
+		}
+		if err := json.Unmarshal(data, out); err != nil {
+			return errors.New("github: invalid response")
+		}
 	}
 	return nil
 }

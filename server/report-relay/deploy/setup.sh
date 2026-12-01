@@ -14,7 +14,8 @@
 # либо добавляет отдельный server-блок в nginx, либо останавливается и объясняет,
 # что сделать. Повторный запуск обновляет relay до свежего кода и сохраняет настройки.
 #
-# Переменные (необязательно): TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, DOMAIN, BRANCH.
+# TELEGRAM_CHAT_ID и TELEGRAM_OWNER_ID задаются явно (или в существующем env).
+# Необязательно: TELEGRAM_BOT_TOKEN, DOMAIN, BRANCH.
 set -euo pipefail
 
 REPO="https://github.com/darkandcryssis-eng/evasion-desktop"
@@ -24,6 +25,7 @@ BIN_DIR=/opt/evasion-report-relay
 ENV_FILE=/etc/evasion-report-relay.env
 UNIT=/etc/systemd/system/evasion-report-relay.service
 PORT=8087
+GO_VERSION=1.27.4
 
 say()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*"; }
@@ -33,6 +35,28 @@ ask()  { local v; if [ -r /dev/tty ]; then read -r "$@" v < /dev/tty; else read 
 [ "$(id -u)" -eq 0 ] || die "Запустите от root: ... | sudo bash"
 command -v apt-get >/dev/null || die "Нужен Ubuntu/Debian (apt-get)"
 
+env_value() {
+  [ -f "$ENV_FILE" ] || return 0
+  awk -v key="$1" '
+    $0 ~ "^[[:space:]]*" key "[[:space:]]*=" {
+      value=$0
+      sub(/^[^=]*=[[:space:]]*/, "", value)
+      sub(/[[:space:]]*$/, "", value)
+      if (value ~ /^".*"$/ || value ~ /^\047.*\047$/) value=substr(value, 2, length(value)-2)
+    }
+    END {print value}
+  ' "$ENV_FILE"
+}
+
+CHAT="${TELEGRAM_CHAT_ID:-$(env_value TELEGRAM_CHAT_ID)}"
+OWNER="${TELEGRAM_OWNER_ID:-$(env_value TELEGRAM_OWNER_ID)}"
+[[ "$CHAT" =~ ^-?[1-9][0-9]{0,15}$ ]] || die "Явно задайте TELEGRAM_CHAT_ID (числовой ID чата получателя)."
+[[ "$OWNER" =~ ^[1-9][0-9]{0,15}$ ]] || die "Явно задайте TELEGRAM_OWNER_ID (положительный числовой ID владельца)."
+
+work=$(mktemp -d)
+env_stage=""
+trap 'rm -rf -- "$work"; if [ -n "$env_stage" ]; then rm -f -- "$env_stage"; fi' EXIT
+
 say "Пакеты"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
@@ -40,18 +64,29 @@ apt-get install -y -qq git curl ca-certificates python3 iproute2 >/dev/null
 
 # --- Go ---------------------------------------------------------------------
 GO=go
-go_ok() { "$1" version 2>/dev/null | grep -Eq 'go1\.(2[2-9]|[3-9][0-9])'; }
+go_ok() {
+  local installed
+  installed=$(GOTOOLCHAIN=local "$1" version 2>/dev/null | awk '{print $3}') || return 1
+  [[ "$installed" =~ ^go[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  [ "$(printf '%s\n' "go$GO_VERSION" "$installed" | sort -V | head -n1)" = "go$GO_VERSION" ]
+}
 if ! go_ok go; then
   apt-get install -y -qq golang-go >/dev/null 2>&1 || true
 fi
 if ! go_ok go; then
-  say "Ставлю Go 1.22 (в системе старый)"
-  arch=$(dpkg --print-architecture); [ "$arch" = arm64 ] || arch=amd64
-  curl -fsSL "https://go.dev/dl/go1.22.12.linux-$arch.tar.gz" -o /tmp/go.tgz
-  rm -rf /usr/local/go-relay && mkdir -p /usr/local/go-relay && tar -xzf /tmp/go.tgz -C /usr/local/go-relay --strip-components=1
-  GO=/usr/local/go-relay/bin/go
+  say "Использую проверенный Go $GO_VERSION для сборки"
+  arch=$(dpkg --print-architecture)
+  case "$arch" in
+    amd64) checksum=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840 ;;
+    arm64) checksum=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92 ;;
+    *) die "Для $arch установите Go $GO_VERSION или новее." ;;
+  esac
+  curl -q -fsSL --max-time 300 "https://go.dev/dl/go$GO_VERSION.linux-$arch.tar.gz" -o "$work/go.tgz"
+  printf '%s  %s\n' "$checksum" "$work/go.tgz" | sha256sum --check --status || die "Контрольная сумма Go не совпадает"
+  tar -xzf "$work/go.tgz" -C "$work"
+  GO="$work/go/bin/go"
 fi
-go_ok "$GO" || die "Не удалось поставить Go 1.22+"
+go_ok "$GO" || die "Не удалось подготовить Go $GO_VERSION или новее"
 
 # --- Сборка -------------------------------------------------------------------
 say "Код relay ($BRANCH)"
@@ -63,15 +98,10 @@ else
   git clone -q --depth 1 -b "$BRANCH" "$REPO" "$SRC"
 fi
 say "Сборка"
-( cd "$SRC/server/report-relay" && GOTOOLCHAIN=local CGO_ENABLED=0 "$GO" build -trimpath -o /tmp/report-relay . )
-install -d -m 755 "$BIN_DIR"
-install -m 755 /tmp/report-relay "$BIN_DIR/report-relay"
+( cd "$SRC/server/report-relay" && GOTOOLCHAIN=local CGO_ENABLED=0 "$GO" build -trimpath -o "$work/report-relay" . )
 
 # --- Telegram -------------------------------------------------------------------
-# shellcheck disable=SC1090
-[ -f "$ENV_FILE" ] && . "$ENV_FILE"
-TOKEN="${TELEGRAM_BOT_TOKEN:-}"
-CHAT="${TELEGRAM_CHAT_ID:-}"
+TOKEN="${TELEGRAM_BOT_TOKEN:-$(env_value TELEGRAM_BOT_TOKEN)}"
 if [ -z "$TOKEN" ]; then
   echo
   echo "Вставьте токен Telegram-бота (от @BotFather) и нажмите Enter."
@@ -79,61 +109,31 @@ if [ -z "$TOKEN" ]; then
   TOKEN=$(ask -s); echo
 fi
 [[ "$TOKEN" =~ ^[0-9]{5,}:[A-Za-z0-9_-]{30,}$ ]] || die "Это не похоже на токен бота"
-me=$(curl -fsS "https://api.telegram.org/bot$TOKEN/getMe" || true)
+me=$(printf 'url = "https://api.telegram.org/bot%s/getMe"\n' "$TOKEN" |
+  curl -q -fsS --max-time 15 --config - 2>/dev/null || true)
 botname=$(printf '%s' "$me" | python3 -c 'import sys,json
 try: print(json.load(sys.stdin)["result"]["username"])
 except Exception: pass')
 [ -n "$botname" ] || die "Telegram не принял токен (или нет связи с api.telegram.org)"
 say "Бот: @$botname"
 
-if [ -z "$CHAT" ]; then
-  echo
-  echo "Откройте в Telegram https://t.me/$botname и отправьте боту /start."
-  echo "Жду сообщение до 3 минут…"
-  for _ in $(seq 1 36); do
-    CHAT=$(curl -fsS "https://api.telegram.org/bot$TOKEN/getUpdates?timeout=5" | python3 -c 'import sys,json
-try:
-    ups=json.load(sys.stdin).get("result",[])
-    for u in reversed(ups):
-        m=u.get("message") or u.get("edited_message") or {}
-        c=m.get("chat",{})
-        if c.get("type")=="private" and c.get("id"):
-            print(c["id"]); break
-except Exception: pass')
-    [ -n "$CHAT" ] && break
-    sleep 1
-  done
-  [ -n "$CHAT" ] || die "Не дождался /start. Запустите скрипт ещё раз."
+[[ "$botname" =~ ^[A-Za-z0-9_]{5,32}$ ]] || die "Telegram вернул некорректное имя бота"
+env_stage=$(mktemp /etc/.evasion-report-relay.env.XXXXXXXX)
+if [ -f "$ENV_FILE" ]; then
+  awk '!/^[[:space:]]*TELEGRAM_(BOT_TOKEN|CHAT_ID|OWNER_ID|BOT_USERNAME)[[:space:]]*=/' "$ENV_FILE" > "$env_stage"
 fi
-say "Чат: $CHAT"
-
-umask 077
-if [ ! -f "$ENV_FILE" ]; then
-cat > "$ENV_FILE" <<EOF
-# Evasion report-relay. Права 600: здесь токен бота.
-TELEGRAM_BOT_TOKEN=$TOKEN
-TELEGRAM_CHAT_ID=$CHAT
-TELEGRAM_BOT_USERNAME=$botname
-# Необязательно: ещё и задачи в приватном репозитории GitHub.
-# GITHUB_TOKEN=github_pat_xxx
-# GITHUB_REPO=owner/evasion-logs
-EOF
-else
-  if [ -z "${TELEGRAM_BOT_TOKEN:-}" ] || ! grep -q '^TELEGRAM_BOT_TOKEN=' "$ENV_FILE"; then
-    printf '\nTELEGRAM_BOT_TOKEN=%s\n' "$TOKEN" >> "$ENV_FILE"
-  fi
-  if [ -z "${TELEGRAM_CHAT_ID:-}" ] || ! grep -q '^TELEGRAM_CHAT_ID=' "$ENV_FILE"; then
-    printf '\nTELEGRAM_CHAT_ID=%s\n' "$CHAT" >> "$ENV_FILE"
-  fi
-  if ! grep -q '^TELEGRAM_BOT_USERNAME=' "$ENV_FILE"; then
-    printf '\nTELEGRAM_BOT_USERNAME=%s\n' "$botname" >> "$ENV_FILE"
-  fi
-fi
-chmod 600 "$ENV_FILE"
-umask 022
+printf 'TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_CHAT_ID=%s\nTELEGRAM_OWNER_ID=%s\nTELEGRAM_BOT_USERNAME=%s\n' \
+  "$TOKEN" "$CHAT" "$OWNER" "$botname" >> "$env_stage"
+mv -Tf -- "$env_stage" "$ENV_FILE"
+env_stage=""
 
 # --- Служба ---------------------------------------------------------------------
 say "Служба systemd"
+if ! id evasion-report-geoip >/dev/null 2>&1; then
+  useradd --system --user-group --no-create-home --shell /usr/sbin/nologin evasion-report-geoip
+fi
+install -d -m 755 "$BIN_DIR"
+install -m 755 "$work/report-relay" "$BIN_DIR/report-relay"
 install -m 644 "$SRC/server/report-relay/deploy/evasion-report-relay.service" "$UNIT"
 install -m 755 "$SRC/server/report-relay/deploy/update-geoip.sh" "$BIN_DIR/update-geoip.sh"
 install -m 644 "$SRC/server/report-relay/deploy"/evasion-report-geoip.{service,timer} /etc/systemd/system/
@@ -245,8 +245,8 @@ for _ in $(seq 1 30); do
   if curl -fsS --max-time 5 "https://$DOMAIN/v1/healthz" >/dev/null 2>&1; then ok=1; break; fi
   sleep 2
 done
-set -a; . "$ENV_FILE"; set +a
-"$BIN_DIR/report-relay" test >/dev/null 2>&1 && say "Пробное сообщение отправлено в Telegram" || warn "Пробное сообщение не ушло: journalctl -u evasion-report-relay"
+TELEGRAM_BOT_TOKEN="$TOKEN" TELEGRAM_CHAT_ID="$CHAT" "$BIN_DIR/report-relay" test >/dev/null 2>&1 &&
+  say "Пробное сообщение отправлено в Telegram" || warn "Пробное сообщение не ушло: journalctl -u evasion-report-relay"
 
 echo
 if [ -n "$ok" ]; then

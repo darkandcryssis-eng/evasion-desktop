@@ -73,15 +73,6 @@ func (r *relay) configureTelegram(bot, owner, public string) error {
 			return errors.New("TELEGRAM_OWNER_ID must be a positive Telegram user ID")
 		}
 		r.owner = id
-	} else if id, err := strconv.ParseInt(r.tg.chat, 10, 64); err == nil && id > 0 {
-		var chat struct {
-			ID   int64  `json:"id"`
-			Type string `json:"type"`
-		}
-		if err := r.tg.jsonCall(context.Background(), "getChat", map[string]string{"chat_id": r.tg.chat}, &chat); err == nil &&
-			chat.Type == "private" && chat.ID == id {
-			r.owner = id
-		}
 	}
 	if public != "" {
 		u, err := url.Parse(public)
@@ -108,11 +99,15 @@ func (r *relay) startLink(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if !r.linkLimiter.allow(r.clientIP(req), r.now()) {
-		reply(w, http.StatusTooManyRequests, "rate limited")
+		retryLater(w, r.linkLimiter.window, "rate limited")
 		return
 	}
 	var in struct{ Install string }
-	if json.NewDecoder(http.MaxBytesReader(w, req.Body, 512)).Decode(&in) != nil || !installRe.MatchString(in.Install) {
+	body, ok := readRequestBody(w, req, 512)
+	if !ok {
+		return
+	}
+	if json.Unmarshal(body, &in) != nil || !installRe.MatchString(in.Install) {
 		reply(w, http.StatusBadRequest, "invalid install")
 		return
 	}
@@ -132,6 +127,13 @@ func (r *relay) startLink(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *relay) claimLink(w http.ResponseWriter, req *http.Request) {
+	if !r.claimLimiter.allow(r.clientIP(req), r.now()) {
+		retryLater(w, r.claimLimiter.window, "rate limited")
+		return
+	}
+	if !emptyRequestBody(w, req) {
+		return
+	}
 	claim := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
 	if r.botName == "" || !randomCode.MatchString(claim) {
 		reply(w, http.StatusNotFound, "unknown link")
@@ -180,6 +182,13 @@ func (r *relay) claimLink(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *relay) unlink(w http.ResponseWriter, req *http.Request) {
+	if !r.unlinkLimiter.allow(r.clientIP(req), r.now()) {
+		retryLater(w, r.unlinkLimiter.window, "rate limited")
+		return
+	}
+	if !emptyRequestBody(w, req) {
+		return
+	}
 	secret := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
 	if !randomCode.MatchString(secret) {
 		reply(w, http.StatusUnauthorized, "invalid token")

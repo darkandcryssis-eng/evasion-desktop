@@ -179,11 +179,13 @@ func TestRejectsBadReports(t *testing.T) {
 		"чужой kind": strings.Replace(report("engine_crash", "", "aaaaaaaaaaaaaaaa"), "engine_crash", "rm -rf", 1),
 		"плохой id":  report("engine_crash", "", "XYZ"),
 		"схема":      strings.Replace(report("engine_crash", "", "aaaaaaaaaaaaaaaa"), `"schema":1,"stack"`, `"schema":2,"stack"`, 1),
-		"огромный":   `{"schema":1,"summary":"` + strings.Repeat("a", maxBody) + `"}`,
 	} {
 		if w := post(h, body); w.Code != http.StatusBadRequest {
 			t.Errorf("%s: ожидался 400, получено %d", name, w.Code)
 		}
+	}
+	if w := post(h, `{"schema":1,"summary":"`+strings.Repeat("a", maxBody)+`"}`); w.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("oversized intake = %d, want 413", w.Code)
 	}
 	if len(f.issues) != 0 {
 		t.Fatal("плохие отчёты не должны создавать задачи")
@@ -199,6 +201,9 @@ func TestUpstreamFailureAsksClientToRetry(t *testing.T) {
 	var count int
 	if err := r.db.QueryRow("SELECT count(*) FROM report_groups").Scan(&count); err != nil || count != 0 {
 		t.Fatal("неудачная отправка не должна попадать в состояние")
+	}
+	if err := r.db.QueryRow("SELECT count(*) FROM reports").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("report should be stored even if delivery fails: %d %v", count, err)
 	}
 }
 
@@ -218,6 +223,63 @@ func TestRateLimit(t *testing.T) {
 	}
 	if !l.allow("1.1.1.1", now.Add(l.window)) {
 		t.Fatal("окно не освободилось")
+	}
+}
+
+func TestSignedIntakeCommitsBeforeDelivery(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var publishOnce sync.Once
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		publishOnce.Do(func() { close(started) })
+		<-release
+		_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":3,"chat":{"id":42}}}`)
+	}))
+	defer srv.Close()
+	defer unblock()
+	tg := &telegram{base: srv.URL, token: "fake", chat: "42", client: srv.Client()}
+	r, err := newRelay(nil, tg, t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.db.Close()
+	now := time.Now()
+	r.now = func() time.Time { return now }
+	secret := "test-only-key"
+	if _, err := r.db.Exec("INSERT INTO telegram_links VALUES (?, ?, ?, ?, ?, ?)",
+		tokenHash(secret), secret, "aaaaaaaaaaaaaaaa", 42, "test", "test"); err != nil {
+		t.Fatal(err)
+	}
+	h := r.routes()
+	// Exhaust only the anonymous quota. The valid signature must still be accepted.
+	r.limiter.global = 0
+	body := report("manual", "delivery", "aaaaaaaaaaaaaaaa")
+	if w := post(h, body); w.Code != 429 || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("anonymous quota: status=%d retry=%q", w.Code, w.Header().Get("Retry-After"))
+	}
+	auth := map[string]string{"X-Evasion-Signature": testSignature(secret, now, body)}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- request(h, "POST", "/v1/report", body, auth) }()
+	select {
+	case <-started:
+	case w := <-done:
+		t.Fatalf("delivery never started: %d %s", w.Code, w.Body)
+	case <-time.After(5 * time.Second):
+		t.Fatal("delivery never started")
+	}
+	var reports, signatures int
+	if err := r.db.QueryRow("SELECT (SELECT count(*) FROM reports), (SELECT count(*) FROM signed_requests)").
+		Scan(&reports, &signatures); err != nil || reports != 1 || signatures != 1 {
+		t.Fatalf("before upstream returned: reports=%d signatures=%d err=%v", reports, signatures, err)
+	}
+	if w := request(h, "POST", "/v1/report", body, auth); w.Code != http.StatusAccepted {
+		t.Fatalf("in-flight replay: %d %s", w.Code, w.Body)
+	}
+	unblock()
+	if w := <-done; w.Code != http.StatusAccepted {
+		t.Fatalf("original report: %d %s", w.Code, w.Body)
 	}
 }
 
