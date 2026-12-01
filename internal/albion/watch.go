@@ -3,6 +3,7 @@ package albion
 import (
 	"encoding/hex"
 	"net/netip"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -23,6 +24,7 @@ const (
 	watchFlowCap  = 8192
 	sampleBytes   = 96
 	silentPackets = 3
+	sizeSamples   = 12
 )
 
 // Flow — один удалённый адрес, с которым говорит клиент.
@@ -38,6 +40,10 @@ type Flow struct {
 	// видно, каким протоколом клиент на самом деле входит на сервер.
 	FirstOut string `json:"firstOut,omitempty"`
 	FirstIn  string `json:"firstIn,omitempty"`
+	// OutSizes и InSizes — размеры первых пакетов: по ним отличается пинг
+	// списка серверов от самого входа.
+	OutSizes []int `json:"outSizes,omitempty"`
+	InSizes  []int `json:"inSizes,omitempty"`
 	// Verdict: answered — сервер отвечает, silent — клиент шлёт, ответа нет,
 	// idle — пакетов слишком мало для вывода.
 	Verdict string `json:"verdict"`
@@ -137,12 +143,18 @@ func (w *Watcher) Add(data []byte, outbound bool) {
 	if outbound {
 		f.Out++
 		f.OutBytes += len(payload)
+		if len(f.OutSizes) < sizeSamples {
+			f.OutSizes = append(f.OutSizes, len(payload))
+		}
 		if f.FirstOut == "" && len(payload) > 0 {
 			f.FirstOut = sample(payload)
 		}
 	} else {
 		f.In++
 		f.InBytes += len(payload)
+		if len(f.InSizes) < sizeSamples {
+			f.InSizes = append(f.InSizes, len(payload))
+		}
 		if f.FirstIn == "" && len(payload) > 0 {
 			f.FirstIn = sample(payload)
 		}
@@ -188,6 +200,7 @@ func (w *Watcher) Flows() []Flow {
 		m := merged[rk]
 		if m == nil {
 			c := f.Flow
+			c.OutSizes, c.InSizes = slices.Clone(f.OutSizes), slices.Clone(f.InSizes)
 			merged[rk] = &c
 			order = append(order, rk)
 			continue
