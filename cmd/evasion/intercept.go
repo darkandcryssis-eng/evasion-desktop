@@ -314,7 +314,8 @@ func runIntercept(opts interceptOptions) error {
 	}
 	defer func() { _ = lock.Release() }()
 
-	if opts.albionRoute {
+	// В режиме наблюдения трафик не меняется, значит и игру в туннель не уводим.
+	if opts.albionRoute && !cfg.Observe {
 		albionCtx, stopAlbion := context.WithCancel(ctx)
 		wait := startAlbionRoute(albionCtx, defaultStateDir, logger)
 		defer func() { stopAlbion(); wait() }()
