@@ -64,7 +64,7 @@ func (a *App) watchHealth(ctx context.Context) {
 		}
 		head := tracker.healthDetails(broken, sample.At)
 		// Свежая полная диагностика попадёт в «отчёт без секретов».
-		_, _ = a.RunServiceDiagnostics()
+		a.refreshReportDiagnostics()
 		a.autoReportDetails(reportKindBypassBroken, healthSummary(broken, healthPersist), "", head)
 		// Об этой поломке уже сообщили: следующий отчёт — только если она
 		// продержится ещё healthPersist (антиспам клиента и сервера склеит повторы).

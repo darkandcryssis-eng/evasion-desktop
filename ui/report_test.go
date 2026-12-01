@@ -127,6 +127,39 @@ func TestReportIncludesOnlySafeInstagramRoute(t *testing.T) {
 	}
 }
 
+func TestReportIncludesBothDiscordProbesAndSafeProxyCounts(t *testing.T) {
+	a := NewApp()
+	a.serviceResults = []ServiceDiagnostic{{ID: netcheck.DiscordAPI.ID, Status: "fail", Steps: []ServiceStep{
+		{ID: "dns", Status: "ok", Code: "dns_ok", MS: 4},
+		{ID: "tcp", Status: "ok", Code: "tcp_ok", MS: 25},
+		{ID: "tls", Status: "fail", Code: "tls_timeout", MS: 11971},
+	}}}
+	a.discordClientResult = ServiceDiagnostic{ID: discordClientDiagnostic, Route: netcheck.RouteEvasionProxy, Status: "ok", Steps: []ServiceStep{
+		{ID: "route", Status: "ok", Code: "route_ok"},
+		{ID: "tcp", Status: "ok", Code: "tcp_ok", MS: 1},
+		{ID: "proxy", Status: "ok", Code: "proxy_ok", HTTPStatus: 200},
+		{ID: "tls", Status: "ok", Code: "tls_ok", MS: 45},
+		{ID: "https", Status: "ok", Code: "https_ok", HTTPStatus: 200, Detail: "private-detail", MS: 95},
+	}}
+	a.engine.consumeLogLine(`{"time":"2026-12-01T17:56:00Z","msg":"discord_proxy_diagnostics","hosts":[{"host":"discord.com","connections":5,"replied":2,"unreplied":2},{"host":"gateway.discord.gg","connections":2,"replied":1,"unreplied":1},{"host":"private-host","connections":4,"replied":4}]}`)
+	report := a.collectSafeReport()
+	if s := report.Services; len(s) != 2 || s[0].Route != netcheck.RouteDirect || s[0].Steps[2].Code != "tls_timeout" ||
+		s[1].Service != discordClientDiagnostic || s[1].Route != netcheck.RouteEvasionProxy || s[1].Steps[2].HTTPStatus != 200 ||
+		s[1].Steps[4].HTTPStatus != 200 || s[1].Steps[4].MS != 95 {
+		t.Fatalf("Discord service reports: %+v", s)
+	}
+	stats := report.DiscordProxy
+	if stats == nil || stats.At != "2026-12-01T17:56:00Z" || !slices.Equal(stats.Hosts, []reportDiscordProxyHost{
+		{"discord.com", 5, 2, 2}, {"gateway.discord.gg", 2, 1, 1},
+	}) {
+		t.Fatalf("Discord proxy counts: %+v", stats)
+	}
+	data, err := json.Marshal(report)
+	if err != nil || strings.Contains(string(data), "private-") {
+		t.Fatalf("Discord report retained private text: %s, %v", data, err)
+	}
+}
+
 func TestReportKeepsRecentDisconnectsAndSafeRecoveryReason(t *testing.T) {
 	disconnects := make([]TelegramDisconnect, 51)
 	disconnects[0].DC = 5

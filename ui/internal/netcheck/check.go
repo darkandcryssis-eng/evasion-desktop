@@ -16,12 +16,13 @@ import (
 )
 
 type Step struct {
-	ID     string `json:"id"`
-	Status string `json:"status"`
-	MS     int64  `json:"ms"`
-	Code   string `json:"code"`
-	Detail string `json:"detail"`
-	Advice string `json:"advice"`
+	ID         string `json:"id"`
+	Status     string `json:"status"`
+	MS         int64  `json:"ms"`
+	Code       string `json:"code"`
+	Detail     string `json:"detail"`
+	Advice     string `json:"advice"`
+	HTTPStatus int    `json:"httpStatus,omitempty"`
 }
 
 type Result struct {
@@ -90,18 +91,32 @@ func stageName(id string) string {
 
 // Check validates public endpoints without credentials, cookies or account access.
 func Check(parent context.Context, endpoint Endpoint) Result {
-	network := probeNetwork{lookup: net.DefaultResolver.LookupIPAddr, dial: (&net.Dialer{}).DialContext, tlsConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
+	network := defaultProbeNetwork()
 	if endpoint.ID == InstagramWeb.ID {
 		network.route = browserRoute
 	}
 	return check(parent, endpoint, network)
 }
 
+// CheckDiscordClient probes the Discord API without falling back from the
+// route selected for Discord.exe.
+func CheckDiscordClient(parent context.Context, route func(context.Context) (string, error)) Result {
+	network := defaultProbeNetwork()
+	network.route = func(ctx context.Context, _ string) (string, error) { return route(ctx) }
+	network.requireProxy = true
+	return check(parent, DiscordAPI, network)
+}
+
+func defaultProbeNetwork() probeNetwork {
+	return probeNetwork{lookup: net.DefaultResolver.LookupIPAddr, dial: (&net.Dialer{}).DialContext, tlsConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
+}
+
 type probeNetwork struct {
-	lookup    func(context.Context, string) ([]net.IPAddr, error)
-	dial      func(context.Context, string, string) (net.Conn, error)
-	tlsConfig *tls.Config
-	route     func(context.Context, string) (string, error)
+	lookup       func(context.Context, string) ([]net.IPAddr, error)
+	dial         func(context.Context, string, string) (net.Conn, error)
+	tlsConfig    *tls.Config
+	route        func(context.Context, string) (string, error)
+	requireProxy bool
 }
 
 func check(parent context.Context, endpoint Endpoint, network probeNetwork) Result {
@@ -135,20 +150,39 @@ func check(parent context.Context, endpoint Endpoint, network probeNetwork) Resu
 		result.Route = RouteDirect
 		if proxy != "" {
 			result.Route = RouteEvasionProxy
-			// PAC: PROXY ...; DIRECT. Like the browser, retry directly if
-			// the local proxy cannot be reached, not if the origin fails TLS.
-			dialCtx, cancelDial := context.WithTimeout(ctx, 3*time.Second)
-			proxyConn, err := network.dial(dialCtx, "tcp", proxy)
-			cancelDial()
-			if err == nil {
-				if !run("proxy", func() error {
-					var err error
-					raw, err = connectProxy(ctx, proxyConn, target)
-					return err
-				}) {
+			var proxyConn net.Conn
+			dialProxy := func() error {
+				dialCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				defer cancel()
+				var err error
+				proxyConn, err = network.dial(dialCtx, "tcp", proxy)
+				return err
+			}
+			var err error
+			if network.requireProxy {
+				if !run("tcp", dialProxy) {
 					return result
 				}
 			} else {
+				err = dialProxy()
+			}
+			if err == nil {
+				var status int
+				var connectErr error
+				ok := run("proxy", func() error {
+					raw, status, connectErr = connectProxy(ctx, proxyConn, target)
+					return connectErr
+				})
+				step := &result.Steps[len(result.Steps)-1]
+				step.HTTPStatus = status
+				if !ok {
+					if network.requireProxy && (errors.Is(connectErr, io.EOF) || errors.Is(connectErr, io.ErrUnexpectedEOF)) {
+						step.Code = "proxy_eof"
+					}
+					return result
+				}
+			} else {
+				// PAC: PROXY ...; DIRECT.
 				result.Route = RouteDirectFallback
 			}
 		}
@@ -207,7 +241,7 @@ func check(parent context.Context, endpoint Endpoint, network probeNetwork) Resu
 		return result
 	}
 	var status int
-	if !run("https", func() error {
+	ok := run("https", func() error {
 		transport := &http.Transport{DialTLSContext: func(context.Context, string, string) (net.Conn, error) { return secure, nil }, DisableKeepAlives: true, ForceAttemptHTTP2: false}
 		defer transport.CloseIdleConnections()
 		client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -237,7 +271,9 @@ func check(parent context.Context, endpoint Endpoint, network probeNetwork) Resu
 			}
 		}
 		return nil
-	}) {
+	})
+	result.Steps[len(result.Steps)-1].HTTPStatus = status
+	if !ok {
 		if status != 0 && (status < 200 || status >= 400) {
 			last := &result.Steps[len(result.Steps)-1]
 			last.Code = "http_" + strconv.Itoa(status)
