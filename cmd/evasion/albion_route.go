@@ -18,14 +18,16 @@ import (
 	"github.com/fitting-1c/evasion/internal/enginelock"
 	"github.com/fitting-1c/evasion/internal/gamefilter"
 	"github.com/fitting-1c/evasion/internal/gameproxy"
+	"github.com/fitting-1c/evasion/internal/tunnel"
 )
 
 const (
-	albionRouteRetry    = 15 * time.Second // пауза после неудачного подъёма туннеля
-	albionRouteCheck    = 20 * time.Second // период проверки UDP через туннель
-	albionRouteProbe    = 5 * time.Second
-	albionRouteFailures = 2 // столько проверок подряд без ответа — туннель поднимается заново
-	albionRouteIdle     = time.Minute
+	albionRouteRetry   = 5 * time.Second  // пауза после неудачного подъёма туннеля
+	albionRouteCheck   = 15 * time.Second // плановая проверка UDP через туннель
+	albionRouteStall   = 2 * time.Second  // столько клиент шлёт без ответов до внеплановой проверки
+	albionRouteRecheck = 3 * time.Second  // не чаще, пока туннель жив, а молчит сервер
+	albionRouteProbe   = 1200 * time.Millisecond
+	albionRouteIdle    = time.Minute
 )
 
 // albionRouteCommand держит маршрут Albion Online: UDP клиента к серверам
@@ -98,9 +100,24 @@ func albionSleep(ctx context.Context, d time.Duration) {
 	}
 }
 
-// albionRouteSession ведёт один запуск клиента: поднимает туннель, держит
-// канал и возвращается, когда клиент закрыт, туннель перестал отвечать или
-// появился процесс клиента по новому пути.
+// albionProbe проверяет UDP через туннель двумя короткими попытками: одна
+// потерянная датаграмма не должна приводить к смене туннеля.
+func albionProbe(ctx context.Context, tn albionTunnel) error {
+	var err error
+	for range 2 {
+		probe, done := context.WithTimeout(ctx, albionRouteProbe)
+		err = tn.ProbeUDP(probe)
+		done()
+		if err == nil || ctx.Err() != nil {
+			return nil
+		}
+	}
+	return err
+}
+
+// albionRouteSession ведёт один запуск клиента: поднимает туннель и держит
+// канал, пока клиент не закрыт. Если туннель перестал отвечать, новый
+// поднимается рядом, а потоки игры переводятся на него без закрытия.
 func albionRouteSession(ctx context.Context, dir string, exes, images []string, logger *slog.Logger) error {
 	targets := mergeImages(exes, albionDesyncTargets(images))
 	o := gamefilter.Options{Mode: "strong", Protocol: "udp", Executables: targets}
@@ -109,24 +126,48 @@ func albionRouteSession(ctx context.Context, dir string, exes, images []string, 
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	tn, err := openAlbionWARP(ctx, dir, logger)
+	first, err := openAlbionWARP(ctx, dir, logger)
 	if err != nil {
 		return fmt.Errorf("WARP недоступен: %w", err)
 	}
-	defer tn.Close()
-	bridge, err := gameproxy.Start(ctx, gameproxy.Options{UDP: true, Owner: gamefilter.NewOwners(o), Route: albionTunneled, ListenUDP: tn.ListenUDP})
+	link := newAlbionLink(first)
+	defer link.close()
+	bridge, err := gameproxy.Start(ctx, gameproxy.Options{UDP: true, Owner: gamefilter.NewOwners(o), Route: albionTunneled, ListenUDP: link.ListenUDP})
 	if err != nil {
 		return err
 	}
 	defer bridge.Close()
-	logger.Info("маршрут Albion: туннель готов, недоступные регионы идут через WARP", "пир", tn.Endpoint())
+	logger.Info("маршрут Albion: туннель готов, недоступные регионы идут через WARP", "пир", first.Endpoint())
 
-	check := time.NewTicker(albionRouteCheck)
-	defer check.Stop()
-	scan := time.NewTicker(time.Second)
-	defer scan.Stop()
-	failures := 0
-	seen := time.Now()
+	type reopened struct {
+		tn  *tunnel.Tunnel
+		err error
+	}
+	var (
+		reopening chan reopened
+		lostAt    time.Time
+		retryAt   time.Time
+	)
+	reopen := func() {
+		ch := make(chan reopened, 1)
+		reopening = ch
+		go func() {
+			tn, err := openAlbionWARP(ctx, dir, logger)
+			ch <- reopened{tn, err}
+		}()
+	}
+	defer func() {
+		if reopening != nil {
+			cancel()
+			if r := <-reopening; r.tn != nil {
+				_ = r.tn.Close()
+			}
+		}
+	}()
+
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	seen, probed := time.Now(), time.Now()
 	for {
 		select {
 		case <-ctx.Done():
@@ -136,7 +177,20 @@ func albionRouteSession(ctx context.Context, dir string, exes, images []string, 
 				return err
 			}
 			return errors.New("игровой сетевой контур остановился")
-		case <-scan.C:
+		case r := <-reopening:
+			reopening = nil
+			if r.err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				logger.Warn("маршрут Albion: туннель не поднялся, повтор", "err", r.err)
+				retryAt = time.Now().Add(albionRouteRetry)
+				continue
+			}
+			replayed := link.swap(r.tn)
+			probed = time.Now()
+			logger.Info("маршрут Albion: потоки игры переведены на новый туннель", "пир", r.tn.Endpoint(), "без_связи_мс", time.Since(lostAt).Milliseconds(), "повторено_пакетов", replayed)
+		case <-tick.C:
 			running := albionRunning(exes)
 			if len(running) > 0 {
 				seen = time.Now()
@@ -147,22 +201,34 @@ func albionRouteSession(ctx context.Context, dir string, exes, images []string, 
 			known := func(image string) bool {
 				return slices.ContainsFunc(targets, func(t string) bool { return strings.EqualFold(t, image) })
 			}
-			if !slices.ContainsFunc(running, func(image string) bool { return !known(image) }) {
+			if slices.ContainsFunc(running, func(image string) bool { return !known(image) }) {
+				logger.Info("маршрут Albion: найден клиент по новому пути, перезапуск канала")
+				return nil
+			}
+			if reopening != nil {
 				continue
 			}
-			logger.Info("маршрут Albion: найден клиент по новому пути, перезапуск канала")
-			return nil
-		case <-check.C:
-			probe, done := context.WithTimeout(ctx, albionRouteProbe)
-			err := tn.ProbeUDP(probe)
-			done()
-			if err == nil || ctx.Err() != nil {
-				failures = 0
+			if !retryAt.IsZero() {
+				if time.Now().After(retryAt) {
+					retryAt = time.Time{}
+					reopen()
+				}
 				continue
 			}
-			if failures++; failures >= albionRouteFailures {
-				return fmt.Errorf("туннель перестал отвечать: %w", err)
+			since := time.Since(probed)
+			if since < albionRouteCheck && !(link.stalled(albionRouteStall) && since >= albionRouteRecheck) {
+				continue
 			}
+			stalledAt := time.Now()
+			err := albionProbe(ctx, link.tunnel())
+			probed = time.Now()
+			if err == nil {
+				link.rearm()
+				continue
+			}
+			lostAt = stalledAt
+			logger.Warn("маршрут Albion: туннель перестал отвечать, поднимаю новый", "err", err)
+			reopen()
 		}
 	}
 }
