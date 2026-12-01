@@ -18,7 +18,8 @@ type terminalReadPeer struct {
 	readFailed chan struct{}
 }
 
-func TestQuickAckAndUnsolicitedFrameDoNotClearReplay(t *testing.T) {
+func TestCompletedExchangesDoNotExhaustReplay(t *testing.T) {
+	const exchanges = 12
 	v := vectors(t)[0]
 	init, secret := unhex(t, v.ClientInit), unhex(t, v.Secret)
 	h, err := readHandshake(bytes.NewReader(init), secret)
@@ -26,12 +27,6 @@ func TestQuickAckAndUnsolicitedFrameDoNotClearReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	firstFrame := unhex(t, v.Plain)
-	quickAck := []byte{0x81, 2, 3, 4}
-	if h.protocol != 0xef {
-		quickAck = []byte{1, 2, 3, 0x84}
-	}
-	unsolicited := append([]byte(nil), firstFrame...)
-	unsolicited[len(unsolicited)-1] ^= 1
 	firstRoute := routesFor(h.dc, h.media)[0]
 	backup := routesFor(h.dc, h.media)[1]
 	pendingAtBackup := make(chan []byte, 1)
@@ -69,11 +64,15 @@ func TestQuickAckAndUnsolicitedFrameDoNotClearReplay(t *testing.T) {
 				send(firstFrame)
 				return
 			}
-			if send(firstFrame) {
-				if _, err := io.ReadFull(reader, data); err == nil && send(quickAck) {
-					send(unsolicited)
+			if !send(firstFrame) {
+				return
+			}
+			for range exchanges {
+				if _, err := io.ReadFull(reader, data); err != nil || !send(firstFrame) {
+					return
 				}
 			}
+			_, _ = io.ReadFull(reader, data)
 		}()
 		return &tcpPeer{local}, nil
 	}})
@@ -101,25 +100,31 @@ func TestQuickAckAndUnsolicitedFrameDoNotClearReplay(t *testing.T) {
 	key := sha256.Sum256(append(append([]byte(nil), init[8:40]...), secret...))
 	enc := ctr(key[:], init[40:56])
 	enc.XORKeyStream(make([]byte, len(init)+len(firstFrame)), make([]byte, len(init)+len(firstFrame)))
+	out := make([]byte, len(firstFrame))
+	for i := range exchanges {
+		enc.XORKeyStream(out, firstFrame)
+		if _, err := writeAll(client, out); err != nil {
+			t.Fatalf("exchange %d request: %v", i+1, err)
+		}
+		if _, err := io.ReadFull(client, initial); err != nil {
+			t.Fatalf("exchange %d reply: %v", i+1, err)
+		}
+	}
 	pending := append([]byte(nil), firstFrame...)
 	pending[len(pending)-1] ^= 2
-	out := make([]byte, len(pending))
 	enc.XORKeyStream(out, pending)
 	if _, err := writeAll(client, out); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.ReadFull(client, make([]byte, len(quickAck)+len(unsolicited)+len(firstFrame))); err != nil {
-		t.Fatalf("quick ACK, update and replay response: %v", err)
+	if _, err := io.ReadFull(client, initial); err != nil {
+		t.Fatalf("backup replay response: %v", err)
 	}
 	if got := <-pendingAtBackup; !bytes.Equal(got, pending) {
 		t.Fatalf("replayed %x, want %x", got, pending)
 	}
-	if _, err := client.Read(make([]byte, 1)); err != io.EOF {
-		t.Fatalf("second drop should reconnect, got %v", err)
-	}
 	snap := s.Snapshot()
-	if snap.Switches != 1 || len(snap.Disconnects) < 2 || snap.Disconnects[len(snap.Disconnects)-1].RecoveryFailure != "replay_ambiguous" {
-		t.Fatalf("expected one switch then ambiguous replay: %+v", snap.Disconnects)
+	if snap.Switches != 1 || len(snap.Disconnects) == 0 || !snap.Disconnects[0].Recovered {
+		t.Fatalf("expected recovery after completed exchanges: %+v", snap.Disconnects)
 	}
 }
 

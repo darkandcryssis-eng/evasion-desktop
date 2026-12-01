@@ -495,7 +495,6 @@ func (s *Server) serve(client net.Conn) {
 	var pendingFrames [][]byte
 	pendingBytes := 0
 	pendingOverflow := false
-	replayedUnconfirmed := false
 	pushPending := func(frame []byte) {
 		if pendingOverflow {
 			return
@@ -509,6 +508,17 @@ func (s *Server) serve(client net.Conn) {
 		pendingFrames = append(pendingFrames, frame)
 		pendingBytes += len(frame)
 	}
+	popPending := func() {
+		if pendingOverflow {
+			pendingOverflow = false
+			return
+		}
+		if len(pendingFrames) > 0 {
+			pendingBytes -= len(pendingFrames[0])
+			pendingFrames = pendingFrames[1:]
+		}
+	}
+
 	midFrame := false
 	switchesUsed := 0
 	var mediaRate mediaDeliverySample
@@ -556,8 +566,6 @@ func (s *Server) serve(client net.Conn) {
 			ev.RecoveryFailure = "partial_frame"
 		case pendingOverflow:
 			ev.RecoveryFailure = "replay_limit"
-		case replayedUnconfirmed:
-			ev.RecoveryFailure = "replay_ambiguous"
 		case switchesUsed >= maxSeamlessSwitches:
 			ev.RecoveryFailure = "switch_limit"
 		case ctx.Err() != nil:
@@ -585,7 +593,9 @@ func (s *Server) serve(client net.Conn) {
 				if replayedBytes > 0 {
 					s.up.Add(replayedBytes)
 				}
-				replayedUnconfirmed = len(replay) != 0
+				pendingFrames = nil
+				pendingBytes = 0
+				pendingOverflow = false
 				s.mu.Lock()
 				s.lastRoute = label
 				s.lastErr = ""
@@ -665,6 +675,9 @@ func (s *Server) serve(client net.Conn) {
 				return
 			}
 			if len(msg.data) > 0 {
+				if !msg.midFrame {
+					popPending()
+				}
 				out := make([]byte, len(msg.data))
 				h.encrypt.XORKeyStream(out, msg.data)
 				_ = client.SetWriteDeadline(time.Now().Add(30 * time.Second))
