@@ -118,8 +118,16 @@ TELEGRAM_BOT_USERNAME=$botname
 # GITHUB_TOKEN=github_pat_xxx
 # GITHUB_REPO=owner/evasion-logs
 EOF
-elif ! grep -q '^TELEGRAM_BOT_USERNAME=' "$ENV_FILE"; then
-  printf '\nTELEGRAM_BOT_USERNAME=%s\n' "$botname" >> "$ENV_FILE"
+else
+  if [ -z "${TELEGRAM_BOT_TOKEN:-}" ] || ! grep -q '^TELEGRAM_BOT_TOKEN=' "$ENV_FILE"; then
+    printf '\nTELEGRAM_BOT_TOKEN=%s\n' "$TOKEN" >> "$ENV_FILE"
+  fi
+  if [ -z "${TELEGRAM_CHAT_ID:-}" ] || ! grep -q '^TELEGRAM_CHAT_ID=' "$ENV_FILE"; then
+    printf '\nTELEGRAM_CHAT_ID=%s\n' "$CHAT" >> "$ENV_FILE"
+  fi
+  if ! grep -q '^TELEGRAM_BOT_USERNAME=' "$ENV_FILE"; then
+    printf '\nTELEGRAM_BOT_USERNAME=%s\n' "$botname" >> "$ENV_FILE"
+  fi
 fi
 chmod 600 "$ENV_FILE"
 umask 022
