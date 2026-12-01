@@ -31,9 +31,10 @@ const (
 	tgFilesPerDay = 20
 	// manualEvery — ручной отчёт с одной установки не чаще раза в минуту:
 	// защита от двойного нажатия и спама.
-	manualEvery          = time.Minute
-	maxConcurrentReports = 4
-	deliveryTimeout      = 20 * time.Second
+	manualEvery            = time.Minute
+	maxConcurrentAnonymous = 2
+	maxConcurrentSigned    = 2
+	deliveryTimeout        = 20 * time.Second
 )
 
 // errTooSoon — ручной отчёт с этой установки уже пришёл меньше manualEvery назад.
@@ -53,24 +54,25 @@ type entry struct {
 }
 
 type relay struct {
-	gh            *github
-	tg            *telegram
-	db            *sql.DB
-	geo           func(net.IP) location
-	botName       string
-	owner         int64
-	publicURL     string
-	admin         adminSessions
-	linkLimiter   *limiter
-	claimLimiter  *limiter
-	unlinkLimiter *limiter
-	loginLimiter  *limiter
-	now           func() time.Time
-	limiter       *limiter
-	signedLimiter *limiter
-	authLimiter   *limiter
-	reportSlots   chan struct{}
-	trustXFF      bool
+	gh             *github
+	tg             *telegram
+	db             *sql.DB
+	geo            func(net.IP) location
+	botName        string
+	owner          int64
+	publicURL      string
+	admin          adminSessions
+	linkLimiter    *limiter
+	claimLimiter   *limiter
+	unlinkLimiter  *limiter
+	loginLimiter   *limiter
+	now            func() time.Time
+	limiter        *limiter
+	signedLimiter  *limiter
+	authLimiter    *limiter
+	anonymousSlots chan struct{}
+	signedSlots    chan struct{}
+	trustXFF       bool
 
 	mu       sync.Mutex
 	inFlight map[string]bool
@@ -94,7 +96,8 @@ func newRelay(gh *github, tg *telegram, stateDir string, trustXFF bool) (*relay,
 		gh: gh, tg: tg, db: db, now: time.Now, trustXFF: trustXFF,
 		limiter: newLimiter(), signedLimiter: signedLimiter, authLimiter: authLimiter, linkLimiter: newLimiter(),
 		claimLimiter: claimLimiter, unlinkLimiter: newLimiter(), loginLimiter: newLimiter(),
-		reportSlots: make(chan struct{}, maxConcurrentReports), inFlight: map[string]bool{}, manualLast: map[string]time.Time{},
+		anonymousSlots: make(chan struct{}, maxConcurrentAnonymous), signedSlots: make(chan struct{}, maxConcurrentSigned),
+		inFlight: map[string]bool{}, manualLast: map[string]time.Time{},
 	}, nil
 }
 
@@ -200,9 +203,13 @@ func (r *relay) handleReport(w http.ResponseWriter, req *http.Request) {
 		retryLater(w, r.authLimiter.window, "rate limited")
 		return
 	}
+	slots := r.anonymousSlots
+	if auth != "" {
+		slots = r.signedSlots
+	}
 	select {
-	case r.reportSlots <- struct{}{}:
-		defer func() { <-r.reportSlots }()
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
 	default:
 		retryLater(w, time.Second, "report intake busy")
 		return

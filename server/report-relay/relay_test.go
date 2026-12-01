@@ -335,6 +335,52 @@ func TestFailedSignedDeliveryRetriesSameSignatureAfterRestart(t *testing.T) {
 	}
 }
 
+func TestReportIntakeSlotsAreIndependent(t *testing.T) {
+	_, tg := newFakeTelegram(t)
+	r, err := newRelay(nil, tg, t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.db.Close()
+	now := time.Now()
+	r.now = func() time.Time { return now }
+	secret := "test-only-slot-key"
+	if _, err := r.db.Exec("INSERT INTO telegram_links VALUES (?, ?, ?, ?, ?, ?)",
+		tokenHash(secret), secret, "aaaaaaaaaaaaaaaa", 42, "test", "test"); err != nil {
+		t.Fatal(err)
+	}
+	h := r.routes()
+	signed := report("manual", "signed", "aaaaaaaaaaaaaaaa")
+	anonymous := report("manual", "anonymous", "bbbbbbbbbbbbbbbb")
+	auth := map[string]string{"X-Evasion-Signature": testSignature(secret, now, signed)}
+	for _, tc := range []struct {
+		name                     string
+		full                     chan struct{}
+		blocked, allowed         string
+		blockedAuth, allowedAuth map[string]string
+	}{
+		{"anonymous pool full", r.anonymousSlots, anonymous, signed, nil, auth},
+		{"signed pool full", r.signedSlots, signed, anonymous, auth, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for range cap(tc.full) {
+				tc.full <- struct{}{}
+			}
+			defer func() {
+				for range cap(tc.full) {
+					<-tc.full
+				}
+			}()
+			if w := request(h, "POST", "/v1/report", tc.blocked, tc.blockedAuth); w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") == "" {
+				t.Fatalf("full pool: %d %s", w.Code, w.Body)
+			}
+			if w := request(h, "POST", "/v1/report", tc.allowed, tc.allowedAuth); w.Code != http.StatusAccepted {
+				t.Fatalf("other pool: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
 func TestCheckOriginDefaultPorts(t *testing.T) {
 	for _, tc := range []struct {
 		configured, origin string
