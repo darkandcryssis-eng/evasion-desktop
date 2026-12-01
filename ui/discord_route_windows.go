@@ -9,10 +9,22 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/fitting-1c/evasion-ui/internal/netcheck"
 	"golang.org/x/sys/windows"
 )
 
 var errDiscordRoute = errors.New("Discord route could not be determined")
+
+func discordClientRoute(ctx context.Context, evasionProxy, target string) (netcheck.ProxyRoute, error) {
+	proxy, err := discordClientProxy(ctx, evasionProxy)
+	if err != nil {
+		return netcheck.ProxyRoute{}, err
+	}
+	if proxy != "" {
+		return netcheck.ProxyRoute{Kind: netcheck.RouteEvasionProxy, Address: proxy}, nil
+	}
+	return netcheck.WindowsSystemProxy(ctx, target)
+}
 
 func discordClientProxy(ctx context.Context, evasionProxy string) (string, error) {
 	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
@@ -51,6 +63,9 @@ func discordClientProxy(ctx context.Context, evasionProxy string) (string, error
 	}
 	if !errors.Is(err, windows.ERROR_NO_MORE_FILES) {
 		return "", err
+	}
+	if !found {
+		return "", netcheck.ErrDiscordNotRunning
 	}
 	return proxy, nil
 }

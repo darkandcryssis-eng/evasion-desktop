@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"golang.org/x/net/proxy"
 )
 
 type Step struct {
@@ -55,6 +56,10 @@ func Failure(stage string, err error) (string, string, string) {
 	var host x509.HostnameError
 	var timeout net.Error
 	switch {
+	case stage == "route" && errors.Is(err, ErrDiscordNotRunning):
+		return "discord_not_running", "Discord.exe не запущен", ""
+	case stage == "route" && errors.Is(err, ErrDiscordUnsupported):
+		return "discord_unsupported", "Маршрут Discord.exe не поддерживается на этой платформе", ""
 	case errors.Is(err, context.Canceled):
 		return "cancelled", "Проверка отменена", "Запустите проверку повторно."
 	case errors.As(err, &dns):
@@ -93,16 +98,19 @@ func stageName(id string) string {
 func Check(parent context.Context, endpoint Endpoint) Result {
 	network := defaultProbeNetwork()
 	if endpoint.ID == InstagramWeb.ID {
-		network.route = browserRoute
+		network.route = func(ctx context.Context, target string) (ProxyRoute, error) {
+			address, err := browserRoute(ctx, target)
+			return ProxyRoute{Kind: RouteEvasionProxy, Address: address}, err
+		}
 	}
 	return check(parent, endpoint, network)
 }
 
 // CheckDiscordClient probes the Discord API without falling back from the
 // route selected for Discord.exe.
-func CheckDiscordClient(parent context.Context, route func(context.Context) (string, error)) Result {
+func CheckDiscordClient(parent context.Context, route func(context.Context, string) (ProxyRoute, error)) Result {
 	network := defaultProbeNetwork()
-	network.route = func(ctx context.Context, _ string) (string, error) { return route(ctx) }
+	network.route = route
 	network.requireProxy = true
 	return check(parent, DiscordAPI, network)
 }
@@ -115,7 +123,7 @@ type probeNetwork struct {
 	lookup       func(context.Context, string) ([]net.IPAddr, error)
 	dial         func(context.Context, string, string) (net.Conn, error)
 	tlsConfig    *tls.Config
-	route        func(context.Context, string) (string, error)
+	route        func(context.Context, string) (ProxyRoute, error)
 	requireProxy bool
 }
 
@@ -138,24 +146,24 @@ func check(parent context.Context, endpoint Endpoint, network probeNetwork) Resu
 	target := net.JoinHostPort(endpoint.Host, "443")
 	var raw net.Conn
 	if network.route != nil {
-		var proxy string
+		var route ProxyRoute
 		result.Route = RouteUnknown
 		if !run("route", func() error {
 			var err error
-			proxy, err = network.route(ctx, "https://"+endpoint.Host+endpoint.Path)
+			route, err = network.route(ctx, "https://"+endpoint.Host+endpoint.Path)
 			return err
 		}) {
 			return result
 		}
 		result.Route = RouteDirect
-		if proxy != "" {
-			result.Route = RouteEvasionProxy
+		if route.Address != "" {
+			result.Route = route.Kind
 			var proxyConn net.Conn
 			dialProxy := func() error {
 				dialCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 				defer cancel()
 				var err error
-				proxyConn, err = network.dial(dialCtx, "tcp", proxy)
+				proxyConn, err = network.dial(dialCtx, "tcp", route.Address)
 				return err
 			}
 			var err error
@@ -170,7 +178,7 @@ func check(parent context.Context, endpoint Endpoint, network probeNetwork) Resu
 				var status int
 				var connectErr error
 				ok := run("proxy", func() error {
-					raw, status, connectErr = connectProxy(ctx, proxyConn, target)
+					raw, status, connectErr = connectProbeProxy(ctx, proxyConn, route, target)
 					return connectErr
 				})
 				step := &result.Steps[len(result.Steps)-1]
@@ -284,4 +292,33 @@ func check(parent context.Context, endpoint Endpoint, network probeNetwork) Resu
 		return result
 	}
 	return result
+}
+
+func connectProbeProxy(ctx context.Context, conn net.Conn, route ProxyRoute, target string) (net.Conn, int, error) {
+	switch route.Scheme {
+	case "https":
+		host, _, _ := net.SplitHostPort(route.Address)
+		secure := tls.Client(conn, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+		if err := secure.HandshakeContext(ctx); err != nil {
+			_ = conn.Close()
+			return nil, 0, err
+		}
+		conn = secure
+	case "socks5":
+		dialer, err := proxy.SOCKS5("tcp", route.Address, nil, connectedDialer{conn})
+		if err != nil {
+			_ = conn.Close()
+			return nil, 0, err
+		}
+		tunnel, err := dialer.(proxy.ContextDialer).DialContext(ctx, "tcp", target)
+		return tunnel, 0, err
+	}
+	return connectProxy(ctx, conn, target)
+}
+
+type connectedDialer struct{ conn net.Conn }
+
+func (d connectedDialer) Dial(string, string) (net.Conn, error) { return d.conn, nil }
+func (d connectedDialer) DialContext(context.Context, string, string) (net.Conn, error) {
+	return d.conn, nil
 }

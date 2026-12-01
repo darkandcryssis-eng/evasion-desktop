@@ -25,7 +25,7 @@ func TestDiscordProxyFromArgs(t *testing.T) {
 		args       []string
 		main, fail bool
 	}{
-		{name: "direct", args: []string{"Discord.exe", "--disable-features=DnsOverHttps"}, main: true},
+		{name: "use system settings", args: []string{"Discord.exe", "--disable-features=DnsOverHttps"}, main: true},
 		{name: "proxy", args: []string{"Discord.exe", "--proxy-server=http://" + proxy}, want: proxy, main: true},
 		{name: "child", args: []string{"Discord.exe", "--proxy-server=http://" + proxy, "--type=renderer"}},
 		{name: "other proxy", args: []string{"Discord.exe", "--proxy-server=http://example.com"}, main: true, fail: true},

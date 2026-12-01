@@ -2,6 +2,12 @@
 
 package main
 
-import "context"
+import (
+	"context"
 
-func discordClientProxy(context.Context, string) (string, error) { return "", nil }
+	"github.com/fitting-1c/evasion-ui/internal/netcheck"
+)
+
+func discordClientRoute(context.Context, string, string) (netcheck.ProxyRoute, error) {
+	return netcheck.ProxyRoute{}, netcheck.ErrDiscordUnsupported
+}

@@ -192,7 +192,8 @@ func reportCode(value string) string {
 			}
 		}
 	}
-	if value == "tls_certificate" || value == "cancelled" || value == "mtproto_unavailable" || value == "proxy_eof" {
+	if value == "tls_certificate" || value == "cancelled" || value == "mtproto_unavailable" || value == "proxy_eof" ||
+		value == "discord_not_running" || value == "discord_unsupported" {
 		return value
 	}
 	if len(value) == 8 && value[:5] == "http_" {
@@ -219,7 +220,7 @@ func buildSafeReport(phase string, telegram TelegramState, services []ServiceDia
 		case netcheck.DiscordAPI.ID:
 			v.Route = netcheck.RouteDirect
 		case discordClientDiagnostic:
-			v.Route = allowed(s.Route, netcheck.RouteDirect, netcheck.RouteEvasionProxy, netcheck.RouteUnknown)
+			v.Route = allowed(s.Route, netcheck.RouteDirect, netcheck.RouteEvasionProxy, netcheck.RouteSystemProxy, netcheck.RouteUnknown)
 		}
 		for _, step := range s.Steps {
 			stage := allowed(step.ID, "dns", "tcp", "tls", "https", "gateway", "mtproto", "route", "proxy")

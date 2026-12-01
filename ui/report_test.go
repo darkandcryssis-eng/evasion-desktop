@@ -160,6 +160,22 @@ func TestReportIncludesBothDiscordProbesAndSafeProxyCounts(t *testing.T) {
 	}
 }
 
+func TestReportKeepsDiscordSystemAndUnavailableRoutes(t *testing.T) {
+	for _, tc := range []struct{ route, code string }{
+		{netcheck.RouteSystemProxy, "proxy_ok"},
+		{netcheck.RouteUnknown, "discord_not_running"},
+		{netcheck.RouteUnknown, "discord_unsupported"},
+	} {
+		r := buildSafeReport("running", TelegramState{}, []ServiceDiagnostic{
+			{ID: discordClientDiagnostic, Route: tc.route, Steps: []ServiceStep{{ID: "route", Code: tc.code}}},
+		}, nil)
+		got := r.Services[0]
+		if got.Route != tc.route || got.Steps[0].Code != tc.code {
+			t.Fatalf("route or reason was sanitized: %+v", got)
+		}
+	}
+}
+
 func TestReportKeepsRecentDisconnectsAndSafeRecoveryReason(t *testing.T) {
 	disconnects := make([]TelegramDisconnect, 51)
 	disconnects[0].DC = 5

@@ -31,6 +31,7 @@ func TestDiscordClientProbeStages(t *testing.T) {
 	}{
 		{"direct", RouteDirect, 200, []string{"route_ok", "dns_ok", "tcp_ok", "tls_ok", "https_ok"}},
 		{"proxy", RouteEvasionProxy, 200, []string{"route_ok", "tcp_ok", "proxy_ok", "tls_ok", "https_ok"}},
+		{"system proxy", RouteSystemProxy, 200, []string{"route_ok", "tcp_ok", "proxy_ok", "tls_ok", "https_ok"}},
 		{"proxy unavailable", RouteEvasionProxy, 0, []string{"route_ok", "tcp_error"}},
 		{"CONNECT refused", RouteEvasionProxy, 502, []string{"route_ok", "tcp_ok", "proxy_error"}},
 		{"CONNECT closed", RouteEvasionProxy, 0, []string{"route_ok", "tcp_ok", "proxy_eof"}},
@@ -41,14 +42,14 @@ func TestDiscordClientProbeStages(t *testing.T) {
 			endpoint.Host = "example.com"
 			result := check(context.Background(), endpoint, probeNetwork{
 				requireProxy: true,
-				route: func(context.Context, string) (string, error) {
+				route: func(context.Context, string) (ProxyRoute, error) {
 					switch tc.route {
-					case RouteEvasionProxy:
-						return "proxy", nil
+					case RouteEvasionProxy, RouteSystemProxy:
+						return ProxyRoute{Kind: tc.route, Address: "proxy"}, nil
 					case RouteUnknown:
-						return "", errors.New("cannot read client route")
+						return ProxyRoute{}, errors.New("cannot read client route")
 					default:
-						return "", nil
+						return ProxyRoute{}, nil
 					}
 				},
 				lookup: func(context.Context, string) ([]net.IPAddr, error) {
@@ -114,6 +115,23 @@ func TestDiscordClientProbeStages(t *testing.T) {
 	}
 }
 
+func TestDiscordClientRouteUnavailableStopsBeforeNetwork(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code string
+	}{
+		{ErrDiscordNotRunning, "discord_not_running"},
+		{ErrDiscordUnsupported, "discord_unsupported"},
+	} {
+		result := CheckDiscordClient(context.Background(), func(context.Context, string) (ProxyRoute, error) {
+			return ProxyRoute{}, tc.err
+		})
+		if result.Route != RouteUnknown || len(result.Steps) != 1 || result.Steps[0].Code != tc.code {
+			t.Fatalf("Discord route result: %+v", result)
+		}
+	}
+}
+
 func TestInstagramProbeUsesBrowserRoute(t *testing.T) {
 	for _, tt := range []struct {
 		name, proxy, route, lastStep string
@@ -132,14 +150,14 @@ func TestInstagramProbeUsesBrowserRoute(t *testing.T) {
 			endpoint := InstagramWeb
 			endpoint.Host = "example.com"
 			result := check(context.Background(), endpoint, probeNetwork{
-				route: func(_ context.Context, target string) (string, error) {
+				route: func(_ context.Context, target string) (ProxyRoute, error) {
 					if target != "https://example.com/" {
 						t.Errorf("incorrect PAC input: %s", target)
 					}
 					if tt.routeFails {
-						return "", errors.New("PAC unavailable")
+						return ProxyRoute{}, errors.New("PAC unavailable")
 					}
-					return tt.proxy, nil
+					return ProxyRoute{Kind: RouteEvasionProxy, Address: tt.proxy}, nil
 				},
 				lookup: func(context.Context, string) ([]net.IPAddr, error) {
 					if tt.route == RouteEvasionProxy || tt.routeFails {

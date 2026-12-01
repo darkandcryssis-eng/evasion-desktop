@@ -161,8 +161,8 @@ func (a *App) runServiceDiagnostics() []ServiceDiagnostic {
 	var discordClient ServiceDiagnostic
 	proxy, _ := a.engine.discordProxyAddress()
 	wg.Go(func() {
-		discordClient = serviceView(netcheck.CheckDiscordClient(ctx, func(ctx context.Context) (string, error) {
-			return discordClientProxy(ctx, proxy)
+		discordClient = serviceView(netcheck.CheckDiscordClient(ctx, func(ctx context.Context, target string) (netcheck.ProxyRoute, error) {
+			return discordClientRoute(ctx, proxy, target)
 		}))
 		discordClient.ID = discordClientDiagnostic
 	})

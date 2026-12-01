@@ -13,9 +13,19 @@ import (
 const (
 	RouteDirect         = "direct"
 	RouteEvasionProxy   = "evasion_proxy"
+	RouteSystemProxy    = "system_proxy"
 	RouteDirectFallback = "direct_fallback"
 	RouteUnknown        = "unknown"
 )
+
+var (
+	ErrDiscordNotRunning  = errors.New("Discord.exe is not running")
+	ErrDiscordUnsupported = errors.New("Discord.exe route detection is not supported")
+)
+
+type ProxyRoute struct {
+	Kind, Address, Scheme string
+}
 
 type proxyConn struct {
 	net.Conn
