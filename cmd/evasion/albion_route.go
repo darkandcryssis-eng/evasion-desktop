@@ -99,8 +99,22 @@ func startAlbionRoute(ctx context.Context, dir string, logger *slog.Logger) func
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if err := runAlbionRoute(ctx, dir, nil, logger); err != nil {
-			logger.Warn("маршрут Albion не запущен; основной обход продолжает работать", "err", err)
+		// Замок может временно держать диагностика (albion-watch --warp) или
+		// отдельный albion-route: ждём, пока он освободится, а не сдаёмся.
+		warned := false
+		for ctx.Err() == nil {
+			err := runAlbionRoute(ctx, dir, nil, logger)
+			if !errors.Is(err, enginelock.ErrConflict) {
+				if err != nil {
+					logger.Warn("маршрут Albion не запущен; основной обход продолжает работать", "err", err)
+				}
+				return
+			}
+			if !warned {
+				warned = true
+				logger.Warn("маршрут Albion занят другим процессом evasion; включится сам, когда тот завершится", "err", err)
+			}
+			albionSleep(ctx, albionRouteRetry)
 		}
 	}()
 	return func() { <-done }
