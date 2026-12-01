@@ -16,28 +16,28 @@ import (
 var errDiscordRoute = errors.New("Discord route could not be determined")
 
 func discordClientRoute(ctx context.Context, evasionProxy, target string) (netcheck.ProxyRoute, error) {
-	proxy, err := discordClientProxy(ctx, evasionProxy)
+	route, err := discordLaunchRoute(ctx, evasionProxy)
 	if err != nil {
 		return netcheck.ProxyRoute{}, err
 	}
-	if proxy != "" {
-		return netcheck.ProxyRoute{Kind: netcheck.RouteEvasionProxy, Address: proxy}, nil
+	if route.Kind != "" {
+		return route, nil
 	}
 	return netcheck.WindowsSystemProxy(ctx, target)
 }
 
-func discordClientProxy(ctx context.Context, evasionProxy string) (string, error) {
+func discordLaunchRoute(ctx context.Context, evasionProxy string) (netcheck.ProxyRoute, error) {
 	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
-		return "", err
+		return netcheck.ProxyRoute{}, err
 	}
 	defer windows.CloseHandle(snapshot)
 	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
-	var proxy string
+	var route netcheck.ProxyRoute
 	found := false
 	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return netcheck.ProxyRoute{}, err
 		}
 		if !strings.EqualFold(windows.UTF16ToString(entry.ExeFile[:]), "Discord.exe") {
 			continue
@@ -47,49 +47,59 @@ func discordClientProxy(ctx context.Context, evasionProxy string) (string, error
 			continue // process exited while enumerating
 		}
 		if err != nil {
-			return "", err
+			return netcheck.ProxyRoute{}, err
 		}
-		path, main, err := discordProxyFromArgs(args, evasionProxy)
+		candidate, main, err := discordProxyFromArgs(args, evasionProxy)
 		if err != nil {
-			return "", err
+			return netcheck.ProxyRoute{}, err
 		}
 		if !main {
 			continue
 		}
-		if found && proxy != path {
-			return "", errDiscordRoute
+		if found && route != candidate {
+			return netcheck.ProxyRoute{}, errDiscordRoute
 		}
-		proxy, found = path, true
+		route, found = candidate, true
 	}
 	if !errors.Is(err, windows.ERROR_NO_MORE_FILES) {
-		return "", err
+		return netcheck.ProxyRoute{}, err
 	}
 	if !found {
-		return "", netcheck.ErrDiscordNotRunning
+		return netcheck.ProxyRoute{}, netcheck.ErrDiscordNotRunning
 	}
-	return proxy, nil
+	return route, nil
 }
 
-func discordProxyFromArgs(args []string, evasionProxy string) (string, bool, error) {
+func discordProxyFromArgs(args []string, evasionProxy string) (netcheck.ProxyRoute, bool, error) {
 	if len(args) == 0 {
-		return "", false, errDiscordRoute
+		return netcheck.ProxyRoute{}, false, errDiscordRoute
 	}
 	for _, arg := range args[1:] {
 		if strings.HasPrefix(arg, "--type=") {
-			return "", false, nil
+			return netcheck.ProxyRoute{}, false, nil
 		}
 	}
-	var proxy string
+	for _, arg := range args[1:] {
+		if arg == "--" {
+			break
+		}
+		name, _, _ := strings.Cut(arg, "=")
+		switch strings.ToLower(name) {
+		case "--no-proxy-server", "-no-proxy-server", "/no-proxy-server":
+			return netcheck.ProxyRoute{Kind: netcheck.RouteDirect}, true, nil
+		}
+	}
+	var route netcheck.ProxyRoute
 	for _, arg := range args[1:] {
 		if value, ok := strings.CutPrefix(arg, "--proxy-server="); ok {
 			host, _, err := net.SplitHostPort(evasionProxy)
 			if err != nil || !net.ParseIP(host).IsLoopback() || value != "http://"+evasionProxy {
-				return "", true, errDiscordRoute
+				return netcheck.ProxyRoute{}, true, errDiscordRoute
 			}
-			proxy = evasionProxy
+			route = netcheck.ProxyRoute{Kind: netcheck.RouteEvasionProxy, Address: evasionProxy}
 		}
 	}
-	return proxy, true, nil
+	return route, true, nil
 }
 
 func discordProcessArgs(pid uint32) ([]string, error) {
