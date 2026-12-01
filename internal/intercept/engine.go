@@ -338,6 +338,8 @@ func (e *Engine) Run(ctx context.Context) error {
 
 	received := make(chan receiveEvent, 1)
 	readerDone := make(chan struct{})
+	stopReader := make(chan struct{})
+	defer close(stopReader)
 	go func() {
 		defer close(readerDone)
 		defer close(received)
@@ -346,7 +348,11 @@ func (e *Engine) Run(ctx context.Context) error {
 			if err == nil {
 				pkt = clonePacket(pkt)
 			}
-			received <- receiveEvent{pkt: pkt, err: err}
+			select {
+			case received <- receiveEvent{pkt: pkt, err: err}:
+			case <-stopReader:
+				return
+			}
 			if err != nil {
 				return
 			}
@@ -389,14 +395,8 @@ func (e *Engine) Run(ctx context.Context) error {
 				e.stopAsyncRun(state, received, readerDone, true)
 				return ctx.Err()
 			}
-			if flowID, ok := packetFlowID(event.pkt); ok {
-				state.mu.Lock()
-				if pending := state.active[flowID]; pending != nil {
-					pending.queue = append(pending.queue, clonePacket(event.pkt))
-					state.mu.Unlock()
-					continue
-				}
-				state.mu.Unlock()
+			if state.queuePending(event.pkt) {
+				continue
 			}
 			e.handle(runCtx, event.pkt)
 		case result := <-state.completions:
@@ -504,16 +504,27 @@ func (e *Engine) forwardAllPending(state *asyncRun) {
 }
 
 func (e *Engine) forwardOrQueue(state *asyncRun, pkt capture.Packet) {
-	if flowID, ok := packetFlowID(pkt); ok {
-		state.mu.Lock()
-		if pending := state.active[flowID]; pending != nil {
-			pending.queue = append(pending.queue, clonePacket(pkt))
-			state.mu.Unlock()
-			return
-		}
-		state.mu.Unlock()
+	if !state.queuePending(pkt) {
+		e.forward(pkt)
 	}
-	e.forward(pkt)
+}
+
+func (r *asyncRun) queuePending(pkt capture.Packet) bool {
+	if r.workerCount == 0 {
+		return false
+	}
+	flowID, ok := packetFlowID(pkt)
+	if !ok {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if pending := r.active[flowID]; pending != nil {
+		// The reader already transferred ownership of a copy.
+		pending.queue = append(pending.queue, pkt)
+		return true
+	}
+	return false
 }
 
 func (e *Engine) forwardPending(state *asyncRun, flowID uint64) {

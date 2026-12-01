@@ -330,17 +330,12 @@ func startUDPScan(ctx context.Context, filter string, logger *slog.Logger) (func
 	if err != nil {
 		return nil, err
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
+	stop := startPacketCapture(ctx, handle, func(ctx context.Context) {
 		runUDPScan(ctx, handle, logger)
-	}()
+	})
 	logger.Info("UDP-скан запущен: зайди в голосовой канал Discord (движок обхода работает), затем Ctrl+C",
 		"фильтр", filter)
-	return func() {
-		_ = handle.Close() // разблокирует зависший на приёме Recv
-		<-done
-	}, nil
+	return stop, nil
 }
 
 type voiceTargetKind uint8
@@ -559,15 +554,9 @@ func startVoiceDesync(ctx context.Context, mode voiceMode, observe bool, logger 
 	if err != nil {
 		return nil, false, err
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
+	stop = startPacketCapture(ctx, handle, func(ctx context.Context) {
 		runVoiceDesync(ctx, handle, mode.fool, mode.payload, logger)
-	}()
-	stop = func() {
-		_ = handle.Close() // разблокирует зависший на приёме Recv
-		<-done
-	}
+	})
 	return stop, true, nil
 }
 
@@ -609,6 +598,9 @@ func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Foolin
 	for {
 		pkt, err := conn.Recv()
 		if err != nil {
+			if ctx.Err() == nil {
+				logger.Warn("десинк голоса: ошибка приёма, перехват отключается", "ошибка", err)
+			}
 			// Финальная сводка печатается всегда, даже при нулях: ноль датаграмм
 			// — это ответ (голос не на этих портах / канал не подключался), а не
 			// отсутствие данных.

@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/capture"
@@ -56,7 +57,12 @@ func startQUICBlock(ctx context.Context, cfg *config.Config, domainSet *config.D
 	if err != nil {
 		return nil, nil, false, err
 	}
+	stop, tracker = startQUICCapture(ctx, handle, cfg, domainSet, stateDir, logger)
+	return stop, tracker, true, nil
+}
 
+func startQUICCapture(ctx context.Context, handle quicCapture, cfg *config.Config, domainSet *config.DomainSet, stateDir string, logger *slog.Logger) (stop func(), tracker *quicwatch.Tracker) {
+	watchCtx, cancelWatch := context.WithCancel(ctx)
 	// Сборщик межпакетного ClientHello (общий на цикл): современный Chrome
 	// бьёт постквантовый ClientHello на несколько Initial, и без склейки по
 	// DCID его SNI не достать.
@@ -71,27 +77,25 @@ func startQUICBlock(ctx context.Context, cfg *config.Config, domainSet *config.D
 		watchDone = make(chan struct{})
 		go func() {
 			defer close(watchDone)
-			tracker.Run(ctx, filepath.Join(stateDir, quicFileName), quicWatchInterval, nil)
+			tracker.Run(watchCtx, filepath.Join(stateDir, quicFileName), quicWatchInterval, nil)
 		}()
 	}
 
-	blockDone := make(chan struct{})
-	go func() {
-		defer close(blockDone)
+	stopBlock := startPacketCapture(ctx, handle, func(ctx context.Context) {
+		defer cancelWatch()
 		if cfg.YouTubeQUICMode != nil {
 			runQUICBlock(ctx, handle, domainSet, cfg.QUICMode, reasm, tracker, logger, *cfg.YouTubeQUICMode)
 		} else {
 			runQUICBlock(ctx, handle, domainSet, cfg.QUICMode, reasm, tracker, logger)
 		}
-	}()
+	})
 	stop = func() {
-		_ = handle.Close() // разблокирует зависший на приёме Recv
-		<-blockDone
+		stopBlock()
 		if watchDone != nil {
 			<-watchDone // дождёмся финального снимка QUIC-only
 		}
 	}
-	return stop, tracker, true, nil
+	return stop, tracker
 }
 
 // quicClientHelloHook строит наблюдатель TCP ClientHello для движка перехвата:
@@ -123,6 +127,31 @@ type quicConn interface {
 	Send(capture.Packet) error
 }
 
+type quicCapture interface {
+	quicConn
+	Close() error
+}
+
+// Stop diverting packets when the loop exits, even if its parent is still running.
+func startPacketCapture(ctx context.Context, handle quicCapture, run func(context.Context)) func() {
+	ctx, cancel := context.WithCancel(ctx)
+	closeHandle := sync.OnceFunc(func() { _ = handle.Close() })
+	stopOnCancel := context.AfterFunc(ctx, closeHandle)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer cancel()
+		defer stopOnCancel()
+		defer closeHandle()
+		run(ctx)
+	}()
+	return func() {
+		cancel()
+		closeHandle()
+		<-done
+	}
+}
+
 // quicReportEvery — как часто сводка о блокировке QUIC пишется в журнал.
 //
 // Поштучно писать нельзя: активная вкладка YouTube шлёт десятки QUIC-проб в
@@ -148,6 +177,9 @@ func runQUICBlock(ctx context.Context, conn quicConn, domainSet *config.DomainSe
 		pkt, err := conn.Recv()
 		if err != nil {
 			// Закрытие дескриптора (остановка) или ошибка приёма — выходим.
+			if ctx.Err() == nil {
+				logger.Warn("QUIC: ошибка приёма, перехват отключается", "ошибка", err)
+			}
 
 			if mode == config.QUICDesync {
 				// Нули здесь — ответ: датаграмм_udp443=0 значит QUIC к :443 не

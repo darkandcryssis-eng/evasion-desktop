@@ -1,8 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +18,63 @@ import (
 	"github.com/fitting-1c/evasion/internal/packet"
 	"github.com/fitting-1c/evasion/internal/quic"
 )
+
+type idleQUICCapture struct {
+	closed chan struct{}
+	exited chan struct{}
+}
+
+func (c *idleQUICCapture) Recv() (capture.Packet, error) {
+	select {
+	case <-c.closed:
+	case <-c.exited:
+	}
+	return capture.Packet{}, io.EOF
+}
+
+func (c *idleQUICCapture) Send(capture.Packet) error { return nil }
+func (c *idleQUICCapture) Close() error {
+	close(c.closed)
+	return nil
+}
+
+func TestQUICCaptureStopsWithParentStillRunning(t *testing.T) {
+	for _, mode := range []string{"explicit stop", "receive failure"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			dir := t.TempDir()
+			conn := &idleQUICCapture{closed: make(chan struct{}), exited: make(chan struct{})}
+			cfg := &config.Config{QUICMode: config.QUICBlock}
+			stop, tracker := startQUICCapture(ctx, conn, cfg, domainSetFor(t, "example.com"), dir, slog.New(slog.DiscardHandler))
+			if tracker == nil {
+				t.Fatal("block mode did not start its tracker")
+			}
+			if mode == "receive failure" {
+				close(conn.exited)
+				select {
+				case <-conn.closed:
+				case <-time.After(time.Second):
+					t.Fatal("failed receive left an active capture with no consumer")
+				}
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				stop()
+				stop()
+			}()
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Fatal("stop waited for the parent context")
+			}
+			if _, err := os.Stat(filepath.Join(dir, quicFileName)); err != nil {
+				t.Fatalf("tracker did not flush on stop: %v", err)
+			}
+		})
+	}
+}
 
 // TestQUICDesyncRewritesRadius — в режиме desync QUIC к домену радиуса
 // переписывается: та же длина, суммы верны, сервер по-прежнему читает имя.
