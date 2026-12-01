@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"sync"
+	"time"
 )
 
 const clientFrameBudget = 128 << 20
@@ -45,7 +46,7 @@ func (b *frameBudget) release(size int) {
 	b.mu.Unlock()
 }
 
-func (s *Server) readClientFrame(ctx context.Context, r io.Reader, protocol byte, copies int) clientFrameMsg {
+func (s *Server) readClientFrame(ctx context.Context, r io.Reader, protocol byte, copies int, setDeadline func(time.Time) error) clientFrameMsg {
 	hdr, size, err := readPacketHeader(r, protocol)
 	noop := func() {}
 	if err != nil {
@@ -59,6 +60,13 @@ func (s *Server) readClientFrame(ctx context.Context, r io.Reader, protocol byte
 			return clientFrameMsg{err: err, release: noop}
 		}
 		release = func() { s.frameBudget.release(reserved) }
+		if setDeadline != nil {
+			if err := setDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				release()
+				return clientFrameMsg{err: err, release: noop}
+			}
+			defer setDeadline(time.Time{})
+		}
 	}
 	frame := make([]byte, length)
 	copy(frame, hdr)

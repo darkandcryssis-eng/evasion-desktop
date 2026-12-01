@@ -400,7 +400,7 @@ func (s *Server) serve(client net.Conn) {
 	reader := &cipher.StreamReader{S: h.decrypt, R: client}
 	firstCtx, stopFirst := context.WithTimeout(ctx, 10*time.Second)
 	_ = client.SetReadDeadline(time.Now().Add(10 * time.Second))
-	first := s.readClientFrame(firstCtx, reader, h.protocol, 3)
+	first := s.readClientFrame(firstCtx, reader, h.protocol, 3, nil)
 	stopFirst()
 	_ = client.SetReadDeadline(time.Time{})
 	if first.err != nil {
@@ -455,7 +455,7 @@ func (s *Server) serve(client net.Conn) {
 		defer close(clientDone)
 		defer close(clientCh)
 		for {
-			msg := s.readClientFrame(ctx, reader, h.protocol, 2)
+			msg := s.readClientFrame(ctx, reader, h.protocol, 2, client.SetReadDeadline)
 			select {
 			case clientCh <- msg:
 			case <-ctx.Done():

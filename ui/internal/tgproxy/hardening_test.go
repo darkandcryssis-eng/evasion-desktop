@@ -167,20 +167,27 @@ func TestLargeClientFramesShareBudgetWithoutBlockingSmallFrames(t *testing.T) {
 	binary.LittleEndian.PutUint32(full, maxPacket)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if msg := s.readClientFrame(ctx, bytes.NewReader(full), 0xdd, 3); msg.err != context.Canceled {
+	if msg := s.readClientFrame(ctx, bytes.NewReader(full), 0xdd, 3, nil); msg.err != context.Canceled {
 		t.Fatalf("exhausted budget = %v", msg.err)
 	}
 	small := []byte{4, 0, 0, 0, 1, 2, 3, 4}
-	got := s.readClientFrame(ctx, bytes.NewReader(small), 0xdd, 2)
+	got := s.readClientFrame(ctx, bytes.NewReader(small), 0xdd, 2, nil)
 	defer got.release()
 	if got.err != nil || !bytes.Equal(got.frame, small) {
 		t.Fatalf("small frame under pressure: %x, %v", got.frame, got.err)
 	}
 	s.frameBudget.release(clientFrameBudget)
-	msg := s.readClientFrame(context.Background(), io.MultiReader(bytes.NewReader(full), bytes.NewReader(make([]byte, maxPacket))), 0xdd, 3)
+	var deadlines []time.Time
+	msg := s.readClientFrame(context.Background(), io.MultiReader(bytes.NewReader(full), bytes.NewReader(make([]byte, maxPacket))), 0xdd, 3, func(deadline time.Time) error {
+		deadlines = append(deadlines, deadline)
+		return nil
+	})
 	defer msg.release()
 	if msg.err != nil || len(msg.frame) != 4+maxPacket {
 		t.Fatalf("maximum legal frame: %d, %v", len(msg.frame), msg.err)
+	}
+	if len(deadlines) != 2 || deadlines[0].IsZero() || !deadlines[1].IsZero() {
+		t.Fatalf("large-frame reservation was not time-limited: %v", deadlines)
 	}
 }
 
