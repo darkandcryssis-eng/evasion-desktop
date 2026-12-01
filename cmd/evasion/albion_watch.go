@@ -18,7 +18,9 @@ import (
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/albion"
+	"github.com/fitting-1c/evasion/internal/capture"
 	"github.com/fitting-1c/evasion/internal/gamefilter"
+	"github.com/fitting-1c/evasion/internal/gameproxy"
 	"github.com/fitting-1c/evasion/internal/windivert"
 )
 
@@ -31,10 +33,14 @@ func albionWatchCommand(ctx context.Context, args []string) error {
 	jsonOut := fs.Bool("json", false, "машинно-читаемый вывод")
 	duration := fs.Duration("time", 2*time.Minute, "сколько наблюдать; Ctrl-C завершает раньше")
 	desync := fs.String("desync", "off", "включить на время наблюдения UDP-десинк игрового фильтра: off|gentle|balanced|strong")
+	warp := fs.Bool("warp", false, "вести недоступные регионы через туннель WARP на время наблюдения")
 	var exes gameTargets
 	fs.Var(&exes, "exe", "полный путь к exe клиента, если он не найден сам; можно повторять")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *warp && *desync != "off" {
+		return errors.New("--warp и --desync проверяются по отдельности")
 	}
 	if ok, checked := elevated(); checked && !ok {
 		return errors.New("нужны права администратора: запустите cmd от имени администратора")
@@ -80,6 +86,36 @@ func albionWatchCommand(ctx context.Context, args []string) error {
 	defer cancel()
 	defer context.AfterFunc(watchCtx, closeHandle)()
 
+	owns := func(protocol string, port uint16) bool {
+		return slices.ContainsFunc(*owners.Load(), func(o *gamefilter.Owners) bool { return o.Owns(protocol, port) })
+	}
+	watcher := albion.NewWatcher(owns, albionRegionAddrs(ctx))
+
+	if *warp {
+		o := gamefilter.Options{Mode: "strong", Protocol: "udp", Executables: albionDesyncTargets(images)}
+		if err := o.Validate(); err != nil {
+			return err
+		}
+		fmt.Fprintln(os.Stderr, "Поднимаю туннель WARP…")
+		tn, err := openAlbionWARP(watchCtx, defaultStateDir, newLogger(os.Stderr, false))
+		if err != nil {
+			return fmt.Errorf("WARP недоступен: %w", err)
+		}
+		defer tn.Close()
+		bridge, err := gameproxy.Start(watchCtx, gameproxy.Options{
+			UDP: true, Owner: gamefilter.NewOwners(o), Route: albionTunneled, ListenUDP: tn.ListenUDP,
+			Observe: func(p capture.Packet) {
+				addr, _ := p.Reinject.(windivert.Address)
+				watcher.Add(p.Data, addr.Outbound())
+			},
+		})
+		if err != nil {
+			return err
+		}
+		defer bridge.Close()
+		fmt.Fprintln(os.Stderr, "Туннель готов: Europe и Asia идут через WARP, Americas напрямую.")
+	}
+
 	var filterDone chan error
 	if *desync != "off" {
 		o := gamefilter.Options{Mode: *desync, Protocol: "udp", Executables: albionDesyncTargets(images)}
@@ -117,10 +153,6 @@ func albionWatchCommand(ctx context.Context, args []string) error {
 			}
 		}()
 	}
-	owns := func(protocol string, port uint16) bool {
-		return slices.ContainsFunc(*owners.Load(), func(o *gamefilter.Owners) bool { return o.Owns(protocol, port) })
-	}
-	watcher := albion.NewWatcher(owns, albionRegionAddrs(ctx))
 	fmt.Fprintf(os.Stderr, "Клиент найден, наблюдаю %s. Ctrl-C — закончить и показать итог.\n", *duration)
 	for {
 		pkt, err := handle.Recv()

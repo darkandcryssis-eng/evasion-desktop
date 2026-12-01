@@ -125,7 +125,11 @@ func (w *Watcher) Add(data []byte, outbound bool) {
 				return
 			}
 		}
-		f = &flowState{Flow: Flow{Protocol: protocol, Remote: key.remote.String(), Region: w.regions[addr]}, first: now}
+		region := w.regions[addr]
+		if region == "" {
+			region = RegionOf(addr)
+		}
+		f = &flowState{Flow: Flow{Protocol: protocol, Remote: key.remote.String(), Region: region}, first: now}
 		w.flows[key] = f
 	}
 	if !f.settled && (f.checked.IsZero() || now.Sub(f.checked) >= ownerRecheck) {
