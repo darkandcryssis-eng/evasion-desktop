@@ -26,6 +26,7 @@ type ServiceDiagnostic struct {
 	Summary   string        `json:"summary"`
 	Advice    string        `json:"advice"`
 	CheckedAt string        `json:"checkedAt"`
+	Route     string        `json:"route,omitempty"`
 	Steps     []ServiceStep `json:"steps"`
 }
 type TelegramRoute struct {
@@ -60,7 +61,7 @@ func routeViews(routes []tgproxy.RouteStatus) []TelegramRoute {
 }
 
 func serviceView(r netcheck.Result) ServiceDiagnostic {
-	out := ServiceDiagnostic{ID: r.ID, Name: r.Name, Status: r.Status, Summary: r.Summary, Advice: r.Advice, CheckedAt: r.CheckedAt, Steps: []ServiceStep{}}
+	out := ServiceDiagnostic{ID: r.ID, Name: r.Name, Status: r.Status, Summary: r.Summary, Advice: r.Advice, CheckedAt: r.CheckedAt, Route: r.Route, Steps: []ServiceStep{}}
 	for _, s := range r.Steps {
 		out.Steps = append(out.Steps, ServiceStep{ID: s.ID, Status: s.Status, MS: s.MS, Code: s.Code, Detail: s.Detail, Advice: s.Advice})
 	}

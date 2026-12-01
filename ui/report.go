@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fitting-1c/evasion-ui/internal/netcheck"
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -29,6 +30,7 @@ type reportService struct {
 	Service   string       `json:"service"`
 	Status    string       `json:"status"`
 	CheckedAt string       `json:"checkedAt"`
+	Route     string       `json:"route,omitempty"`
 	Steps     []reportStep `json:"steps"`
 }
 type reportRoute struct {
@@ -147,7 +149,7 @@ func reportCode(value string) string {
 	if value == "" {
 		return ""
 	}
-	for _, stage := range []string{"dns", "tcp", "tls", "https", "gateway", "mtproto", "channel"} {
+	for _, stage := range []string{"dns", "tcp", "tls", "https", "gateway", "mtproto", "channel", "route", "proxy"} {
 		for _, suffix := range []string{"_ok", "_timeout", "_error"} {
 			if value == stage+suffix {
 				return value
@@ -169,13 +171,16 @@ func reportCode(value string) string {
 func buildSafeReport(phase string, telegram TelegramState, services []ServiceDiagnostic, routes []TelegramRoute, drivers ...driverDiagnostic) safeReport {
 	r := safeReport{Schema: 1, GeneratedAt: time.Now().UTC().Format(time.RFC3339Nano), Platform: runtime.GOOS + "/" + runtime.GOARCH, EnginePhase: allowed(phase, "stopped", "starting", "running", "stopping", "failed"), Services: []reportService{}, Routes: []reportRoute{}, Telegram: reportTraffic{Running: telegram.Running, Active: telegram.Active, Connections: telegram.Connections, BytesUp: telegram.BytesUp, BytesDown: telegram.BytesDown, Failures: telegram.Failures, Switches: telegram.Switches, Rejected: telegram.Rejected, Speeds: []SpeedSample{}}}
 	for _, s := range services {
-		id := allowed(s.ID, "telegram", "telegram-web", "discord-api", "discord-gateway")
+		id := allowed(s.ID, "telegram", "telegram-web", "discord-api", "discord-gateway", "instagram-web")
 		if id == "unknown" {
 			continue
 		}
 		v := reportService{Service: id, Status: allowed(s.Status, "ok", "fail"), CheckedAt: reportTime(s.CheckedAt), Steps: []reportStep{}}
+		if id == netcheck.InstagramWeb.ID && s.Route != "" {
+			v.Route = allowed(s.Route, netcheck.RouteDirect, netcheck.RouteEvasionProxy, netcheck.RouteDirectFallback, netcheck.RouteUnknown)
+		}
 		for _, step := range s.Steps {
-			v.Steps = append(v.Steps, reportStep{Stage: allowed(step.ID, "dns", "tcp", "tls", "https", "gateway", "mtproto"), Status: allowed(step.Status, "ok", "fail"), Code: reportCode(step.Code), MS: max(0, step.MS)})
+			v.Steps = append(v.Steps, reportStep{Stage: allowed(step.ID, "dns", "tcp", "tls", "https", "gateway", "mtproto", "route", "proxy"), Status: allowed(step.Status, "ok", "fail"), Code: reportCode(step.Code), MS: max(0, step.MS)})
 		}
 		r.Services = append(r.Services, v)
 	}

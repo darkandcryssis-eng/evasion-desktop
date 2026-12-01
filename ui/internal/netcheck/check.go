@@ -31,6 +31,7 @@ type Result struct {
 	Summary   string `json:"summary"`
 	Advice    string `json:"advice"`
 	CheckedAt string `json:"checkedAt"`
+	Route     string `json:"route,omitempty"`
 	Steps     []Step `json:"steps"`
 }
 
@@ -43,8 +44,6 @@ var DiscordAPI = Endpoint{ID: "discord-api", Name: "Discord · API", Host: "disc
 var DiscordGateway = Endpoint{ID: "discord-gateway", Name: "Discord · события", Host: "gateway.discord.gg", Path: "/?v=10&encoding=json", Gateway: true}
 var TelegramWeb = Endpoint{ID: "telegram-web", Name: "Telegram · веб-доступ", Host: "web.telegram.org", Path: "/"}
 
-// InstagramWeb идёт через hosts-подмену transport_fallback: системный резолвер
-// читает hosts, поэтому проверка видит тот же адрес, что и браузер.
 var InstagramWeb = Endpoint{ID: "instagram-web", Name: "Instagram · веб", Host: "www.instagram.com", Path: "/"}
 
 func Failure(stage string, err error) (string, string, string) {
@@ -74,6 +73,10 @@ func stageName(id string) string {
 		return "DNS"
 	case "tcp":
 		return "TCP"
+	case "route":
+		return "маршрут браузера"
+	case "proxy":
+		return "прокси"
 	case "tls":
 		return "TLS"
 	case "https":
@@ -87,13 +90,18 @@ func stageName(id string) string {
 
 // Check validates public endpoints without credentials, cookies or account access.
 func Check(parent context.Context, endpoint Endpoint) Result {
-	return check(parent, endpoint, probeNetwork{lookup: net.DefaultResolver.LookupIPAddr, dial: (&net.Dialer{}).DialContext, tlsConfig: &tls.Config{MinVersion: tls.VersionTLS12}})
+	network := probeNetwork{lookup: net.DefaultResolver.LookupIPAddr, dial: (&net.Dialer{}).DialContext, tlsConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
+	if endpoint.ID == InstagramWeb.ID {
+		network.route = browserRoute
+	}
+	return check(parent, endpoint, network)
 }
 
 type probeNetwork struct {
 	lookup    func(context.Context, string) ([]net.IPAddr, error)
 	dial      func(context.Context, string, string) (net.Conn, error)
 	tlsConfig *tls.Config
+	route     func(context.Context, string) (string, error)
 }
 
 func check(parent context.Context, endpoint Endpoint, network probeNetwork) Result {
@@ -112,16 +120,50 @@ func check(parent context.Context, endpoint Endpoint, network probeNetwork) Resu
 		result.Steps = append(result.Steps, step)
 		return err == nil
 	}
-	if !run("dns", func() error { _, err := network.lookup(ctx, endpoint.Host); return err }) {
-		return result
-	}
+	target := net.JoinHostPort(endpoint.Host, "443")
 	var raw net.Conn
-	if !run("tcp", func() error {
-		var err error
-		raw, err = network.dial(ctx, "tcp", net.JoinHostPort(endpoint.Host, "443"))
-		return err
-	}) {
-		return result
+	if network.route != nil {
+		var proxy string
+		result.Route = RouteUnknown
+		if !run("route", func() error {
+			var err error
+			proxy, err = network.route(ctx, "https://"+endpoint.Host+endpoint.Path)
+			return err
+		}) {
+			return result
+		}
+		result.Route = RouteDirect
+		if proxy != "" {
+			result.Route = RouteEvasionProxy
+			// PAC: PROXY ...; DIRECT. Like the browser, retry directly if
+			// the local proxy cannot be reached, not if the origin fails TLS.
+			dialCtx, cancelDial := context.WithTimeout(ctx, 3*time.Second)
+			proxyConn, err := network.dial(dialCtx, "tcp", proxy)
+			cancelDial()
+			if err == nil {
+				if !run("proxy", func() error {
+					var err error
+					raw, err = connectProxy(ctx, proxyConn, target)
+					return err
+				}) {
+					return result
+				}
+			} else {
+				result.Route = RouteDirectFallback
+			}
+		}
+	}
+	if raw == nil {
+		if !run("dns", func() error { _, err := network.lookup(ctx, endpoint.Host); return err }) {
+			return result
+		}
+		if !run("tcp", func() error {
+			var err error
+			raw, err = network.dial(ctx, "tcp", target)
+			return err
+		}) {
+			return result
+		}
 	}
 	defer raw.Close()
 	tlsConfig := network.tlsConfig.Clone()

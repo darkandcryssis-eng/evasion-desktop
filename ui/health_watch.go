@@ -135,10 +135,14 @@ func healthCheckFailed(r netcheck.Result) string {
 		return ""
 	}
 	last := r.Steps[len(r.Steps)-1]
-	if strings.HasPrefix(last.Code, "http_") {
+	if r.Route == netcheck.RouteUnknown || strings.HasPrefix(last.Code, "http_") {
 		return ""
 	}
-	return strings.ToUpper(last.ID) + ": " + last.Code + " — " + last.Detail
+	detail := strings.ToUpper(last.ID) + ": " + last.Code + " — " + last.Detail
+	if r.Route != "" {
+		detail += " (маршрут: " + r.Route + ")"
+	}
+	return detail
 }
 
 // youtubeHealthyGrace — сколько после последней успешной проверки YouTube

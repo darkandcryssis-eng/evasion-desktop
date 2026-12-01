@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fitting-1c/evasion-ui/internal/netcheck"
 	"github.com/fitting-1c/evasion-ui/internal/tgproxy"
 )
 
@@ -68,6 +69,30 @@ func TestReportPreservesUsefulAllowlistedData(t *testing.T) {
 	}
 }
 
+func TestReportPreservesInstagramProbeSteps(t *testing.T) {
+	const stamp = "2026-12-01T13:03:36Z"
+	r := buildSafeReport("running", TelegramState{}, []ServiceDiagnostic{{
+		ID: netcheck.InstagramWeb.ID, Status: "fail", CheckedAt: stamp,
+		Steps: []ServiceStep{
+			{ID: "dns", Status: "ok", Code: "dns_ok", MS: 3},
+			{ID: "tcp", Status: "ok", Code: "tcp_ok", MS: 49},
+			{ID: "tls", Status: "fail", Code: "tls_error", MS: 52},
+		},
+	}}, nil)
+	want := []reportStep{
+		{Stage: "dns", Status: "ok", Code: "dns_ok", MS: 3},
+		{Stage: "tcp", Status: "ok", Code: "tcp_ok", MS: 49},
+		{Stage: "tls", Status: "fail", Code: "tls_error", MS: 52},
+	}
+	if len(r.Services) != 1 {
+		t.Fatalf("want one Instagram probe, got %+v", r.Services)
+	}
+	got := r.Services[0]
+	if got.Service != "instagram-web" || got.Status != "fail" || got.CheckedAt != stamp || !slices.Equal(got.Steps, want) {
+		t.Fatalf("incorrect Instagram probe: %+v", got)
+	}
+}
+
 func TestReportPreservesMediaDeliveryWithoutRouteAddresses(t *testing.T) {
 	r := buildSafeReport("running", TelegramState{Disconnects: []TelegramDisconnect{
 		{DC: 2, Media: true, Stage: "relay_read", Transport: "relay_ws", BytesDown: 8192},
@@ -83,6 +108,22 @@ func TestReportPreservesMediaDeliveryWithoutRouteAddresses(t *testing.T) {
 	b, err := json.Marshal(r)
 	if err != nil || strings.Contains(string(b), "private-host") {
 		t.Fatalf("unsafe diagnostic report: err=%v", err)
+	}
+}
+
+func TestReportIncludesOnlySafeInstagramRoute(t *testing.T) {
+	for _, route := range []string{netcheck.RouteEvasionProxy, "127.0.0.1:17657"} {
+		r := buildSafeReport("running", TelegramState{}, []ServiceDiagnostic{serviceView(netcheck.Result{
+			ID: netcheck.InstagramWeb.ID, Route: route, Status: "fail",
+			Steps: []netcheck.Step{{ID: "proxy", Status: "fail", Code: "proxy_timeout"}},
+		})}, nil)
+		want := netcheck.RouteUnknown
+		if route == netcheck.RouteEvasionProxy {
+			want = route
+		}
+		if got := r.Services[0]; got.Route != want || got.Steps[0].Stage != "proxy" || got.Steps[0].Code != "proxy_timeout" {
+			t.Fatalf("incorrect route or stage: %+v", got)
+		}
 	}
 }
 
