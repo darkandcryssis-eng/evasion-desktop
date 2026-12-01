@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// После обновления Evasion начинает с чистого листа: папка данных
+// При обычном запуске другой версии Evasion начинает с чистого листа: папка данных
 // (%LOCALAPPDATA%\Evasion) очищается от всего, что прошлая версия выучила и
 // накопила — выбранные способы обхода, ротации, кэши маршрутов, журналы, старый
 // config.json, игровая копия движка. Остаются только настройки пользователя и
@@ -68,7 +68,7 @@ func cleanStartupData(dir, version, exe string, args []string) bool {
 	if exe != "" {
 		if stage := updateReadyDir(exe, args, ""); stage != "" {
 			if info, err := os.Lstat(stage); err == nil && info.IsDir() {
-				// The candidate may still roll back. Migrate on its next ordinary launch.
+				// The candidate may still roll back. The watcher records the accepted version.
 				return false
 			}
 		}
@@ -113,10 +113,27 @@ func cleanDataAfterUpdate(dir, version, exe string) bool {
 			}
 		}
 	}
-	if err := os.MkdirAll(dir, 0o755); err == nil {
-		_ = os.WriteFile(marker, []byte(version+"\n"), 0o644)
-	}
+	_ = writeInstalledVersion(dir, version)
 	return true
+}
+
+func writeInstalledVersion(dir, version string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, "installed-version-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.WriteString(version + "\n")
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), filepath.Join(dir, installedVersionFile))
 }
 
 func isInstalledExecutable(dir, name, exe string) bool {

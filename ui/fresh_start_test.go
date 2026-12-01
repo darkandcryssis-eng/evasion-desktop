@@ -83,3 +83,27 @@ func TestPendingUpdateDoesNotWipePreviousConfiguration(t *testing.T) {
 		t.Fatal("ordinary launch did not migrate")
 	}
 }
+
+func TestVerifiedUpdateDoesNotWipeNewRoutingStateOnRestart(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeInstalledVersion(dir, "0.1.69"); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(dir, "state")
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	routes := filepath.Join(state, "rtctrack.json")
+	if err := os.WriteFile(routes, []byte("new routing state"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeInstalledVersion(dir, "0.1.70"); err != nil {
+		t.Fatal(err)
+	}
+	if cleanStartupData(dir, "0.1.70", "", nil) {
+		t.Fatal("restart purged the state of a verified update")
+	}
+	if b, err := os.ReadFile(routes); err != nil || string(b) != "new routing state" {
+		t.Fatalf("routing state = %q (%v)", b, err)
+	}
+}

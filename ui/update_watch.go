@@ -142,7 +142,15 @@ func watchUpdatedCopy(old string, args []string) error {
 		resumeArgs = append(resumeArgs, resume.arg())
 	}
 	candidateArgs := append([]string{args[1]}, resumeArgs...)
-	return finishWatchedUpdate(old, exe, resumeArgs, verifyUpdatedCopy(exe, dir, candidateArgs), launchUpdatedCopy)
+	failure := verifyUpdatedCopy(exe, dir, candidateArgs)
+	if failure == nil {
+		_, version, _ := strings.Cut(args[1], ":")
+		// The running candidate may already have saved new routing state.
+		if err := writeInstalledVersion(dataDir(), version); err != nil {
+			return err
+		}
+	}
+	return finishWatchedUpdate(old, exe, resumeArgs, failure, launchUpdatedCopy)
 }
 
 func finishWatchedUpdate(old, exe string, args []string, failure error, launch func(string, ...string) error) error {
