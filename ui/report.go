@@ -169,7 +169,7 @@ func reportCode(value string) string {
 func buildSafeReport(phase string, telegram TelegramState, services []ServiceDiagnostic, routes []TelegramRoute, drivers ...driverDiagnostic) safeReport {
 	r := safeReport{Schema: 1, GeneratedAt: time.Now().UTC().Format(time.RFC3339Nano), Platform: runtime.GOOS + "/" + runtime.GOARCH, EnginePhase: allowed(phase, "stopped", "starting", "running", "stopping", "failed"), Services: []reportService{}, Routes: []reportRoute{}, Telegram: reportTraffic{Running: telegram.Running, Active: telegram.Active, Connections: telegram.Connections, BytesUp: telegram.BytesUp, BytesDown: telegram.BytesDown, Failures: telegram.Failures, Switches: telegram.Switches, Rejected: telegram.Rejected, Speeds: []SpeedSample{}}}
 	for _, s := range services {
-		id := allowed(s.ID, "telegram", "telegram-web", "discord-api", "discord-gateway")
+		id := allowed(s.ID, "telegram", "telegram-web", "discord-api", "discord-gateway", "instagram-web")
 		if id == "unknown" {
 			continue
 		}

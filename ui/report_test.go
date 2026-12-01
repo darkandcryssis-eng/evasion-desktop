@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fitting-1c/evasion-ui/internal/netcheck"
 	"github.com/fitting-1c/evasion-ui/internal/tgproxy"
 )
 
@@ -65,6 +66,30 @@ func TestReportPreservesUsefulAllowlistedData(t *testing.T) {
 	b, err := os.ReadFile(path)
 	if err != nil || !json.Valid(b) {
 		t.Fatal("invalid report", err)
+	}
+}
+
+func TestReportPreservesInstagramProbeSteps(t *testing.T) {
+	const stamp = "2026-12-01T13:03:36Z"
+	r := buildSafeReport("running", TelegramState{}, []ServiceDiagnostic{{
+		ID: netcheck.InstagramWeb.ID, Status: "fail", CheckedAt: stamp,
+		Steps: []ServiceStep{
+			{ID: "dns", Status: "ok", Code: "dns_ok", MS: 3},
+			{ID: "tcp", Status: "ok", Code: "tcp_ok", MS: 49},
+			{ID: "tls", Status: "fail", Code: "tls_error", MS: 52},
+		},
+	}}, nil)
+	want := []reportStep{
+		{Stage: "dns", Status: "ok", Code: "dns_ok", MS: 3},
+		{Stage: "tcp", Status: "ok", Code: "tcp_ok", MS: 49},
+		{Stage: "tls", Status: "fail", Code: "tls_error", MS: 52},
+	}
+	if len(r.Services) != 1 {
+		t.Fatalf("want one Instagram probe, got %+v", r.Services)
+	}
+	got := r.Services[0]
+	if got.Service != "instagram-web" || got.Status != "fail" || got.CheckedAt != stamp || !slices.Equal(got.Steps, want) {
+		t.Fatalf("incorrect Instagram probe: %+v", got)
 	}
 }
 
