@@ -140,13 +140,13 @@ func migrateReportBudget(db *sql.DB) error {
 		INSERT INTO migrations VALUES ('report-budget');`); err != nil {
 		return err
 	}
-	if err := pruneReportBudget(context.Background(), tx, maxStoredReports, maxStoredBytes); err != nil {
+	if err := pruneReportBudget(context.Background(), tx, maxStoredReports, maxStoredBytes, 0); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func pruneReportBudget(ctx context.Context, tx *sql.Tx, maxRows, maxBytes int) error {
+func pruneReportBudget(ctx context.Context, tx *sql.Tx, maxRows, maxBytes int, keepID int64) error {
 	for {
 		var rows, bytes int
 		if err := tx.QueryRowContext(ctx, "SELECT rows, bytes FROM report_budget WHERE id=1").Scan(&rows, &bytes); err != nil {
@@ -156,14 +156,15 @@ func pruneReportBudget(ctx context.Context, tx *sql.Tx, maxRows, maxBytes int) e
 			return nil
 		}
 		result, err := tx.ExecContext(ctx, `WITH oldest AS (
-			SELECT id, received, size_bytes, link_id <> '' AS signed FROM reports ORDER BY signed, received, id LIMIT ?
+			SELECT id, received, size_bytes, link_id <> '' AS signed FROM reports
+			WHERE id <> ? ORDER BY signed, received, id LIMIT ?
 		), running AS (
 			SELECT id, row_number() OVER (ORDER BY signed, received, id) AS n,
 				sum(size_bytes) OVER (ORDER BY signed, received, id ROWS UNBOUNDED PRECEDING) - size_bytes AS previous_bytes
 			FROM oldest
 		)
 		DELETE FROM reports WHERE id IN (SELECT id FROM running WHERE n <= ? OR previous_bytes < ?)`,
-			min(4096, max(128, rows-maxRows)), rows-maxRows, bytes-maxBytes)
+			keepID, min(4096, max(128, rows-maxRows)), rows-maxRows, bytes-maxBytes)
 		if err != nil {
 			return err
 		}
@@ -320,7 +321,7 @@ func (r *relay) persistReport(ctx context.Context, rep *Report, fp string, now t
 			return 0, err
 		}
 	}
-	if err := pruneReportBudget(ctx, tx, maxStoredReports, maxStoredBytes); err != nil {
+	if err := pruneReportBudget(ctx, tx, maxStoredReports, maxStoredBytes, id); err != nil {
 		return 0, err
 	}
 	return id, tx.Commit()
