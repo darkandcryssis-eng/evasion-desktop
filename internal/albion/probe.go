@@ -8,6 +8,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -15,7 +16,7 @@ import (
 const (
 	VerdictOpen       = "open"        // вход отвечает, пакеты не теряются
 	VerdictThrottled  = "throttled"   // вход отвечает, дальше пакеты пропадают
-	VerdictUDPBlocked = "udp_blocked" // UDP молчит, TCP до того же адреса проходит
+	VerdictUDPBlocked = "udp_blocked" // UDP молчит, по TCP тот же адрес отвечает
 	VerdictBlocked    = "blocked"     // молчат и UDP, и TCP, при этом другой регион отвечает
 	VerdictUnknown    = "unknown"     // не ответил ни один регион: сравнивать не с чем
 )
@@ -76,7 +77,9 @@ type UDPResult struct {
 }
 
 type TCPResult struct {
-	Open      bool   `json:"open"`
+	Open bool `json:"open"`
+	// Refused: порт закрыт, но адрес ответил отказом, то есть пакеты до него доходят.
+	Refused   bool   `json:"refused"`
 	RTTMillis int64  `json:"rttMs"`
 	Error     string `json:"error,omitempty"`
 }
@@ -148,7 +151,7 @@ func probeTCP(ctx context.Context, addr string, o Options) TCPResult {
 	start := time.Now()
 	c, err := o.Dial(dctx, "tcp4", addr)
 	if err != nil {
-		return TCPResult{Error: shortError(err)}
+		return TCPResult{Refused: refused(err), Error: shortError(err)}
 	}
 	_ = c.Close()
 	return TCPResult{Open: true, RTTMillis: time.Since(start).Milliseconds()}
@@ -234,6 +237,12 @@ func probeUDP(ctx context.Context, addr string, o Options) UDPResult {
 	return res
 }
 
+// refused: на Windows отказ приходит кодом WSAECONNREFUSED (10061).
+func refused(err error) bool {
+	var errno syscall.Errno
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.As(err, &errno) && errno == 10061
+}
+
 func shortError(err error) string {
 	var ne net.Error
 	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout() {
@@ -251,7 +260,7 @@ func shortError(err error) string {
 func Classify(results []Result) {
 	reachable := false
 	for _, r := range results {
-		reachable = reachable || r.UDP.Handshake || r.TCP.Open
+		reachable = reachable || r.UDP.Handshake || r.TCP.Open || r.TCP.Refused
 	}
 	for i := range results {
 		r := &results[i]
@@ -260,7 +269,7 @@ func Classify(results []Result) {
 			r.Verdict, r.Advice = VerdictOpen, "регион доступен напрямую"
 		case r.UDP.Handshake:
 			r.Verdict, r.Advice = VerdictThrottled, "вход проходит, дальше пакеты теряются: нужен UDP-десинк"
-		case r.TCP.Open:
+		case r.TCP.Open || r.TCP.Refused:
 			r.Verdict, r.Advice = VerdictUDPBlocked, "адрес доступен, режется UDP: нужен UDP-десинк"
 		case reachable:
 			r.Verdict, r.Advice = VerdictBlocked, "адрес не отвечает ни по UDP, ни по TCP: нужен маршрут через туннель"

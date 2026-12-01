@@ -81,7 +81,6 @@ func TestProbeRegion(t *testing.T) {
 		"open":        {true, 4, false, VerdictOpen},
 		"throttled":   {true, 1, false, VerdictThrottled},
 		"udp blocked": {false, 0, true, VerdictUDPBlocked},
-		"silent":      {false, 0, false, VerdictUnknown},
 	} {
 		t.Run(name, func(t *testing.T) {
 			o := testOptions(fakeLogin(t, tc.handshake, tc.pings), tcpPort(t, tc.tcp))
@@ -96,11 +95,25 @@ func TestProbeRegion(t *testing.T) {
 	}
 }
 
+func TestRefusedTCPMeansAddressIsReachable(t *testing.T) {
+	region := Region{ID: "test", LoginHost: "login.test", KnownIP: "127.0.0.1"}
+	o := testOptions(fakeLogin(t, false, 0), tcpPort(t, false))
+	got := Check(context.Background(), []Region{region}, o)[0]
+	if !got.TCP.Refused || got.TCP.Open || got.Verdict != VerdictUDPBlocked {
+		t.Fatalf("got %+v", got)
+	}
+}
+
 func TestSilentRegionIsBlockedOnlyNextToReachableOne(t *testing.T) {
 	results := []Result{{UDP: UDPResult{Handshake: true, PingsSent: 8, PingsAcked: 8}}, {}}
 	Classify(results)
 	if results[0].Verdict != VerdictOpen || results[1].Verdict != VerdictBlocked {
 		t.Fatalf("got %s, %s", results[0].Verdict, results[1].Verdict)
+	}
+	alone := []Result{{}}
+	Classify(alone)
+	if alone[0].Verdict != VerdictUnknown {
+		t.Fatalf("got %s", alone[0].Verdict)
 	}
 }
 
