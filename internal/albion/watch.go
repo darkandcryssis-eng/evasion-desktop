@@ -21,7 +21,7 @@ const (
 	ownerGrace    = 3 * time.Second
 	ownerRecheck  = 150 * time.Millisecond
 	watchFlowCap  = 8192
-	sampleBytes   = 48
+	sampleBytes   = 96
 	silentPackets = 3
 )
 
