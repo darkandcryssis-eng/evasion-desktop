@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -29,6 +30,7 @@ func albionWatchCommand(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("albion-watch", flag.ContinueOnError)
 	jsonOut := fs.Bool("json", false, "машинно-читаемый вывод")
 	duration := fs.Duration("time", 2*time.Minute, "сколько наблюдать; Ctrl-C завершает раньше")
+	desync := fs.String("desync", "off", "включить на время наблюдения UDP-десинк игрового фильтра: off|gentle|balanced|strong")
 	var exes gameTargets
 	fs.Var(&exes, "exe", "полный путь к exe клиента, если он не найден сам; можно повторять")
 	if err := fs.Parse(args); err != nil {
@@ -78,6 +80,22 @@ func albionWatchCommand(ctx context.Context, args []string) error {
 	defer cancel()
 	defer context.AfterFunc(watchCtx, closeHandle)()
 
+	var filterDone chan error
+	if *desync != "off" {
+		o := gamefilter.Options{Mode: *desync, Protocol: "udp", Executables: albionDesyncTargets(images)}
+		if err := o.Validate(); err != nil {
+			return err
+		}
+		filterDone = make(chan error, 1)
+		go func() {
+			err := runGamesOnly(watchCtx, o, false, newLogger(os.Stderr, false), false)
+			if err != nil {
+				closeHandle()
+			}
+			filterDone <- err
+		}()
+	}
+
 	// Загрузчик BattlEye стартует раньше самой игры, поэтому список процессов
 	// клиента пополняется всё время наблюдения.
 	var clientsMu sync.Mutex
@@ -112,6 +130,16 @@ func albionWatchCommand(ctx context.Context, args []string) error {
 		addr, _ := pkt.Reinject.(windivert.Address)
 		watcher.Add(pkt.Data, addr.Outbound())
 	}
+	if filterDone != nil {
+		stopped := watchCtx.Err() != nil
+		cancel()
+		if err := <-filterDone; err != nil {
+			return fmt.Errorf("десинк не включился: %w", err)
+		}
+		if !stopped {
+			return errors.New("наблюдение остановилось: проверьте драйвер WinDivert и повторите запуск")
+		}
+	}
 	if watchCtx.Err() == nil {
 		return errors.New("наблюдение остановилось: проверьте драйвер WinDivert и повторите запуск")
 	}
@@ -128,6 +156,18 @@ func albionWatchCommand(ctx context.Context, args []string) error {
 	}
 	printAlbionWatch(os.Stdout, flows)
 	return nil
+}
+
+// albionDesyncTargets добавляет к найденным процессам оба exe клиента из той же
+// папки: игра стартует позже загрузчика BattlEye, а фильтру нужен полный список сразу.
+func albionDesyncTargets(images []string) []string {
+	out := append([]string{}, images...)
+	for _, image := range images {
+		for _, name := range albion.ClientExecutables() {
+			out = mergeImages(out, []string{filepath.Join(filepath.Dir(image), name)})
+		}
+	}
+	return out
 }
 
 func mergeImages(known, found []string) []string {
