@@ -3,10 +3,8 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/netip"
-	"time"
 
 	"github.com/fitting-1c/evasion/internal/albion"
 	"github.com/fitting-1c/evasion/internal/tunnel"
@@ -19,21 +17,15 @@ func albionTunneled(addr netip.Addr) bool {
 	return region != "" && region != albion.Regions()[0].ID
 }
 
-// openAlbionWARP поднимает туннель WARP и проверяет, что через него ходит UDP:
-// игре нужен именно он, одного рукопожатия WireGuard мало.
+// openAlbionWARP поднимает WARP для игрового UDP. Порт считается рабочим,
+// только если через него проходит двусторонний UDP, а не одно рукопожатие:
+// иначе перебор остановился бы на порту, который игру не пропускает.
 func openAlbionWARP(ctx context.Context, dir string, logger *slog.Logger) (*tunnel.Tunnel, error) {
 	lastErr := errors.New("туннель WARP не поднялся")
 	for _, obfs := range append([]tunnel.Obfuscation{{}}, tunnel.WARPObfuscationProfiles...) {
-		tn, err := openWARPTunnelFile(ctx, dir, warpStateFile, warpPortWait, warpReserveBatch, obfs, false, false, nil, logger)
+		tn, err := openWARPTunnelFile(ctx, dir, warpStateFile, warpPortWait, warpReserveBatch, obfs, false, false, true, nil, logger)
 		if err == nil {
-			probe, cancel := context.WithTimeout(ctx, 5*time.Second)
-			err = tn.ProbeUDP(probe)
-			cancel()
-			if err == nil {
-				return tn, nil
-			}
-			_ = tn.Close()
-			err = fmt.Errorf("туннель поднят, но UDP через него не проходит: %w", err)
+			return tn, nil
 		}
 		lastErr = err
 		if ctx.Err() != nil {

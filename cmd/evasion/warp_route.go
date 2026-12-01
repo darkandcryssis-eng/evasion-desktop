@@ -413,7 +413,7 @@ func openWARP(ctx context.Context, dir string, logger *slog.Logger) (warpDialer,
 	}
 	var lastErr error
 	for _, obfs := range profiles {
-		tn, err := openWARPTunnelFile(ctx, dir, warpStateFile, warpPortWait, warpReserveBatch, obfs, false, false, nil, logger)
+		tn, err := openWARPTunnelFile(ctx, dir, warpStateFile, warpPortWait, warpReserveBatch, obfs, false, false, false, nil, logger)
 		if err == nil {
 			if data, err := json.Marshal(struct{ Name string }{obfs.Name}); err == nil {
 				_ = os.WriteFile(filepath.Join(dir, warpReserveObfsFile), data, 0o644)
@@ -429,7 +429,7 @@ func openWARP(ctx context.Context, dir string, logger *slog.Logger) (warpDialer,
 	return nil, lastErr
 }
 
-func openWARPTunnelFile(ctx context.Context, dir, stateFile string, portWait time.Duration, parallelBatch int, obfs tunnel.Obfuscation, multiHost, retryDiscovery bool, exclude map[string]struct{}, logger *slog.Logger) (*tunnel.Tunnel, error) {
+func openWARPTunnelFile(ctx context.Context, dir, stateFile string, portWait time.Duration, parallelBatch int, obfs tunnel.Obfuscation, multiHost, retryDiscovery, verifyUDP bool, exclude map[string]struct{}, logger *slog.Logger) (*tunnel.Tunnel, error) {
 	path := filepath.Join(dir, stateFile)
 	acc, err := loadWARPAccount(path)
 	if err != nil {
@@ -457,7 +457,7 @@ func openWARPTunnelFile(ctx context.Context, dir, stateFile string, portWait tim
 	}
 	started := time.Now()
 	quiet := slog.New(slog.DiscardHandler)
-	opts := tunnel.Options{Account: acc, Logger: quiet, Obfuscation: obfs, VerifyUDP: multiHost}
+	opts := tunnel.Options{Account: acc, Logger: quiet, Obfuscation: obfs, VerifyUDP: multiHost || verifyUDP}
 	var tn *tunnel.Tunnel
 	if multiHost {
 		endpoints := telegramWARPDiscoveryEndpoints(acc.PeerEndpoint, exclude, retryDiscovery)
