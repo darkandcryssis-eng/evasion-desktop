@@ -4,7 +4,7 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { ClipboardSetText } from "../../wailsjs/runtime/runtime";
 import {
   api, type AppState, type CustomIPs, type DiagnosticItem, type DiagnosticTone, type DoctorCheck, type ErrorReportsState, type GameFilterSettings, type GameFilterView,
-  type NetworkTuningView, type ServiceDiagnostic, type SpeedSample, type TargetGroup, type TelegramRoute, type TelegramState,
+  type NetworkTuningView, type ReportTelegramState, type ServiceDiagnostic, type SpeedSample, type TargetGroup, type TelegramRoute, type TelegramState,
 } from "../api";
 import { loadOptions } from "../preferences";
 import { gameConnectionNote, gameStatus } from "../gameStatus";
@@ -465,6 +465,54 @@ const ytTargets: Record<string, string> = { site: "YouTube", image: "Изобр�
 const ytStages: Record<string, string> = { dns: "ошибка DNS", tcp: "нет соединения", tls: "не отвечает HTTPS", http: "нет ответа" };
 const ytDNS: Record<string, string> = { not_found: "адрес не найден", timeout: "DNS не ответил", error: "ошибка DNS" };
 
+function ReportTelegramRow() {
+  const [link, setLink] = useState<ReportTelegramState>({ name: "", pending: false });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    void api.getReportTelegram().then((state) => { if (active) setLink(state); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
+    if (!link.pending || busy) return;
+    let active = true;
+    let timer: number;
+    const poll = async () => {
+      try {
+        const state = await api.pollReportTelegram();
+        if (!active) return;
+        setError("");
+        setLink(state);
+        if (state.pending) timer = window.setTimeout(poll, 2500);
+      } catch (e) {
+        const state = await api.getReportTelegram().catch(() => null);
+        if (!active) return;
+        setError(String(e));
+        if (state) setLink(state);
+        if (!state || state.pending) timer = window.setTimeout(poll, 5000);
+      }
+    };
+    timer = window.setTimeout(poll, 1500);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [link.pending, busy]);
+  const change = async (action: () => Promise<ReportTelegramState>) => {
+    setBusy(true);
+    setError("");
+    try { setLink(await action()); } catch (e) { setError(String(e)); }
+    finally { setBusy(false); }
+  };
+  return <>
+    <div className="setrow">
+      <div><strong>Telegram для отчётов</strong><small role="status">{link.name || (link.pending ? "Нажмите Start в Telegram" : "По желанию · подписывает отчёты")}</small></div>
+      {link.name ? <Button kind="ghost" disabled={busy} onClick={() => void change(api.unlinkReportTelegram)}>Отвязать</Button>
+        : link.pending ? <Button kind="ghost" disabled={busy} onClick={() => void change(api.unlinkReportTelegram)}>Отменить</Button>
+        : <Button kind="ghost" disabled={busy} onClick={() => void change(api.startReportTelegram)}>Привязать Telegram</Button>}
+    </div>
+    {error && <p role="alert" className="settings__note">{error}</p>}
+  </>;
+}
+
 export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, theme, onTheme }: { motion: boolean; startup: boolean; onMotion: (v: boolean) => void; onStartup: (v: boolean) => void; baseDir?: string; theme?: Theme; onTheme?: (t: Theme) => void }) {
   const tuning = usePoll<NetworkTuningView>(() => api.getNetworkTuning(loadOptions()), 1500);
   const [auto, setAuto] = useState(false);
@@ -518,6 +566,7 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, 
           <span className="settile__kicker">Система</span>
           {!isMac && <div className="setrow" data-tip="Запускать Evasion после входа и сразу подключаться"><strong>Автозапуск</strong><Toggle label="Автозапуск с Windows" checked={auto} disabled={busy} onChange={(v) => void change(async () => { await api.setAutoStart(v, loadOptions()); setAuto(await api.getAutoStart()); })} /></div>}
           {reports?.available && <div className="setrow" data-tip="Если обход не помогает или приложение падает, отправлять разработчику отчёт с журналом. IP-адреса, ключи и личные пути вырезаются."><strong>Отчёты об ошибках</strong><Toggle label="Отправлять отчёты об ошибках" checked={reports.enabled} disabled={busy} onChange={(v) => void change(async () => setReports(await api.setErrorReports(v)))} /></div>}
+          {reports?.available && <ReportTelegramRow />}
           <button type="button" className="settile__folder" data-tip={baseDir || "%LOCALAPPDATA%\\Evasion"} onClick={() => void api.openDataFolder()}><Icon name="folder" size={15} />Папка данных</button>
         </section>
       </div>

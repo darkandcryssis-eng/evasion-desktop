@@ -89,6 +89,7 @@ func testRelay(t *testing.T) (*relay, *fakeGitHub, http.Handler) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = r.db.Close() })
 	return r, f, r.routes()
 }
 
@@ -180,7 +181,8 @@ func TestUpstreamFailureAsksClientToRetry(t *testing.T) {
 	if w := post(h, report("engine_crash", "", "aaaaaaaaaaaaaaaa")); w.Code != http.StatusBadGateway {
 		t.Fatalf("ожидался 502, получено %d", w.Code)
 	}
-	if len(r.state) != 0 {
+	var count int
+	if err := r.db.QueryRow("SELECT count(*) FROM report_groups").Scan(&count); err != nil || count != 0 {
 		t.Fatal("неудачная отправка не должна попадать в состояние")
 	}
 }

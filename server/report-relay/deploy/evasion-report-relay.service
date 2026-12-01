@@ -10,6 +10,8 @@ WorkingDirectory=/var/lib/evasion-report-relay
 Environment=STATE_DIR=/var/lib/evasion-report-relay
 Environment=LISTEN=127.0.0.1:8087
 Environment=TRUST_PROXY=1
+Environment=GEOIP_ASN_DB=/var/cache/evasion-report-geoip/current/asn.mmdb
+Environment=GEOIP_CITY_DB=/var/cache/evasion-report-geoip/current/city.mmdb
 DynamicUser=yes
 StateDirectory=evasion-report-relay
 Restart=on-failure

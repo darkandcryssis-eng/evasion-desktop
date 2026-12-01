@@ -108,21 +108,32 @@ fi
 say "Чат: $CHAT"
 
 umask 077
+if [ ! -f "$ENV_FILE" ]; then
 cat > "$ENV_FILE" <<EOF
 # Evasion report-relay. Права 600: здесь токен бота.
 TELEGRAM_BOT_TOKEN=$TOKEN
 TELEGRAM_CHAT_ID=$CHAT
+TELEGRAM_BOT_USERNAME=$botname
 # Необязательно: ещё и задачи в приватном репозитории GitHub.
 # GITHUB_TOKEN=github_pat_xxx
 # GITHUB_REPO=owner/evasion-logs
 EOF
+elif ! grep -q '^TELEGRAM_BOT_USERNAME=' "$ENV_FILE"; then
+  printf '\nTELEGRAM_BOT_USERNAME=%s\n' "$botname" >> "$ENV_FILE"
+fi
 chmod 600 "$ENV_FILE"
 umask 022
 
 # --- Служба ---------------------------------------------------------------------
 say "Служба systemd"
 install -m 644 "$SRC/server/report-relay/deploy/evasion-report-relay.service" "$UNIT"
+install -m 755 "$SRC/server/report-relay/deploy/update-geoip.sh" "$BIN_DIR/update-geoip.sh"
+install -m 644 "$SRC/server/report-relay/deploy"/evasion-report-geoip.{service,timer} /etc/systemd/system/
 systemctl daemon-reload
+systemctl enable --now evasion-report-geoip.timer
+if [ ! -e /var/cache/evasion-report-geoip/current ]; then
+  systemctl start evasion-report-geoip.service || warn "GeoIP недоступен; отчёты будут приниматься без города и провайдера."
+fi
 systemctl enable evasion-report-relay >/dev/null
 systemctl restart evasion-report-relay
 for _ in $(seq 1 20); do curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && break; sleep 0.5; done
@@ -148,7 +159,8 @@ $DOMAIN {
 	request_body {
 		max_size 300KB
 	}
-	handle /v1/report {
+	@relay path /v1/report /v1/telegram/* /admin /admin/*
+	handle @relay {
 		reverse_proxy 127.0.0.1:$PORT {
 			header_up X-Real-IP {remote_host}
 		}
@@ -180,6 +192,8 @@ if [ -z "$holders" ] || [ "$holders" = "caddy " ]; then
   elif ! grep -q 'evasion-report-relay (setup.sh)' "$CF"; then
     cp "$CF" "$CF.bak.$(date +%s)"
     { echo; caddy_block; } >> "$CF"
+  else
+    warn "Обновите только блок relay по примеру deploy/Caddyfile.example, если он ещё не проксирует /v1/telegram/* и /admin."
   fi
   caddy validate --config "$CF" --adapter caddyfile >/dev/null
   systemctl enable caddy >/dev/null
@@ -195,6 +209,10 @@ server {
     client_max_body_size 300k;
     access_log off;
     location = /v1/report {
+        proxy_pass http://127.0.0.1:$PORT;
+        proxy_set_header X-Real-IP \$remote_addr;
+    }
+    location ~ ^/(v1/telegram/|admin(?:/|\$)) {
         proxy_pass http://127.0.0.1:$PORT;
         proxy_set_header X-Real-IP \$remote_addr;
     }

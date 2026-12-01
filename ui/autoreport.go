@@ -98,11 +98,14 @@ type ErrorReportsState struct {
 type autoReporter struct {
 	mu       sync.Mutex
 	sendMu   sync.Mutex
+	linkMu   sync.Mutex
 	dir      string // <data>/reports: settings.json и очередь outbox/
 	endpoint string
 	client   *http.Client
 	now      func() time.Time
 	settings autoReportSettings
+	link     reportTelegramLink
+	claim    string
 	wake     chan struct{}
 }
 
@@ -125,6 +128,7 @@ func newAutoReporter(dir, endpoint string) *autoReporter {
 		r.settings.Install = hex.EncodeToString(id[:])
 		_ = r.saveLocked()
 	}
+	r.loadTelegramLink()
 	return r
 }
 
@@ -207,7 +211,7 @@ func (r *autoReporter) enqueue(p autoReportPayload, auto bool) (bool, error) {
 	r.mu.Unlock()
 
 	p.At = now.UTC().Format(time.RFC3339)
-	p.Version = safeVersion(appVersion)
+	p.Version = reportVersion(appVersion)
 	p.Build = currentBuild()
 	p.Platform = runtime.GOOS + "/" + runtime.GOARCH
 	p.Summary = scrubReportText(p.Summary, 400)
@@ -282,6 +286,8 @@ func (r *autoReporter) flush(ctx context.Context) error {
 		}
 		status, err := r.post(ctx, b)
 		switch {
+		case status == http.StatusUnauthorized:
+			return errors.New("подпись отчёта отклонена: проверьте время или перепривяжите Telegram в настройках")
 		case err != nil, status == http.StatusTooManyRequests, status == http.StatusRequestTimeout, status >= 500:
 			return errReportRetry
 		case status >= 400:
@@ -302,7 +308,15 @@ func (r *autoReporter) post(ctx context.Context, body []byte) (int, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "Evasion/"+safeVersion(appVersion))
-	resp, err := r.client.Do(req)
+	r.linkMu.Lock()
+	token := r.link.Token
+	r.linkMu.Unlock()
+	client := r.client
+	if token != "" {
+		req.Header.Set("X-Evasion-Signature", reportSignature(token, r.now(), body))
+		client = noRedirect(client)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, err
 	}

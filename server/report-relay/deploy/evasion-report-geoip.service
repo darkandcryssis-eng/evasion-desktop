@@ -1,0 +1,13 @@
+[Unit]
+Description=Update DB-IP Lite for Evasion reports
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+CacheDirectory=evasion-report-geoip
+ExecStart=/opt/evasion-report-relay/update-geoip.sh /var/cache/evasion-report-geoip
+ExecStartPost=/usr/bin/systemctl --no-block try-restart evasion-report-relay.service
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict

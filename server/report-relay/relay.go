@@ -3,14 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -22,7 +22,6 @@ const (
 	commentsPerDay   = 10  // на одну ошибку; остальные повторы только считаются
 	installsPerIssue = 500 // сколько разных установок помнить на ошибку
 	bodyLimit        = 60000
-	tgRepeatEvery    = time.Hour // сводка о повторах одной ошибки в Telegram
 	// tgFilesPerDay — сколько файлов в день присылать по одной ошибке от новых
 	// установок. У каждого человека своя сеть и свой журнал: «Обход не помогает»
 	// у троих — это три разных случая, и счётчик вместо файла их прятал.
@@ -46,55 +45,44 @@ type entry struct {
 	DayFiles  int       `json:"dayFiles"`
 	Installs  []string  `json:"installs"`
 	Versions  []string  `json:"versions"`
-	LastTG    time.Time `json:"lastTelegram"`
 }
 
 type relay struct {
-	gh        *github
-	tg        *telegram
-	statePath string
-	now       func() time.Time
-	limiter   *limiter
-	trustXFF  bool
+	gh          *github
+	tg          *telegram
+	db          *sql.DB
+	geo         func(net.IP) location
+	botName     string
+	owner       int64
+	publicURL   string
+	admin       adminSessions
+	linkLimiter *limiter
+	now         func() time.Time
+	limiter     *limiter
+	trustXFF    bool
 
 	mu      sync.Mutex // сериализует работу с GitHub и состоянием
-	state   map[string]*entry
 	labeled bool
 	// manualLast — когда с установки последний раз пришёл ручной отчёт.
 	manualLast map[string]time.Time
 }
 
 func newRelay(gh *github, tg *telegram, stateDir string, trustXFF bool) (*relay, error) {
-	r := &relay{gh: gh, tg: tg, statePath: filepath.Join(stateDir, "state.json"), now: time.Now, limiter: newLimiter(), trustXFF: trustXFF, state: map[string]*entry{}, manualLast: map[string]time.Time{}}
-	b, err := os.ReadFile(r.statePath)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-	case err != nil:
-		return nil, err
-	default:
-		if err := json.Unmarshal(b, &r.state); err != nil {
-			return nil, fmt.Errorf("state.json повреждён: %w", err)
-		}
-	}
-	return r, nil
-}
-
-func (r *relay) save() error {
-	b, err := json.MarshalIndent(r.state, "", " ")
+	db, err := openReports(stateDir)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	tmp := r.statePath + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, r.statePath)
+	return &relay{gh: gh, tg: tg, db: db, now: time.Now, limiter: newLimiter(), linkLimiter: newLimiter(), trustXFF: trustXFF, manualLast: map[string]time.Time{}}, nil
 }
 
 func (r *relay) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	mux.HandleFunc("POST /v1/report", r.handleReport)
+	mux.HandleFunc("POST /v1/telegram/start", r.startLink)
+	mux.HandleFunc("POST /v1/telegram/claim", r.claimLink)
+	mux.HandleFunc("POST /v1/telegram/unlink", r.unlink)
+	r.adminRoutes(mux)
 	return mux
 }
 
@@ -104,7 +92,7 @@ func reply(w http.ResponseWriter, status int, msg string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": status/100 == 2, "message": msg})
 }
 
-// clientIP нужен только лимитеру и живёт лишь в памяти: адреса не пишутся
+// clientIP нужен лимитеру и GeoIP и живёт лишь в памяти: адреса не пишутся
 // ни в журнал, ни в состояние, ни в GitHub.
 func (r *relay) clientIP(req *http.Request) string {
 	host, _, err := net.SplitHostPort(req.RemoteAddr)
@@ -120,19 +108,33 @@ func (r *relay) clientIP(req *http.Request) string {
 }
 
 func (r *relay) handleReport(w http.ResponseWriter, req *http.Request) {
-	if !r.limiter.allow(r.clientIP(req), r.now()) {
+	ip := r.clientIP(req)
+	if !r.limiter.allow(ip, r.now()) {
 		reply(w, http.StatusTooManyRequests, "rate limited")
 		return
 	}
 	var rep Report
-	dec := json.NewDecoder(http.MaxBytesReader(w, req.Body, maxBody))
-	if err := dec.Decode(&rep); err != nil {
+	body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, maxBody))
+	if err != nil || json.Unmarshal(body, &rep) != nil {
 		reply(w, http.StatusBadRequest, "bad json")
 		return
 	}
 	if err := rep.validate(); err != nil {
 		reply(w, http.StatusBadRequest, "invalid: "+err.Error())
 		return
+	}
+	if r.geo != nil {
+		rep.geo = r.geo(net.ParseIP(ip))
+	}
+	if auth := req.Header.Get("X-Evasion-Signature"); auth != "" {
+		if err := r.authenticateReport(req.Context(), &rep, body, auth); err != nil {
+			if errors.Is(err, errReportAuth) {
+				reply(w, http.StatusUnauthorized, "invalid signature")
+			} else {
+				reply(w, http.StatusBadGateway, "upstream")
+			}
+			return
+		}
 	}
 	id, err := r.accept(req.Context(), &rep)
 	if errors.Is(err, errTooSoon) {
@@ -149,17 +151,30 @@ func (r *relay) handleReport(w http.ResponseWriter, req *http.Request) {
 
 // accept доставляет отчёт: новую ошибку — целиком (задача GitHub и/или файл
 // в Telegram); повтор от новой установки — тоже файлом (до tgFilesPerDay в день),
-// повтор с той же установки — счётчиком, не чаще tgRepeatEvery в Telegram.
+// повтор с той же установки — в суточную сводку Telegram.
 // Ошибка доставки новой ошибки возвращается клиенту, и он пришлёт отчёт снова.
 func (r *relay) accept(ctx context.Context, rep *Report) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if rep.signature != "" {
+		var fp string
+		err := r.db.QueryRowContext(ctx, "SELECT fingerprint FROM signed_requests WHERE signature = ?", rep.signature).Scan(&fp)
+		if err == nil {
+			return "fp_" + fp, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+	}
 	if rep.Kind == "manual" {
 		return r.acceptManual(ctx, rep)
 	}
 	fp := rep.fingerprint()
 	now := r.now().UTC()
-	e := r.state[fp]
+	e, err := r.group(ctx, fp)
+	if err != nil {
+		return "", err
+	}
 	previous := 0
 	fresh := e == nil
 	if r.gh != nil {
@@ -169,6 +184,15 @@ func (r *relay) accept(ctx context.Context, rep *Report) (string, error) {
 				r.gh.ensureLabel(ctx, k, "ededed")
 			}
 			r.labeled = true
+		}
+		if e == nil {
+			e, err = r.group(ctx, rep.legacyFingerprint())
+			if err != nil {
+				return "", err
+			}
+			if e != nil {
+				previous, e = e.Issue, nil
+			}
 		}
 		if e != nil && e.Issue > 0 {
 			is, err := r.gh.getIssue(ctx, e.Issue)
@@ -184,7 +208,7 @@ func (r *relay) accept(ctx context.Context, rep *Report) (string, error) {
 		}
 	}
 	if fresh {
-		e = &entry{FirstSeen: now}
+		e = &entry{FirstSeen: now, Day: dayOf(now)}
 		e.note(rep, now)
 		link := ""
 		if r.gh != nil {
@@ -196,30 +220,27 @@ func (r *relay) accept(ctx context.Context, rep *Report) (string, error) {
 		}
 		if r.tg.enabled() {
 			name := fmt.Sprintf("evasion-%s-%s.md", rep.Kind, fp)
-			if err := r.tg.sendDocument(ctx, tgCaption(rep, fp, e, link), name, reportFile(rep, fp)); err != nil {
+			if err := r.deliverReport(ctx, rep, fp, e, link, name); err != nil {
 				if r.gh == nil {
 					return "", err
 				}
 				log.Printf("telegram: %v", err) // задача в GitHub уже есть
 			}
-			e.LastTG = now
 		}
-		r.state[fp] = e
-		if err := r.save(); err != nil {
-			log.Printf("state: %v", err)
+		if err := r.storeReport(ctx, rep, fp, e, now, false); err != nil {
+			return "", err
 		}
 		log.Printf("report %s fp=%s → новая ошибка (issue #%d)", rep.Kind, fp, e.Issue)
 		return "fp_" + fp, nil
 	}
 	newInstall := !slices.Contains(e.Installs, rep.Install)
 	e.note(rep, now)
-	day := now.Format("2006-01-02")
+	day := dayOf(now)
 	if e.Day != day {
 		e.Day, e.DayCount, e.DayFiles = day, 0, 0
 	}
 	if r.gh != nil && e.Issue > 0 && e.DayCount < commentsPerDay {
 		if err := r.gh.comment(ctx, e.Issue, commentBody(rep, e)); err != nil {
-			e.Count-- // повтор не дошёл до GitHub — клиент пришлёт его снова
 			return "", err
 		}
 		e.DayCount++
@@ -228,23 +249,15 @@ func (r *relay) accept(ctx context.Context, rep *Report) (string, error) {
 	if r.tg.enabled() && newInstall && e.DayFiles < tgFilesPerDay {
 		// Новый человек с уже известной ошибкой — его журнал целиком.
 		name := fmt.Sprintf("evasion-%s-%s-%s.md", rep.Kind, fp, rep.Install)
-		if err := r.tg.sendDocument(ctx, tgCaption(rep, fp, e, ""), name, reportFile(rep, fp)); err != nil {
+		if err := r.deliverReport(ctx, rep, fp, e, "", name); err != nil {
 			log.Printf("telegram: %v", err)
 		} else {
 			e.DayFiles++
-			e.LastTG = now
 			sentFile = true
 		}
 	}
-	if r.tg.enabled() && !sentFile && now.Sub(e.LastTG) >= tgRepeatEvery {
-		if err := r.tg.sendMessage(ctx, tgRepeat(rep, fp, e)); err != nil {
-			log.Printf("telegram: %v", err)
-		} else {
-			e.LastTG = now
-		}
-	}
-	if err := r.save(); err != nil {
-		log.Printf("state: %v", err)
+	if err := r.storeReport(ctx, rep, fp, e, now, r.tg.enabled() && !sentFile); err != nil {
+		return "", err
 	}
 	log.Printf("report %s fp=%s → повтор ×%d", rep.Kind, fp, e.Count)
 	return "fp_" + fp, nil
@@ -252,8 +265,7 @@ func (r *relay) accept(ctx context.Context, rep *Report) (string, error) {
 
 // acceptManual доставляет ручной отчёт («Отправить разработчикам») всегда
 // целиком: у всех ручных отчётов одинаковое описание, и склейка по отпечатку
-// прятала бы отчёты разных людей за счётчиком повторов. В состояние они не
-// пишутся — каждый уникален.
+// прятала бы отчёты разных людей за счётчиком повторов.
 func (r *relay) acceptManual(ctx context.Context, rep *Report) (string, error) {
 	now := r.now().UTC()
 	for k, t := range r.manualLast {
@@ -275,12 +287,15 @@ func (r *relay) acceptManual(ctx context.Context, rep *Report) (string, error) {
 	}
 	if r.tg.enabled() {
 		name := fmt.Sprintf("evasion-%s-%s.md", rep.Kind, id)
-		if err := r.tg.sendDocument(ctx, tgCaption(rep, id, nil, link), name, reportFile(rep, id)); err != nil {
+		if err := r.deliverReport(ctx, rep, id, nil, link, name); err != nil {
 			if r.gh == nil {
 				return "", err
 			}
 			log.Printf("telegram: %v", err)
 		}
+	}
+	if err := r.storeReport(ctx, rep, id, nil, now, false); err != nil {
+		return "", err
 	}
 	r.manualLast[rep.Install] = now
 	log.Printf("report manual id=%s install=%s → доставлен", id, rep.Install)

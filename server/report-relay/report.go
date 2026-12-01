@@ -6,8 +6,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -27,6 +30,11 @@ type Report struct {
 	Stack    string          `json:"stack"`
 	Logs     string          `json:"logs"`
 	Report   json.RawMessage `json:"report"`
+
+	geo               location
+	sender            telegramUser
+	linkID, signature string
+	telegramMessage   int64
 }
 
 const (
@@ -48,7 +56,7 @@ var kinds = map[string]string{
 }
 
 var (
-	versionRe  = regexp.MustCompile(`^(dev|\d{1,4}\.\d{1,4}\.\d{1,6})$`)
+	versionRe  = regexp.MustCompile(`^(dev|\d{1,4}\.\d{1,4}\.\d{1,6}(-audit-[0-9a-f]{7,12})?)$`)
 	buildRe    = regexp.MustCompile(`^([0-9a-f]{12}|[0-9a-f]{40})?$`)
 	platformRe = regexp.MustCompile(`^(windows|darwin|linux)/(amd64|arm64|386)$`)
 	installRe  = regexp.MustCompile(`^[0-9a-f]{16}$`)
@@ -81,7 +89,47 @@ func (r *Report) validate() error {
 	r.Summary = scrub(r.Summary, maxSummary)
 	r.Stack = scrubStack(r.Stack)
 	r.Logs = scrubLogs(r.Logs)
+	if _, err := time.Parse(time.RFC3339, r.At); err != nil {
+		r.At = ""
+	}
+	if len(r.Report) > 0 {
+		r.Report = scrubDiagnosticIPs(r.Report)
+	}
 	return nil
+}
+
+func scrubDiagnosticIPs(data json.RawMessage) json.RawMessage {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var value any
+	if dec.Decode(&value) != nil {
+		return nil
+	}
+	out, err := json.Marshal(redactDiagnosticIPs(value))
+	if err != nil {
+		return nil
+	}
+	return out
+}
+
+var diagnosticIP = regexp.MustCompile(`\b(\d{1,3}\.){3}\d{1,3}(:\d{1,5})?\b|\[?\b[0-9a-fA-F]{0,4}(:[0-9a-fA-F]{0,4}){3,7}\b\]?(:\d{1,5})?`)
+
+func redactDiagnosticIPs(value any) any {
+	switch v := value.(type) {
+	case string:
+		return diagnosticIP.ReplaceAllString(v, "<ip>")
+	case []any:
+		for i := range v {
+			v[i] = redactDiagnosticIPs(v[i])
+		}
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, item := range v {
+			out[diagnosticIP.ReplaceAllString(k, "<ip>")] = redactDiagnosticIPs(item)
+		}
+		return out
+	}
+	return value
 }
 
 // scrubLogs вычищает журнал построчно теми же правилами, что и текст.
@@ -222,9 +270,7 @@ func (r *Report) manualID() string {
 	return hex.EncodeToString(sum[:6])
 }
 
-// fingerprint склеивает одинаковые ошибки в одну задачу: тип, текст без
-// чисел и пять верхних функций стека.
-func (r *Report) fingerprint() string {
+func (r *Report) legacyFingerprint() string {
 	sig := r.Kind + "\n"
 	if r.Stack != "" {
 		funcs := 0
@@ -241,5 +287,34 @@ func (r *Report) fingerprint() string {
 		sig += digitsRe.ReplaceAllString(r.Summary, "N")
 	}
 	sum := sha256.Sum256([]byte(sig))
+	return hex.EncodeToString(sum[:6])
+}
+
+func (r *Report) service() string {
+	if r.Kind != "bypass_broken" {
+		return ""
+	}
+	_, names, ok := strings.Cut(r.Summary, " мин: ")
+	if !ok {
+		return ""
+	}
+	var services []string
+	for _, svc := range []string{"Discord", "Instagram", "Telegram", "YouTube"} {
+		for _, name := range strings.Split(names, ", ") {
+			base, _, _ := strings.Cut(name, " · ")
+			if strings.EqualFold(base, svc) && !slices.Contains(services, svc) {
+				services = append(services, svc)
+			}
+		}
+	}
+	return strings.Join(services, ", ")
+}
+
+func (r *Report) fingerprint() string {
+	provider := r.geo.ISP
+	if r.geo.ASN != 0 {
+		provider = fmt.Sprintf("AS%d", r.geo.ASN)
+	}
+	sum := sha256.Sum256([]byte(r.Kind + "\n" + r.service() + "\n" + provider))
 	return hex.EncodeToString(sum[:6])
 }

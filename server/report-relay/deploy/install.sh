@@ -7,6 +7,8 @@ cd "$(dirname "$0")"
 install -d -m 755 /opt/evasion-report-relay
 install -m 755 report-relay /opt/evasion-report-relay/report-relay
 install -m 644 evasion-report-relay.service /etc/systemd/system/evasion-report-relay.service
+install -m 755 update-geoip.sh /opt/evasion-report-relay/update-geoip.sh
+install -m 644 evasion-report-geoip.{service,timer} /etc/systemd/system/
 
 if [ ! -f /etc/evasion-report-relay.env ]; then
   install -m 600 evasion-report-relay.env.example /etc/evasion-report-relay.env
@@ -16,6 +18,10 @@ fi
 chmod 600 /etc/evasion-report-relay.env
 
 systemctl daemon-reload
+systemctl enable --now evasion-report-geoip.timer
+if [ ! -e /var/cache/evasion-report-geoip/current ]; then
+  systemctl start evasion-report-geoip.service || echo "GeoIP недоступен; отчёты будут приниматься без города и провайдера." >&2
+fi
 systemctl enable evasion-report-relay >/dev/null
 systemctl restart evasion-report-relay
 sleep 1

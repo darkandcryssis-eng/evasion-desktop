@@ -7,7 +7,7 @@ import {
 	ExitApplication,
 	SetTrayPreferences,
 	GetServiceDiagnostics, RunServiceDiagnostics, GetTelegramRoutes, CheckTelegramRoutes, ExportDiagnosticReport,
-  GetErrorReports, SetErrorReports, SendErrorReport,
+  GetErrorReports, SetErrorReports, SendErrorReport, GetReportTelegram, StartReportTelegram, PollReportTelegram, UnlinkReportTelegram,
   GetDiagnostics,
   GetAutoStart,
   GetUpdate,
@@ -77,6 +77,7 @@ export type EngineState = {
 
 // Автоотправка отчётов об ошибках разработчикам (ui/autoreport.go).
 export type ErrorReportsState = { available: boolean; enabled: boolean; asked: boolean };
+export type ReportTelegramState = { name: string; pending: boolean };
 
 export type PayloadInfo = { engine: boolean; config: boolean; windivert: boolean };
 
@@ -239,6 +240,10 @@ export const api = {
   getErrorReports: (): Promise<ErrorReportsState> => GetErrorReports() as Promise<ErrorReportsState>,
   setErrorReports: (enabled: boolean): Promise<ErrorReportsState> => SetErrorReports(enabled) as Promise<ErrorReportsState>,
   sendErrorReport: (): Promise<void> => SendErrorReport(),
+  getReportTelegram: (): Promise<ReportTelegramState> => GetReportTelegram(),
+  startReportTelegram: (): Promise<ReportTelegramState> => StartReportTelegram(),
+  pollReportTelegram: (): Promise<ReportTelegramState> => PollReportTelegram(),
+  unlinkReportTelegram: (): Promise<ReportTelegramState> => UnlinkReportTelegram(),
   getTelegramState: (): Promise<TelegramState> => (GetTelegramState() as Promise<TelegramState>).then((t) => (t ? { ...t, logs: arr(t.logs), speeds: arr(t.speeds), disconnects: arr(t.disconnects) } : t)),
   startTelegramProxy: (port = 0): Promise<void> => StartTelegramProxy(port),
   stopTelegramProxy: (): Promise<void> => StopTelegramProxy(),

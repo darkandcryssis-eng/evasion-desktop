@@ -1,0 +1,276 @@
+package main
+
+import (
+	"fmt"
+	"html/template"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const adminCookie = "__Secure-EvasionAdmin"
+
+type adminSessions struct {
+	mu         sync.Mutex
+	login      string
+	loginUntil time.Time
+	sessions   map[string]time.Time
+}
+
+func (a *adminSessions) loginLink(now time.Time, origin string) (string, error) {
+	token, err := randomToken()
+	if err != nil {
+		return "", err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.login, a.loginUntil = tokenHash(token), now.Add(5*time.Minute)
+	return origin + "/admin/login?token=" + url.QueryEscape(token), nil
+}
+
+func (a *adminSessions) redeem(code string, now time.Time) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !randomCode.MatchString(code) || a.login != tokenHash(code) || !now.Before(a.loginUntil) {
+		return "", nil
+	}
+	session, err := randomToken()
+	if err != nil {
+		return "", err
+	}
+	a.login = ""
+	a.sessions = map[string]time.Time{tokenHash(session): now.Add(12 * time.Hour)}
+	return session, nil
+}
+
+func (a *adminSessions) authorized(req *http.Request, now time.Time) bool {
+	c, err := req.Cookie(adminCookie)
+	if err != nil || !randomCode.MatchString(c.Value) {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return now.Before(a.sessions[tokenHash(c.Value)])
+}
+
+func (r *relay) adminRoutes(mux *http.ServeMux) {
+	protect := func(f http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, req *http.Request) {
+			if r.owner == 0 || r.publicURL == "" {
+				http.NotFound(w, req)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+			f(w, req)
+		}
+	}
+	mux.HandleFunc("GET /admin", protect(r.showAdmin))
+	mux.HandleFunc("GET /admin/login", protect(r.adminLogin))
+	mux.HandleFunc("POST /admin/login", protect(r.adminLogin))
+	mux.HandleFunc("POST /admin/logout", protect(r.adminLogout))
+	mux.HandleFunc("GET /admin/report/{id}", protect(r.adminReport))
+}
+
+var adminTemplate = template.Must(template.New("admin").Parse(`<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Отчёты Evasion</title>
+<style>
+body{font:15px system-ui,sans-serif;margin:2rem;color:#20242a;background:#f5f7fa}
+main{max-width:1300px;margin:auto}h1{margin:0 0 1rem}a{color:#1753ad}
+form{display:flex;align-items:end;flex-wrap:wrap;gap:.6rem;margin:1rem 0}
+label{display:grid;gap:.2rem}input,button{padding:.45rem;font:inherit}button{cursor:pointer}
+.table{overflow:auto}table{border-collapse:collapse;background:#fff;width:100%}td,th{text-align:left;padding:.5rem;border-bottom:1px solid #d9dee6}
+</style>
+<main><h1>Отчёты Evasion</h1>
+{{if .Token}}
+<form method="post" action="/admin/login"><input type="hidden" name="token" value="{{.Token}}"><button>Войти</button></form>
+{{else if .Bot}}
+<p>Чтобы получить одноразовую ссылку для входа, отправьте команду <code>/admin</code> боту <a href="https://t.me/{{.Bot}}">@{{.Bot}}</a>.</p>
+{{else if not .Authorized}}
+<p>Отправьте команду <code>/admin</code> боту отчётов в Telegram, чтобы получить ссылку для входа.</p>
+{{else}}
+<form method="post" action="/admin/logout"><button>Выйти</button></form>
+<form action="/admin">
+{{range .Filters}}<label>{{.Label}} <input name="{{.Key}}" value="{{.Value}}" maxlength="100"></label>{{end}}
+<button>Фильтровать</button> <a href="/admin">Сбросить</a>
+</form>
+<div class="table"><table><thead><tr><th>Время UTC</th><th>Тип</th><th>Сервис</th><th>Описание</th><th>Версия</th><th>Провайдер</th><th>Город / страна</th><th>Пользователь</th><th>Установка</th><th>Журнал</th></tr></thead><tbody>
+{{range .Reports}}<tr><td>{{.Time}}</td><td>{{.Kind}}</td><td>{{.Service}}</td><td>{{.Summary}}</td><td>{{.Version}}</td><td>{{.Provider}}</td><td>{{.City}} {{.Country}}</td>
+<td>{{if .User.ID}}<a href="/admin?user={{.User.ID}}">{{.User.Label}}</a>{{else}}—{{end}}</td><td><a href="/admin?install={{.Install}}"><code>{{.Install}}</code></a></td>
+<td><a href="/admin/report/{{.ID}}">Скачать</a></td></tr>{{else}}<tr><td colspan="10">Нет отчётов</td></tr>{{end}}
+</tbody></table></div>
+{{if .Next}}<p><a href="{{.Next}}">Старые отчёты →</a></p>{{end}}
+{{end}}</main></html>`))
+
+type adminFilter struct{ Key, Label, Value string }
+type adminRow struct {
+	ID                                                                      int64
+	Time, Kind, Service, Summary, Version, Provider, City, Country, Install string
+	User                                                                    struct {
+		ID    int64
+		Label string
+	}
+}
+type adminView struct {
+	Bot, Token, Next string
+	Authorized       bool
+	Filters          []adminFilter
+	Reports          []adminRow
+}
+
+func renderAdmin(w http.ResponseWriter, view adminView) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = adminTemplate.Execute(w, view)
+}
+
+func (r *relay) adminLogin(w http.ResponseWriter, req *http.Request) {
+	if req.Method == http.MethodGet {
+		token := req.URL.Query().Get("token")
+		if !randomCode.MatchString(token) {
+			http.Redirect(w, req, "/admin", http.StatusSeeOther)
+			return
+		}
+		renderAdmin(w, adminView{Token: token})
+		return
+	}
+	req.Body = http.MaxBytesReader(w, req.Body, 1024)
+	if req.ParseForm() != nil {
+		http.Error(w, "Некорректный запрос", http.StatusBadRequest)
+		return
+	}
+	session, err := r.admin.redeem(req.PostForm.Get("token"), r.now())
+	if err != nil {
+		http.Error(w, "Вход недоступен", http.StatusInternalServerError)
+		return
+	}
+	if session == "" {
+		http.Error(w, "Ссылка недействительна. Запросите новую в Telegram.", http.StatusForbidden)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: adminCookie, Value: session, Path: "/admin", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 12 * 60 * 60})
+	http.Redirect(w, req, "/admin", http.StatusSeeOther)
+}
+
+func (r *relay) adminLogout(w http.ResponseWriter, req *http.Request) {
+	if c, err := req.Cookie(adminCookie); err == nil {
+		r.admin.mu.Lock()
+		delete(r.admin.sessions, tokenHash(c.Value))
+		r.admin.mu.Unlock()
+	}
+	http.SetCookie(w, &http.Cookie{Name: adminCookie, Path: "/admin", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+	http.Redirect(w, req, "/admin", http.StatusSeeOther)
+}
+
+func (r *relay) showAdmin(w http.ResponseWriter, req *http.Request) {
+	if !r.admin.authorized(req, r.now()) {
+		renderAdmin(w, adminView{Bot: r.botName})
+		return
+	}
+	view := adminView{Authorized: true}
+	p := req.URL.Query()
+	where := []string{"received >= ?"}
+	args := []any{r.now().Add(-reportRetention).Unix()}
+	for _, filter := range []struct{ key, label, clause string }{
+		{"version", "Версия", "version = ?"},
+		{"since", "Начиная с версии", ""},
+		{"isp", "Провайдер", ""},
+		{"city", "Город", "instr(city, ?) > 0"},
+		{"kind", "Тип (код)", "kind = ?"},
+		{"user", "Telegram (@имя, имя или ID)", ""},
+		{"service", "Сервис", "instr(lower(service), lower(?)) > 0"},
+		{"install", "Установка", "install = ?"},
+	} {
+		v := truncateRunes(strings.TrimSpace(p.Get(filter.key)), 100)
+		view.Filters = append(view.Filters, adminFilter{filter.key, filter.label, v})
+		if v == "" {
+			continue
+		}
+		switch filter.key {
+		case "since":
+			var major, minor, patch int
+			if n, _ := fmt.Sscanf(v, "%d.%d.%d", &major, &minor, &patch); n != 3 || !versionRe.MatchString(v) {
+				http.Error(w, "Введите версию в формате 0.1.68", http.StatusBadRequest)
+				return
+			}
+			where = append(where, "(major, minor, patch) >= (?, ?, ?) AND version <> 'dev'")
+			args = append(args, major, minor, patch)
+		case "user":
+			v = strings.TrimPrefix(v, "@")
+			where = append(where, "(CAST(NULLIF(telegram_id, 0) AS TEXT) = ? OR username = ? COLLATE NOCASE OR instr(name, ?) > 0)")
+			args = append(args, v, v, v)
+		case "isp":
+			where = append(where, "(instr(isp, ?) > 0 OR 'AS' || asn = upper(?))")
+			args = append(args, v, v)
+		default:
+			where = append(where, filter.clause)
+			args = append(args, v)
+		}
+	}
+	if before, err := strconv.ParseInt(p.Get("before"), 10, 64); err == nil && before > 0 {
+		where = append(where, "id < ?")
+		args = append(args, before)
+	}
+	rows, err := r.db.QueryContext(req.Context(), `SELECT id, received, kind, service, summary, version,
+		asn, isp, city, country, telegram_id, username, name, install FROM reports WHERE `+
+		strings.Join(where, " AND ")+" ORDER BY id DESC LIMIT 101", args...)
+	if err != nil {
+		http.Error(w, "Отчёты недоступны", http.StatusInternalServerError)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if len(view.Reports) == 100 {
+			p.Set("before", strconv.FormatInt(view.Reports[99].ID, 10))
+			view.Next = "/admin?" + p.Encode()
+			break
+		}
+		var row adminRow
+		var received int64
+		var geo location
+		var who telegramUser
+		if err := rows.Scan(&row.ID, &received, &row.Kind, &row.Service, &row.Summary, &row.Version,
+			&geo.ASN, &geo.ISP, &row.City, &row.Country, &who.ID, &who.Username, &who.Name, &row.Install); err != nil {
+			http.Error(w, "Отчёты недоступны", http.StatusInternalServerError)
+			return
+		}
+		row.Time = time.Unix(received, 0).UTC().Format("2006-01-02 15:04")
+		row.Kind = kinds[row.Kind]
+		row.Provider = geo.provider()
+		row.User.ID, row.User.Label = who.ID, who.label()
+		view.Reports = append(view.Reports, row)
+	}
+	if rows.Err() != nil {
+		http.Error(w, "Отчёты недоступны", http.StatusInternalServerError)
+		return
+	}
+	renderAdmin(w, view)
+}
+
+func (r *relay) adminReport(w http.ResponseWriter, req *http.Request) {
+	if !r.admin.authorized(req, r.now()) {
+		http.NotFound(w, req)
+		return
+	}
+	id, err := strconv.ParseInt(req.PathValue("id"), 10, 64)
+	var data []byte
+	var fp string
+	if err != nil || r.db.QueryRowContext(req.Context(), "SELECT fingerprint, payload FROM reports WHERE id=? AND received>=?",
+		id, r.now().Add(-reportRetention).Unix()).Scan(&fp, &data) != nil {
+		http.NotFound(w, req)
+		return
+	}
+	rep, err := unpackReport(data)
+	if err != nil {
+		http.Error(w, "Отчёт недоступен", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=evasion-report-%d.md", id))
+	_, _ = w.Write(reportFile(&rep, fp))
+}
