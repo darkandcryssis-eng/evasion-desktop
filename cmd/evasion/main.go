@@ -31,6 +31,7 @@ const usage = `Evasion — движок обхода DPI (этап 0, режим
   evasion events [флаги]     поток событий жизненного цикла (events.jsonl)
   evasion blockcheck <host>  перебор портфеля стратегий по одной цели (2.3)
   evasion search [флаги]     генетический поиск стратегий в песочнице (5.6)
+  evasion albion-check       доступность регионов Albion Online из этой сети
   evasion hosts <sub>        управление hosts: apply|clean|status (транспорт A)
   evasion warp <sub>         регистрация в Cloudflare WARP (Phase 2 туннеля)
   evasion tunnel <sub>       WireGuard-туннель к WARP (Phase 2.2): ping
@@ -58,6 +59,8 @@ func main() {
 
 	var err error
 	switch cmd {
+	case "albion-check":
+		err = albionCheckCommand(ctx, args)
 	case "game-profile":
 		err = gameProfileCommand(ctx, args)
 	case "youtube-probe":
