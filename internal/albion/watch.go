@@ -206,6 +206,8 @@ func (w *Watcher) Flows() []Flow {
 			continue
 		}
 		m.Out, m.In, m.OutBytes, m.InBytes = m.Out+f.Out, m.In+f.In, m.OutBytes+f.OutBytes, m.InBytes+f.InBytes
+		m.OutSizes = append(m.OutSizes, f.OutSizes[:min(len(f.OutSizes), sizeSamples-len(m.OutSizes))]...)
+		m.InSizes = append(m.InSizes, f.InSizes[:min(len(f.InSizes), sizeSamples-len(m.InSizes))]...)
 		if m.FirstOut == "" {
 			m.FirstOut = f.FirstOut
 		}

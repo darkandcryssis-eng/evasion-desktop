@@ -3,6 +3,7 @@ package albion
 import (
 	"encoding/binary"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 )
@@ -47,6 +48,10 @@ func TestWatcherCountsOnlyClientFlows(t *testing.T) {
 	now = now.Add(ownerGrace)
 	w.Add(udpPacket(netip.AddrPortFrom(local, 5353), other, []byte{1}), true)
 
+	// Переподключение с нового порта к тому же серверу складывается в один поток.
+	w.Add(udpPacket(netip.AddrPortFrom(local, 40002), asia, []byte{1, 2}), true)
+	w.Add(udpPacket(asia, netip.AddrPortFrom(local, 40002), []byte{1, 2, 3, 4}), false)
+
 	flows := w.Flows()
 	if len(flows) != 2 {
 		t.Fatalf("got %+v", flows)
@@ -55,7 +60,7 @@ func TestWatcherCountsOnlyClientFlows(t *testing.T) {
 	if eu.Region != "europe" || eu.Out != 2 || eu.In != 1 || eu.Verdict != "answered" || eu.FirstOut != "010203" || eu.FirstIn != "0909" {
 		t.Fatalf("europe: %+v", eu)
 	}
-	if as.Region != "asia" || as.Out != 3 || as.In != 0 || as.Verdict != "silent" {
+	if as.Region != "asia" || as.Out != 4 || as.In != 1 || as.Verdict != "answered" || !slices.Equal(as.OutSizes, []int{1, 1, 1, 2}) || !slices.Equal(as.InSizes, []int{4}) {
 		t.Fatalf("asia: %+v", as)
 	}
 }
