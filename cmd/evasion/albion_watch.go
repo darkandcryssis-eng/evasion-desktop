@@ -1,0 +1,124 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/fitting-1c/evasion/internal/albion"
+	"github.com/fitting-1c/evasion/internal/gamefilter"
+	"github.com/fitting-1c/evasion/internal/windivert"
+)
+
+const albionWatchFilter = "not loopback and not impostor and (udp or tcp)"
+
+// albionWatchCommand смотрит, куда ходит запущенный клиент Albion Online и
+// отвечают ли ему серверы. Пакеты только копируются, игре это не мешает.
+func albionWatchCommand(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("albion-watch", flag.ContinueOnError)
+	jsonOut := fs.Bool("json", false, "машинно-читаемый вывод")
+	duration := fs.Duration("time", 2*time.Minute, "сколько наблюдать; Ctrl-C завершает раньше")
+	var exes gameTargets
+	fs.Var(&exes, "exe", "полный путь к exe клиента, если он не найден сам; можно повторять")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if ok, checked := elevated(); checked && !ok {
+		return errors.New("нужны права администратора: запустите cmd от имени администратора")
+	}
+
+	fmt.Fprintln(os.Stderr, "Запустите Albion Online и войдите в нужный регион. Жду клиент…")
+	images := []string(exes)
+	for len(images) == 0 {
+		if images = gamefilter.RunningImages(albion.ClientExecutables()...); len(images) > 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return errors.New("клиент Albion Online не найден: запустите игру или укажите --exe")
+		case <-time.After(time.Second):
+		}
+	}
+	o := gamefilter.Options{Mode: "auto", Protocol: "both", Executables: images}
+	if err := o.Validate(); err != nil {
+		return err
+	}
+	owners := gamefilter.NewOwners(o)
+
+	handle, err := windivert.Observe(albionWatchFilter)
+	if err != nil {
+		return err
+	}
+	var once sync.Once
+	closeHandle := func() { once.Do(func() { _ = handle.Close() }) }
+	defer closeHandle()
+	watchCtx, cancel := context.WithTimeout(ctx, *duration)
+	defer cancel()
+	defer context.AfterFunc(watchCtx, closeHandle)()
+
+	watcher := albion.NewWatcher(owners.Owns, albionRegionAddrs(ctx))
+	fmt.Fprintf(os.Stderr, "Клиент найден, наблюдаю %s. Ctrl-C — закончить и показать итог.\n", *duration)
+	for {
+		pkt, err := handle.Recv()
+		if err != nil {
+			break
+		}
+		addr, _ := pkt.Reinject.(windivert.Address)
+		watcher.Add(pkt.Data, addr.Outbound())
+	}
+	if watchCtx.Err() == nil {
+		return errors.New("наблюдение остановилось: проверьте драйвер WinDivert и повторите запуск")
+	}
+
+	flows := watcher.Flows()
+	if *jsonOut {
+		return json.NewEncoder(os.Stdout).Encode(struct {
+			At      string        `json:"at"`
+			Clients []string      `json:"clients"`
+			Flows   []albion.Flow `json:"flows"`
+		}{time.Now().UTC().Format(time.RFC3339), images, flows})
+	}
+	printAlbionWatch(os.Stdout, flows)
+	return nil
+}
+
+// albionRegionAddrs сопоставляет адреса серверов входа с регионами.
+func albionRegionAddrs(ctx context.Context) map[netip.Addr]string {
+	out := map[netip.Addr]string{}
+	for _, r := range albion.Regions() {
+		if a, err := netip.ParseAddr(r.KnownIP); err == nil {
+			out[a] = r.ID
+		}
+		lookup, cancel := context.WithTimeout(ctx, 2*time.Second)
+		ips, _ := net.DefaultResolver.LookupNetIP(lookup, "ip", r.LoginHost)
+		cancel()
+		for _, a := range ips {
+			out[a.Unmap()] = r.ID
+		}
+	}
+	return out
+}
+
+func printAlbionWatch(w io.Writer, flows []albion.Flow) {
+	if len(flows) == 0 {
+		fmt.Fprintln(w, "Клиент не отправил ни одного пакета: войдите в игру во время наблюдения.")
+		return
+	}
+	verdicts := map[string]string{"answered": "отвечает", "silent": "МОЛЧИТ", "idle": "мало пакетов"}
+	fmt.Fprintf(w, "%-4s %-28s %-9s %8s %8s  %s\n", "", "адрес", "регион", "отправл.", "получ.", "итог")
+	for _, f := range flows {
+		region := f.Region
+		if region == "" {
+			region = "-"
+		}
+		fmt.Fprintf(w, "%-4s %-28s %-9s %8d %8d  %s\n", f.Protocol, f.Remote, region, f.Out, f.In, verdicts[f.Verdict])
+	}
+}
