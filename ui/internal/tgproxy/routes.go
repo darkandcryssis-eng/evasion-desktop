@@ -58,6 +58,7 @@ type router struct {
 	mu             sync.Mutex
 	health         map[string]routeHealth
 	known          map[string]route
+	active         map[string]int
 	preferTLSUntil map[poolKey]time.Time
 	dial           dialFunc
 	tunnel         dialFunc
@@ -69,7 +70,7 @@ type router struct {
 }
 
 func newRouter(dial dialFunc, community ...bool) *router {
-	r := &router{pool: newWarmPool(), domains: newDomainPool(), health: map[string]routeHealth{}, known: map[string]route{}, preferTLSUntil: map[poolKey]time.Time{}, slots: make(chan struct{}, 8), failover: make(chan struct{}, 8), background: make(chan struct{}, 3)}
+	r := &router{pool: newWarmPool(), domains: newDomainPool(), health: map[string]routeHealth{}, known: map[string]route{}, active: map[string]int{}, preferTLSUntil: map[poolKey]time.Time{}, slots: make(chan struct{}, 8), failover: make(chan struct{}, 8), background: make(chan struct{}, 3)}
 	r.community = len(community) > 0 && community[0]
 	if dial == nil {
 		dial = newNetworkDialer(&tls.Config{MinVersion: tls.VersionTLS12, ClientSessionCache: tls.NewLRUClientSessionCache(64)})

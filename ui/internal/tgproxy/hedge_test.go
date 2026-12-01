@@ -52,6 +52,7 @@ func TestSlowInitialDialDoesNotStartDuplicateRouteRace(t *testing.T) {
 		channel, err := s.openChannel(ctx, h, frame)
 		if channel != nil {
 			_ = channel.upstream.Close()
+			channel.release()
 		}
 		result <- err
 	}()

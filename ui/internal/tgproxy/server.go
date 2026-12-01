@@ -84,6 +84,8 @@ type Server struct {
 	speeds                []SpeedSample
 	usedKeys              map[poolKey]struct{}
 	guardianSignal        chan struct{}
+	guardianPriority      poolKey
+	frameBudget           frameBudget
 }
 
 func New(opts Options) (*Server, error) {
@@ -275,22 +277,33 @@ const (
 )
 
 type clientFrameMsg struct {
-	frame []byte
-	err   error
+	frame   []byte
+	err     error
+	release func()
 }
 
 type upstreamChunkMsg struct {
 	data     []byte
 	midFrame bool
+	payload  bool
 	err      error
 }
 
-func startUpstreamReader(ctx context.Context, upstream peer, firstHeader []byte, dec cipher.Stream, protocol byte) (<-chan upstreamChunkMsg, <-chan struct{}) {
+func startUpstreamReader(ctx context.Context, upstream peer, firstHeader []byte, dec cipher.Stream, protocol byte) (<-chan upstreamChunkMsg, <-chan struct{}, <-chan struct{}) {
 	ch := make(chan upstreamChunkMsg, 4)
 	done := make(chan struct{})
+	failed := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer close(ch)
+		report := func(err error, partial bool) {
+			close(failed)
+			_ = upstream.Close()
+			select {
+			case ch <- upstreamChunkMsg{err: err, midFrame: partial}:
+			case <-ctx.Done():
+			}
+		}
 		var decReader io.Reader = &cipher.StreamReader{S: dec, R: upstream}
 		if len(firstHeader) > 0 {
 			decReader = io.MultiReader(bytes.NewReader(firstHeader), decReader)
@@ -298,16 +311,13 @@ func startUpstreamReader(ctx context.Context, upstream peer, firstHeader []byte,
 		for {
 			header, size, err := readUpstreamPacketHeader(decReader, protocol)
 			if err != nil {
-				select {
-				case ch <- upstreamChunkMsg{err: err}:
-				case <-ctx.Done():
-				}
+				report(err, false)
 				return
 			}
 			if size == 0 {
 				// Standalone 4-byte quick-acknowledgment token from Telegram.
 				select {
-				case ch <- upstreamChunkMsg{data: header, midFrame: false}:
+				case ch <- upstreamChunkMsg{data: header}:
 				case <-ctx.Done():
 					return
 				}
@@ -317,14 +327,11 @@ func startUpstreamReader(ctx context.Context, upstream peer, firstHeader []byte,
 				frame := make([]byte, len(header)+int(size))
 				copy(frame, header)
 				if _, err := io.ReadFull(decReader, frame[len(header):]); err != nil {
-					select {
-					case ch <- upstreamChunkMsg{err: err}:
-					case <-ctx.Done():
-					}
+					report(err, false)
 					return
 				}
 				select {
-				case ch <- upstreamChunkMsg{data: frame, midFrame: false}:
+				case ch <- upstreamChunkMsg{data: frame, payload: true}:
 				case <-ctx.Done():
 					return
 				}
@@ -343,22 +350,19 @@ func startUpstreamReader(ctx context.Context, upstream peer, firstHeader []byte,
 				if n > 0 {
 					remaining -= int64(n)
 					select {
-					case ch <- upstreamChunkMsg{data: buf[:n], midFrame: remaining > 0}:
+					case ch <- upstreamChunkMsg{data: buf[:n], midFrame: remaining > 0, payload: true}:
 					case <-ctx.Done():
 						return
 					}
 				}
 				if err != nil {
-					select {
-					case ch <- upstreamChunkMsg{err: err, midFrame: remaining > 0}:
-					case <-ctx.Done():
-					}
+					report(err, remaining > 0)
 					return
 				}
 			}
 		}
 	}()
-	return ch, done
+	return ch, done, failed
 }
 
 func writeAll(w io.Writer, b []byte) (int, error) {
@@ -394,22 +398,19 @@ func (s *Server) serve(client net.Conn) {
 	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 	reader := &cipher.StreamReader{S: h.decrypt, R: client}
+	firstCtx, stopFirst := context.WithTimeout(ctx, 10*time.Second)
 	_ = client.SetReadDeadline(time.Now().Add(10 * time.Second))
-	header, size, err := readPacketHeader(reader, h.protocol)
-	var firstFrame []byte
-	if err == nil {
-		firstFrame = make([]byte, int(size)+len(header))
-		copy(firstFrame, header)
-		_, err = io.ReadFull(reader, firstFrame[len(header):])
-	}
+	first := s.readClientFrame(firstCtx, reader, h.protocol, 3)
+	stopFirst()
 	_ = client.SetReadDeadline(time.Time{})
-	if err != nil {
+	if first.err != nil {
 		return
 	}
 	openCtx, openCancel := context.WithTimeout(ctx, 12*time.Second)
 	started := time.Now()
 	s.dialing.Add(1)
-	channel, err := s.openChannel(openCtx, h, firstFrame)
+	channel, err := s.openChannel(openCtx, h, first.frame)
+	first.release()
 	s.dialing.Add(-1)
 	openCancel()
 	if err != nil {
@@ -424,7 +425,7 @@ func (s *Server) serve(client net.Conn) {
 				DurationMS: time.Since(started).Milliseconds(),
 			})
 			s.log("ERROR", "Маршрут Telegram недоступен", err.Error())
-			s.pingGuardian()
+			s.pingGuardian(poolKey{h.dc, h.media})
 		}
 		return
 	}
@@ -434,7 +435,8 @@ func (s *Server) serve(client net.Conn) {
 	tgEnc, tgDec := channel.encrypt, channel.decrypt
 	label := channel.label
 	connectedAt := time.Now()
-	connUp := uint64(len(firstFrame))
+	connUp := uint64(len(first.frame))
+	first.frame = nil
 	connDown := uint64(0)
 	s.mu.Lock()
 	s.lastRoute = label
@@ -442,48 +444,48 @@ func (s *Server) serve(client net.Conn) {
 	s.mu.Unlock()
 
 	upCtx, upCancel := context.WithCancel(ctx)
-	upCh, upDone := startUpstreamReader(upCtx, upstream, channel.firstHeader, tgDec, h.protocol)
+	upCh, upDone, upFailed := startUpstreamReader(upCtx, upstream, channel.firstHeader, tgDec, h.protocol)
+	stopUpClose := context.AfterFunc(upCtx, func() { _ = channel.upstream.Close() })
+	releaseRoute := channel.release
+	credited, latency := false, channel.latency
 
 	clientCh := make(chan clientFrameMsg, 1)
 	clientDone := make(chan struct{})
 	go func() {
 		defer close(clientDone)
+		defer close(clientCh)
 		for {
-			hdr, sz, rerr := readPacketHeader(reader, h.protocol)
-			if rerr != nil {
-				select {
-				case clientCh <- clientFrameMsg{err: rerr}:
-				case <-ctx.Done():
-				}
-				return
-			}
-			frame := make([]byte, len(hdr)+int(sz))
-			copy(frame, hdr)
-			if _, rerr = io.ReadFull(reader, frame[len(hdr):]); rerr != nil {
-				select {
-				case clientCh <- clientFrameMsg{err: rerr}:
-				case <-ctx.Done():
-				}
-				return
-			}
+			msg := s.readClientFrame(ctx, reader, h.protocol, 2)
 			select {
-			case clientCh <- clientFrameMsg{frame: frame}:
+			case clientCh <- msg:
 			case <-ctx.Done():
+				msg.release()
+				return
+			}
+			if msg.err != nil {
 				return
 			}
 		}
 	}()
 
 	closeCurrentUpstream := func() {
+		stopUpClose()
 		upCancel()
 		_ = upstream.Close()
 		<-upDone
+		if releaseRoute != nil {
+			releaseRoute()
+			releaseRoute = nil
+		}
 	}
 	defer func() {
 		cancel()
 		_ = client.Close()
 		closeCurrentUpstream()
 		<-clientDone
+		for msg := range clientCh {
+			msg.release()
+		}
 	}()
 
 	const (
@@ -493,6 +495,7 @@ func (s *Server) serve(client net.Conn) {
 	var pendingFrames [][]byte
 	pendingBytes := 0
 	pendingOverflow := false
+	replayedUnconfirmed := false
 	pushPending := func(frame []byte) {
 		if pendingOverflow {
 			return
@@ -506,17 +509,6 @@ func (s *Server) serve(client net.Conn) {
 		pendingFrames = append(pendingFrames, frame)
 		pendingBytes += len(frame)
 	}
-	popPending := func() {
-		if pendingOverflow {
-			pendingOverflow = false
-			return
-		}
-		if len(pendingFrames) > 0 {
-			pendingBytes -= len(pendingFrames[0])
-			pendingFrames = pendingFrames[1:]
-		}
-	}
-
 	midFrame := false
 	switchesUsed := 0
 	var mediaRate mediaDeliverySample
@@ -529,6 +521,7 @@ func (s *Server) serve(client net.Conn) {
 	}()
 
 	trySwitch := func(stage string, causeErr error, extraFrame []byte) bool {
+		s.pingGuardian(poolKey{h.dc, h.media})
 		duration := time.Since(connectedAt)
 		cause := classifyDisconnect(causeErr)
 		wsNormalClose := websocket.IsCloseError(causeErr, websocket.CloseNormalClosure, websocket.CloseGoingAway)
@@ -563,6 +556,8 @@ func (s *Server) serve(client net.Conn) {
 			ev.RecoveryFailure = "partial_frame"
 		case pendingOverflow:
 			ev.RecoveryFailure = "replay_limit"
+		case replayedUnconfirmed:
+			ev.RecoveryFailure = "replay_ambiguous"
 		case switchesUsed >= maxSeamlessSwitches:
 			ev.RecoveryFailure = "switch_limit"
 		case ctx.Err() != nil:
@@ -590,17 +585,17 @@ func (s *Server) serve(client net.Conn) {
 				if replayedBytes > 0 {
 					s.up.Add(replayedBytes)
 				}
-				pendingFrames = nil
-				pendingBytes = 0
-				pendingOverflow = false
+				replayedUnconfirmed = len(replay) != 0
 				s.mu.Lock()
 				s.lastRoute = label
 				s.lastErr = ""
 				s.mu.Unlock()
 				s.log("INFO", "Маршрут Telegram переключён без обрыва", ev.RouteLabel+" → "+label)
 				upCtx, upCancel = context.WithCancel(ctx)
-				upCh, upDone = startUpstreamReader(upCtx, upstream, replacement.firstHeader, tgDec, h.protocol)
-				s.pingGuardian()
+				upCh, upDone, upFailed = startUpstreamReader(upCtx, upstream, replacement.firstHeader, tgDec, h.protocol)
+				stopUpClose = context.AfterFunc(upCtx, func() { _ = replacement.upstream.Close() })
+				releaseRoute = replacement.release
+				credited, latency = false, replacement.latency
 				return true
 			}
 			switch {
@@ -616,19 +611,25 @@ func (s *Server) serve(client net.Conn) {
 		if !cleanClose {
 			s.failures.Add(1)
 			s.log("ERROR", "Соединение Telegram прервано", label+": "+causeErr.Error())
-			s.pingGuardian()
 		} else {
 			s.log("INFO", "Канал Telegram закрыт", label)
 		}
 		return false
 	}
 
+	clientInput := (<-chan clientFrameMsg)(clientCh)
+	var interrupted clientFrameMsg
+	defer func() {
+		if interrupted.release != nil {
+			interrupted.release()
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case msg := <-clientCh:
-			if msg.err != nil {
+		case msg, ok := <-clientInput:
+			if !ok || msg.err != nil {
 				s.router.recordCleanSession(candidate.id, time.Since(connectedAt))
 				s.log("INFO", "Канал Telegram закрыт", label)
 				return
@@ -638,14 +639,25 @@ func (s *Server) serve(client net.Conn) {
 			writeErr := upstream.WritePacket(bytes.NewReader(encoded), int64(len(encoded)))
 			if writeErr != nil {
 				if ctx.Err() != nil {
+					msg.release()
 					return
 				}
-				if !trySwitch("relay_write", writeErr, msg.frame) {
+				select {
+				case <-upFailed:
+					interrupted = msg
+					clientInput = nil
+					continue
+				default:
+				}
+				switched := trySwitch("relay_write", writeErr, msg.frame)
+				msg.release()
+				if !switched {
 					return
 				}
 				continue
 			}
 			pushPending(msg.frame)
+			msg.release()
 			connUp += uint64(len(msg.frame))
 			s.up.Add(uint64(len(msg.frame)))
 		case msg, ok := <-upCh:
@@ -653,9 +665,6 @@ func (s *Server) serve(client net.Conn) {
 				return
 			}
 			if len(msg.data) > 0 {
-				if !msg.midFrame {
-					popPending()
-				}
 				out := make([]byte, len(msg.data))
 				h.encrypt.XORKeyStream(out, msg.data)
 				_ = client.SetWriteDeadline(time.Now().Add(30 * time.Second))
@@ -677,13 +686,30 @@ func (s *Server) serve(client net.Conn) {
 					s.router.recordCleanSession(candidate.id, time.Since(connectedAt))
 					return
 				}
+				if msg.payload && !credited {
+					credited = true
+					s.router.success(candidate.id, latency)
+					if h.media {
+						s.router.warmBest(h.dc, h.media)
+					} else {
+						s.router.warm(h.dc, h.media, candidate)
+					}
+					s.log("INFO", "Есть обмен с Telegram", label)
+				}
 				midFrame = msg.midFrame
 			}
 			if msg.err != nil {
 				if ctx.Err() != nil {
 					return
 				}
-				if !trySwitch("relay_read", msg.err, nil) {
+				midFrame = midFrame || msg.midFrame
+				switched := trySwitch("relay_read", msg.err, interrupted.frame)
+				if interrupted.release != nil {
+					interrupted.release()
+					interrupted = clientFrameMsg{}
+					clientInput = clientCh
+				}
+				if !switched {
 					return
 				}
 			}
