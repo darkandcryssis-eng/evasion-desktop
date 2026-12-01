@@ -21,6 +21,10 @@ import (
 	"github.com/fitting-1c/evasion/internal/tunnel"
 )
 
+// albionRouteLock — замок на устройство WARP игры: его держит тот, кто ведёт
+// маршрут.
+const albionRouteLock = "albion-route.lock"
+
 const (
 	albionRouteRetry   = 5 * time.Second  // пауза после неудачного подъёма туннеля
 	albionRouteCheck   = 15 * time.Second // плановая проверка UDP через туннель
@@ -64,7 +68,7 @@ func albionRouteCommand(ctx context.Context, args []string) error {
 // runAlbionRoute ждёт клиент Albion и ведёт его маршрут, пока жив ctx. Его же
 // запускает основной обход: игроку не нужна отдельная команда.
 func runAlbionRoute(ctx context.Context, dir string, exes []string, logger *slog.Logger) error {
-	lock, err := enginelock.Acquire(enginelock.Options{Path: filepath.Join(dir, "albion-route.lock"), Filter: "albion-route"})
+	lock, err := enginelock.Acquire(enginelock.Options{Path: filepath.Join(dir, albionRouteLock), Filter: "albion-route"})
 	if err != nil {
 		return err
 	}

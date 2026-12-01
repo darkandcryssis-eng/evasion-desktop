@@ -20,6 +20,7 @@ import (
 
 	"github.com/fitting-1c/evasion/internal/albion"
 	"github.com/fitting-1c/evasion/internal/capture"
+	"github.com/fitting-1c/evasion/internal/enginelock"
 	"github.com/fitting-1c/evasion/internal/gamefilter"
 	"github.com/fitting-1c/evasion/internal/gameproxy"
 	"github.com/fitting-1c/evasion/internal/windivert"
@@ -101,6 +102,13 @@ func albionWatchCommand(ctx context.Context, args []string) error {
 		if err := o.Validate(); err != nil {
 			return err
 		}
+		// Тот же замок, что у постоянного маршрута: два туннеля с одним ключом
+		// WARP отбирали бы сессию друг у друга и рвали игру.
+		lock, err := enginelock.Acquire(enginelock.Options{Path: filepath.Join(defaultStateDir, albionRouteLock), Filter: "albion-route"})
+		if err != nil {
+			return fmt.Errorf("маршрут Albion уже работает (обход или albion-route), --warp с ним не совместим: %w", err)
+		}
+		defer lock.Release()
 		fmt.Fprintln(os.Stderr, "Поднимаю туннель WARP…")
 		tn, err := openAlbionWARP(watchCtx, defaultStateDir, newLogger(os.Stderr, false))
 		if err != nil {
