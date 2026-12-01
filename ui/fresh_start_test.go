@@ -18,13 +18,15 @@ func TestCleanDataAfterUpdateKeepsSettings(t *testing.T) {
 		}
 	}
 	keep := []string{"launch-settings.json", "game-filter.json", "telegram-proxy.json", customIPsFile, gameRouteFile, "reports/settings.json", "reports/outbox/1.json",
-		"runtime/WinDivert.dll", "runtime/xray.exe", "state/warp.json", "state/system.json"}
+		"Evasion.exe", "Evasion.exe.old", ".evasion-update-1234/ready",
+		"runtime/WinDivert.dll", "runtime/xray.exe", "state/warp.json", "state/system.json", "state/engine.lock.guard"}
 	gone := []string{"state/rotation.json", "state/events.jsonl", "state/youtube-known-good.json", "state/warp-hosts.json",
 		"telegram-routes-abc.json", "youtube-profile-abc.json", "crash.log", "session.json", "game-runtime/state/gamefilter.json", "config.json", "icon.png", "telegram-disconnects.jsonl", "runtime/evasion.exe", "runtime/zapret/bin/winws2.exe"}
 	for _, f := range append(append([]string{}, keep...), gone...) {
 		write(f)
 	}
-	if !cleanDataAfterUpdate(dir, "0.1.70") {
+	exe := filepath.Join(dir, "Evasion.exe")
+	if !cleanDataAfterUpdate(dir, "0.1.70", exe) {
 		t.Fatal("first run after update must clean")
 	}
 	for _, f := range keep {
@@ -38,13 +40,70 @@ func TestCleanDataAfterUpdateKeepsSettings(t *testing.T) {
 		}
 	}
 	write("state/rotation.json")
-	if cleanDataAfterUpdate(dir, "0.1.70") {
+	if cleanDataAfterUpdate(dir, "0.1.70", exe) {
 		t.Fatal("same version cleaned twice")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "state/rotation.json")); err != nil {
 		t.Fatal("state of the current version removed")
 	}
-	if cleanDataAfterUpdate(dir, "dev") {
+	if cleanDataAfterUpdate(dir, "dev", exe) {
 		t.Fatal("dev build must not clean")
+	}
+}
+
+func TestPendingUpdateDoesNotWipePreviousConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "Evasion.exe")
+	stage := updateDirPrefix + "1234"
+	if err := os.Mkdir(filepath.Join(dir, stage), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(dir, payloadConfig)
+	marker := filepath.Join(dir, installedVersionFile)
+	for path, value := range map[string]string{config: "custom config", marker: "0.1.69\n"} {
+		if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if cleanStartupData(dir, "0.1.70", exe, []string{updateReadyFlag + stage + ":0.1.70"}) {
+		t.Fatal("unconfirmed update triggered cleanup")
+	}
+	if cleanStartupData(dir, "0.1.70", exe, []string{updateReadyFlag + stage + ":0.1.71"}) {
+		t.Fatal("wrong candidate version triggered cleanup")
+	}
+	if cleanStartupData(dir, "0.1.69", exe, []string{updateRolledBackFlag}) {
+		t.Fatal("rollback triggered cleanup")
+	}
+	for path, want := range map[string]string{config: "custom config", marker: "0.1.69\n"} {
+		if b, err := os.ReadFile(path); err != nil || string(b) != want {
+			t.Fatalf("%s = %q (%v), want %q", path, b, err, want)
+		}
+	}
+	if !cleanStartupData(dir, "0.1.70", exe, nil) {
+		t.Fatal("ordinary launch did not migrate")
+	}
+}
+
+func TestVerifiedUpdateDoesNotWipeNewRoutingStateOnRestart(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeInstalledVersion(dir, "0.1.69"); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(dir, "state")
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	routes := filepath.Join(state, "rtctrack.json")
+	if err := os.WriteFile(routes, []byte("new routing state"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeInstalledVersion(dir, "0.1.70"); err != nil {
+		t.Fatal(err)
+	}
+	if cleanStartupData(dir, "0.1.70", "", nil) {
+		t.Fatal("restart purged the state of a verified update")
+	}
+	if b, err := os.ReadFile(routes); err != nil || string(b) != "new routing state" {
+		t.Fatalf("routing state = %q (%v)", b, err)
 	}
 }

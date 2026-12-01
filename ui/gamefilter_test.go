@@ -5,8 +5,44 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 )
+
+func TestGameSnapshotRejectsOversizedOrStaleData(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, "game-runtime", "state", "gamefilter.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	snap := gameSnapshot{PID: 30, Mode: "auto", Protocol: "tcp", At: now.Format(time.RFC3339Nano), Targets: []string{"game.exe"}}
+	data, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(b []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(data)
+	if got, ok := readGameSnapshot(base, 30, "auto", "tcp", now); !ok || len(got.Targets) != 1 {
+		t.Fatalf("fresh snapshot rejected: %+v", got)
+	}
+	if _, ok := readGameSnapshot(base, 31, "auto", "tcp", now); ok {
+		t.Fatal("different engine snapshot accepted")
+	}
+	if _, ok := readGameSnapshot(base, 30, "auto", "tcp", now.Add(6*time.Second)); ok {
+		t.Fatal("stale snapshot accepted")
+	}
+	write(append(data, strings.Repeat(" ", 16384)...))
+	if _, ok := readGameSnapshot(base, 30, "auto", "tcp", now); ok {
+		t.Fatal("oversized snapshot accepted")
+	}
+}
 
 func TestGameSettingsDefaultAndCorruptFallback(t *testing.T) {
 	dir := t.TempDir()

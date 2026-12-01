@@ -4,21 +4,31 @@ package windivert
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/windows"
 )
+
+func TestWinDivertLoaderRequiresAbsolutePath(t *testing.T) {
+	if _, err := loadWinDivert("WinDivert.dll"); err == nil {
+		t.Fatal("loaded WinDivert using a relative path")
+	}
+}
 
 func TestNativeReceiveShutdownUnblocks(t *testing.T) {
 	path := os.Getenv("EVASION_WINDIVERT_TEST_DLL")
 	if path == "" {
 		t.Skip("native driver test")
 	}
-	previous := dll
-	dll = windows.NewLazyDLL(path)
-	defer func() { dll = previous }()
-	h, err := Open("false")
+	path, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api, err := loadWinDivert(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := api.openNetwork("false", 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

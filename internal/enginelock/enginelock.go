@@ -75,6 +75,12 @@ func Acquire(opts Options) (*Lock, error) {
 	}
 	alive := entryAlive(opts.Alive)
 
+	unlock, err := lockRegistry(opts.Path, true)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	// Читаем существующие записи, фильтруем мёртвые.
 	entries, err := loadEntries(opts.Path)
 	if err != nil {
@@ -131,13 +137,19 @@ func (l *Lock) Release() error {
 	}
 	l.closed = true
 
+	unlock, err := lockRegistry(l.path, false)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
 	entries, err := loadEntries(l.path)
 	if err != nil {
 		return err
 	}
 	out := entries[:0]
 	for _, e := range entries {
-		if e.PID == l.entry.PID && e.Filter == l.entry.Filter {
+		if e.PID == l.entry.PID && e.Filter == l.entry.Filter && e.StartedAt.Equal(l.entry.StartedAt) {
 			continue
 		}
 		out = append(out, e)
@@ -163,6 +175,12 @@ func (l *Lock) Entry() Entry {
 // файла. Нужна команде doctor для показа «кто запущен» и команде cleanup,
 // чтобы вывести предупреждение. Мёртвые записи отфильтровываются.
 func ListLive(path string, alive AliveFunc) ([]Entry, error) {
+	unlock, err := lockRegistry(path, false)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	live := entryAlive(alive)
 	entries, err := loadEntries(path)
 	if err != nil {
@@ -175,6 +193,30 @@ func ListLive(path string, alive AliveFunc) ([]Entry, error) {
 		}
 	}
 	return out, nil
+}
+
+// The guard is never unlinked, even if the last engine removes the registry.
+func lockRegistry(path string, create bool) (func(), error) {
+	flags := os.O_RDWR
+	if create {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return nil, fmt.Errorf("enginelock: создание каталога: %w", err)
+		}
+		flags |= os.O_CREATE
+	}
+	f, err := os.OpenFile(path+".guard", flags, 0o644)
+	if !create && errors.Is(err, os.ErrNotExist) {
+		return func() {}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("enginelock: открытие блокировки: %w", err)
+	}
+	unlock, err := lockFile(f)
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("enginelock: захват блокировки: %w", err)
+	}
+	return func() { unlock(); _ = f.Close() }, nil
 }
 
 // filtersConflict отвечает на вопрос «могут ли эти два фильтра одновременно
@@ -226,12 +268,19 @@ func saveEntries(path string, entries []Entry) error {
 	if err != nil {
 		return fmt.Errorf("enginelock: сериализация: %w", err)
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return fmt.Errorf("enginelock: запись %s: %w", tmp, err)
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("enginelock: создание временного файла: %w", err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return fmt.Errorf("enginelock: запись %s: %w", f.Name(), err)
+	}
+	if err := os.Rename(f.Name(), path); err != nil {
 		return fmt.Errorf("enginelock: атомарная замена %s: %w", path, err)
 	}
 	return nil

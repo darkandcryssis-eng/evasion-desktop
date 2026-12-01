@@ -4,6 +4,9 @@ package windivert
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
 	"unsafe"
 
 	"github.com/fitting-1c/evasion/internal/capture"
@@ -26,15 +29,46 @@ const (
 	queueSizeParam   = 2
 )
 
-var (
-	dll          = windows.NewLazyDLL("WinDivert.dll")
-	procOpen     = dll.NewProc("WinDivertOpen")
-	procRecv     = dll.NewProc("WinDivertRecv")
-	procRecvEx   = dll.NewProc("WinDivertRecvEx")
-	procSend     = dll.NewProc("WinDivertSend")
-	procClose    = dll.NewProc("WinDivertClose")
-	procSetParam = dll.NewProc("WinDivertSetParam")
-)
+type winDivertAPI struct {
+	open, recv, recvEx, send, close, setParam, shutdown *windows.Proc
+}
+
+var defaultWinDivert = sync.OnceValues(func() (*winDivertAPI, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	return loadWinDivert(filepath.Join(filepath.Dir(exe), "WinDivert.dll"))
+})
+
+func loadWinDivert(path string) (*winDivertAPI, error) {
+	if !filepath.IsAbs(path) {
+		return nil, fmt.Errorf("windivert: absolute DLL path required")
+	}
+	// The engine runs elevated: never search the working directory or PATH.
+	module, err := windows.LoadLibraryEx(path, 0, windows.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|windows.LOAD_LIBRARY_SEARCH_SYSTEM32)
+	if err != nil {
+		return nil, err
+	}
+	dll := &windows.DLL{Name: path, Handle: module}
+	api := &winDivertAPI{}
+	for _, entry := range []struct {
+		name string
+		proc **windows.Proc
+	}{
+		{"WinDivertOpen", &api.open}, {"WinDivertRecv", &api.recv},
+		{"WinDivertRecvEx", &api.recvEx}, {"WinDivertSend", &api.send},
+		{"WinDivertClose", &api.close}, {"WinDivertSetParam", &api.setParam},
+		{"WinDivertShutdown", &api.shutdown},
+	} {
+		*entry.proc, err = dll.FindProc(entry.name)
+		if err != nil {
+			_ = dll.Release()
+			return nil, err
+		}
+	}
+	return api, nil
+}
 
 var (
 	_ capture.PacketSource = (*Handle)(nil)
@@ -46,10 +80,12 @@ var (
 // Приём и его буфер принадлежат одной горутине; отправка может идти параллельно.
 type Handle struct {
 	h           uintptr
+	api         *winDivertAPI
 	buf         []byte
 	addresses   []Address
 	packets     [][]byte
 	packetAddrs []Address
+	packetSlots [maxBatchSize][]byte
 	nextPacket  int
 	batch       bool
 }
@@ -62,21 +98,27 @@ type Handle struct {
 // sniff и не drop).
 func Open(filter string) (*Handle, error) { return openNetwork(scopeFilter(filter), 0, 0) }
 
-// Observe copies packets without delaying or suppressing originals.
 func OpenPriority(filter string, priority int16) (*Handle, error) {
 	return openNetwork(filter, priority, 0)
 }
+
+// Observe copies packets without delaying or suppressing originals.
 func Observe(filter string) (*Handle, error) { return openNetwork(filter, 100, 1) }
 
 func openNetwork(filter string, priority int16, flags uint64) (*Handle, error) {
-	if err := dll.Load(); err != nil {
+	api, err := defaultWinDivert()
+	if err != nil {
 		return nil, newOpenError(err)
 	}
+	return api.openNetwork(filter, priority, flags)
+}
+
+func (api *winDivertAPI) openNetwork(filter string, priority int16, flags uint64) (*Handle, error) {
 	f, err := windows.BytePtrFromString(filter)
 	if err != nil {
 		return nil, fmt.Errorf("windivert: негодный фильтр: %w", err)
 	}
-	r, _, callErr := procOpen.Call(
+	r, _, callErr := api.open.Call(
 		uintptr(unsafe.Pointer(f)),
 		uintptr(layerNetwork),
 		uintptr(priority), // приоритет
@@ -85,16 +127,10 @@ func openNetwork(filter string, priority int16, flags uint64) (*Handle, error) {
 	if r == invalidHandle {
 		return nil, newOpenError(callErr)
 	}
-	handle := &Handle{
-		h:         r,
-		buf:       make([]byte, maxBatchSize*maxPacketLen),
-		addresses: make([]Address, maxBatchSize),
-		batch:     true,
-	}
-	procSetParam.Call(r, uintptr(queueLengthParam), 8192)
-	procSetParam.Call(r, uintptr(queueTimeParam), 2000)
-	procSetParam.Call(r, uintptr(queueSizeParam), 8388608)
-	return handle, nil
+	api.setParam.Call(r, uintptr(queueLengthParam), 8192)
+	api.setParam.Call(r, uintptr(queueTimeParam), 2000)
+	api.setParam.Call(r, uintptr(queueSizeParam), 8388608)
+	return &Handle{h: r, api: api, batch: true}, nil
 }
 
 // Recv принимает очередной пакет.
@@ -103,6 +139,10 @@ func openNetwork(filter string, priority int16, flags uint64) (*Handle, error) {
 // (контракт capture). Направление берётся из адреса; сам адрес кладётся в
 // Reinject непрозрачно и обязан вернуться в Send.
 func (h *Handle) Recv() (capture.Packet, error) {
+	if h.buf == nil {
+		h.buf = make([]byte, maxBatchSize*maxPacketLen)
+		h.addresses = make([]Address, maxBatchSize)
+	}
 	for {
 		if h.nextPacket < len(h.packets) {
 			i := h.nextPacket
@@ -127,7 +167,7 @@ func (h *Handle) Recv() (capture.Packet, error) {
 
 		var addr Address
 		var recvLen uint32
-		r, _, callErr := procRecv.Call(
+		r, _, callErr := h.api.recv.Call(
 			h.h,
 			uintptr(unsafe.Pointer(&h.buf[0])),
 			uintptr(len(h.buf)),
@@ -148,7 +188,7 @@ func (h *Handle) Recv() (capture.Packet, error) {
 func (h *Handle) recvBatch() error {
 	var recvLen uint32
 	addrLen := uint32(len(h.addresses)) * uint32(unsafe.Sizeof(Address{}))
-	r, _, callErr := procRecvEx.Call(
+	r, _, callErr := h.api.recvEx.Call(
 		h.h,
 		uintptr(unsafe.Pointer(&h.buf[0])),
 		uintptr(len(h.buf)),
@@ -166,13 +206,13 @@ func (h *Handle) recvBatch() error {
 		return fmt.Errorf("windivert: WinDivertRecvEx returned oversized packet buffer")
 	}
 
-	packets, splitErr := splitPacketBatch(h.buf[:recvLen])
+	packets, splitErr := splitPacketBatch(h.buf[:recvLen], h.packetSlots[:0])
 	addrSize := uint32(unsafe.Sizeof(Address{}))
 	addrCount := int(addrLen / addrSize)
 	if splitErr != nil {
 		h.batch = false
 		if addrCount == 1 && recvLen > 0 {
-			packets = [][]byte{h.buf[:recvLen]}
+			packets = append(h.packetSlots[:0], h.buf[:recvLen:recvLen])
 		}
 	}
 	if addrLen%addrSize != 0 || addrCount > len(h.addresses) || len(packets) != addrCount {
@@ -198,7 +238,7 @@ func (h *Handle) Send(p capture.Packet) error {
 		return nil
 	}
 	var sendLen uint32
-	r, _, callErr := procSend.Call(
+	r, _, callErr := h.api.send.Call(
 		h.h,
 		uintptr(unsafe.Pointer(&p.Data[0])),
 		uintptr(len(p.Data)),
@@ -214,7 +254,7 @@ func (h *Handle) Send(p capture.Packet) error {
 // Close закрывает дескриптор. Закрытие разблокирует зависший на приёме Recv
 // ошибкой — так цикл перехвата и останавливают.
 func (h *Handle) Close() error {
-	r, _, callErr := procClose.Call(h.h)
+	r, _, callErr := h.api.close.Call(h.h)
 	if r == 0 {
 		return fmt.Errorf("windivert: WinDivertClose: %w", callErr)
 	}
@@ -223,7 +263,7 @@ func (h *Handle) Close() error {
 
 // ShutdownReceive stops capture while allowing queued originals to be drained.
 func (h *Handle) ShutdownReceive() error {
-	r, _, err := dll.NewProc("WinDivertShutdown").Call(h.h, 0x1)
+	r, _, err := h.api.shutdown.Call(h.h, 0x1)
 	if r == 0 {
 		return fmt.Errorf("windivert: stop capture: %w", err)
 	}

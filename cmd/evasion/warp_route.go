@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -412,7 +413,7 @@ func openWARP(ctx context.Context, dir string, logger *slog.Logger) (warpDialer,
 	}
 	var lastErr error
 	for _, obfs := range profiles {
-		tn, err := openWARPTunnelFile(ctx, dir, warpStateFile, warpPortWait, warpReserveBatch, obfs, false, nil, logger)
+		tn, err := openWARPTunnelFile(ctx, dir, warpStateFile, warpPortWait, warpReserveBatch, obfs, false, false, nil, logger)
 		if err == nil {
 			if data, err := json.Marshal(struct{ Name string }{obfs.Name}); err == nil {
 				_ = os.WriteFile(filepath.Join(dir, warpReserveObfsFile), data, 0o644)
@@ -428,7 +429,7 @@ func openWARP(ctx context.Context, dir string, logger *slog.Logger) (warpDialer,
 	return nil, lastErr
 }
 
-func openWARPTunnelFile(ctx context.Context, dir, stateFile string, portWait time.Duration, parallelBatch int, obfs tunnel.Obfuscation, multiHost bool, exclude map[string]struct{}, logger *slog.Logger) (*tunnel.Tunnel, error) {
+func openWARPTunnelFile(ctx context.Context, dir, stateFile string, portWait time.Duration, parallelBatch int, obfs tunnel.Obfuscation, multiHost, retryDiscovery bool, exclude map[string]struct{}, logger *slog.Logger) (*tunnel.Tunnel, error) {
 	path := filepath.Join(dir, stateFile)
 	acc, err := loadWARPAccount(path)
 	if err != nil {
@@ -459,7 +460,7 @@ func openWARPTunnelFile(ctx context.Context, dir, stateFile string, portWait tim
 	opts := tunnel.Options{Account: acc, Logger: quiet, Obfuscation: obfs, VerifyUDP: multiHost}
 	var tn *tunnel.Tunnel
 	if multiHost {
-		endpoints := warpMultiHostEndpoints(acc.PeerEndpoint, exclude)
+		endpoints := telegramWARPDiscoveryEndpoints(acc.PeerEndpoint, exclude, retryDiscovery)
 		logger.Info("резерв WARP: перебор адресов", "адресов", len(endpoints), "параллельно", max(1, parallelBatch), "маскировка", obfuscationLabel(obfs), "мусор", obfs.Junk, "исключено", len(exclude))
 		tn, err = selectTelegramWARP(ctx, endpoints, parallelBatch, func(ctx context.Context, candidates []string, batch int) (*tunnel.Tunnel, error) {
 			if len(candidates) == 1 {
@@ -610,6 +611,21 @@ func warpMultiHostEndpoints(savedEndpoint string, deprioritize map[string]struct
 		}
 	}
 	return append(preferred, deferred...)
+}
+
+func telegramWARPDiscoveryEndpoints(savedEndpoint string, deprioritize map[string]struct{}, retry bool) []string {
+	endpoints := warpMultiHostEndpoints(savedEndpoint, deprioritize)
+	if retry {
+		deferred := slices.IndexFunc(endpoints, func(endpoint string) bool {
+			_, slow := deprioritize[endpoint]
+			return slow
+		})
+		if deferred < 0 {
+			deferred = len(endpoints)
+		}
+		slices.Reverse(endpoints[:deferred])
+	}
+	return endpoints
 }
 
 // warpPorts ставит первым порт, на котором туннель поднимался в прошлый раз.

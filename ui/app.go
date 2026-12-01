@@ -54,18 +54,18 @@ type App struct {
 	conflicts       conflictReport
 	gameArmed       atomic.Bool
 	updates         *updater
+	readyOnce       sync.Once
+	windowReady     chan struct{}
 	reports         *autoReporter
 	ymusic          ymusicModule
 }
 
 func NewApp() *App {
-	return &App{engine: newEngineManager(), games: newEngineManager(), tray: newTrayControl(), updates: newUpdater()}
+	return &App{engine: newEngineManager(), games: newEngineManager(), tray: newTrayControl(), updates: newUpdater(), windowReady: make(chan struct{})}
 }
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-	removeUpdateFiles()
-	// После обновления — с чистого листа (до чтения любого состояния).
 	cleanAfterUpdate()
 	a.startReliabilityLog()
 	// Подчистить оставшиеся подпроцессы этой установки Evasion.
@@ -138,7 +138,10 @@ func (a *App) shutdown(context.Context) {
 
 // onSecondInstance — вторая копия оболочки завершается, а эта поднимает своё
 // окно из трея/свёрнутого состояния на передний план (см. SingleInstanceLock).
-func (a *App) onSecondInstance(options.SecondInstanceData) { a.showWindow() }
+func (a *App) onSecondInstance(data options.SecondInstanceData) {
+	a.showWindow()
+	go a.confirmUpdateArgs(data.Args)
+}
 
 // MinimiseToTray прячет окно в системный трей (значок остаётся; вернуть —
 // клик по значку или пункт «Открыть»). Отдельно от обычной кнопки сворачивания

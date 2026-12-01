@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -36,6 +37,7 @@ const (
 	updateAssetMac        = "Evasion-macOS.zip"
 	updateInterval        = 2 * time.Minute
 	updateDownloadTimeout = 15 * time.Minute
+	maxUpdateSize         = 256 << 20
 	updatedFromFlag       = "--updated-from="
 	resumeFlag            = "--resume="
 	// Старая копия останавливает игровой фильтр и движок, до stopTimeout каждый.
@@ -72,10 +74,31 @@ func newUpdater() *updater {
 	return &updater{
 		state:    UpdateState{Current: appVersion},
 		releases: updateReleases,
-		client:   &http.Client{},
+		client:   &http.Client{CheckRedirect: checkUpdateRedirect},
 		exePath:  currentExecutable,
 		launch:   launchUpdatedCopy,
 	}
+}
+
+func checkUpdateRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("слишком много перенаправлений обновления")
+	}
+	if len(via) == 0 {
+		return nil
+	}
+	from, to := via[0].URL, req.URL
+	if from.Scheme != to.Scheme {
+		return errors.New("обновление перенаправлено на незащищённый адрес")
+	}
+	if strings.EqualFold(to.Host, from.Host) {
+		return nil
+	}
+	if from.Scheme == "https" && strings.EqualFold(from.Host, "github.com") &&
+		strings.Contains(from.Path, "/releases/download/") && strings.EqualFold(to.Host, "release-assets.githubusercontent.com") {
+		return nil
+	}
+	return errors.New("обновление перенаправлено на неизвестный сервер")
 }
 
 func launchUpdatedCopy(exe string, args ...string) error {
@@ -155,11 +178,15 @@ func (u *updater) latestTag(ctx context.Context) (string, error) {
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("GitHub ответил %s", resp.Status)
 	}
-	final := resp.Request.URL.Path
-	if path.Base(path.Dir(final)) != "tag" {
+	base, err := url.Parse(u.releases)
+	final := resp.Request.URL
+	tag := path.Base(final.Path)
+	if _, ok := parseVersion(tag); err != nil || !ok || final.Scheme != base.Scheme ||
+		!strings.EqualFold(final.Host, base.Host) || final.Path != base.Path+"/tag/"+tag ||
+		!strings.HasPrefix(tag, "v") {
 		return "", errors.New("релизов пока нет")
 	}
-	return path.Base(final), nil
+	return tag, nil
 }
 
 func (u *updater) check(ctx context.Context) (UpdateState, error) {
@@ -237,6 +264,9 @@ func (u *updater) expectedSum(ctx context.Context, tag string) (string, error) {
 	if len(fields) == 0 || len(fields[0]) != sha256.Size*2 {
 		return "", errors.New("контрольная сумма релиза не читается")
 	}
+	if _, err := hex.DecodeString(fields[0]); err != nil {
+		return "", errors.New("контрольная сумма релиза не читается")
+	}
 	return strings.ToLower(fields[0]), nil
 }
 
@@ -260,7 +290,10 @@ func (u *updater) download(ctx context.Context, tag, dst string) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GitHub ответил %s", resp.Status)
 	}
-	f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if resp.ContentLength > maxUpdateSize {
+		return errors.New("файл обновления слишком велик")
+	}
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o755)
 	if err != nil {
 		return err
 	}
@@ -271,6 +304,10 @@ func (u *updater) download(ctx context.Context, tag, dst string) error {
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
+			if done+int64(n) > maxUpdateSize {
+				err = errors.New("файл обновления слишком велик")
+				break
+			}
 			if _, err = f.Write(buf[:n]); err != nil {
 				break
 			}
@@ -304,8 +341,7 @@ func (u *updater) download(ctx context.Context, tag, dst string) error {
 }
 
 // install скачивает новую версию, ставит её на место текущего Evasion.exe и
-// запускает. Работающий exe в Windows нельзя перезаписать, но можно
-// переименовать: старая копия остаётся рядом как .old до следующего запуска.
+// запускает наблюдатель из предыдущей версии (.old).
 func (u *updater) install(ctx context.Context, relaunchArgs []string) error {
 	u.mu.Lock()
 	if u.state.Downloading {
@@ -336,23 +372,38 @@ func (u *updater) replace(ctx context.Context, tag string, relaunchArgs []string
 	if err != nil {
 		return err
 	}
-	fresh, old := exe+".new", exe+".old"
+	dir, err := os.MkdirTemp(filepath.Dir(exe), updateDirPrefix)
+	if err != nil {
+		return err
+	}
+	watching := false
+	defer func() {
+		if !watching {
+			cleanUpdateDir(dir)
+		}
+	}()
+	fresh, old := filepath.Join(dir, "download.exe"), exe+".old"
 	if err := u.download(ctx, tag, fresh); err != nil {
 		return fmt.Errorf("не удалось скачать обновление: %w", err)
 	}
-	_ = os.Remove(old)
+	if err := os.Remove(old + updateVerifiedSuffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.Remove(old); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	if err := os.Rename(exe, old); err != nil {
-		_ = os.Remove(fresh)
 		return fmt.Errorf("не удалось заменить %s: %w", exe, err)
 	}
 	if err := os.Rename(fresh, exe); err != nil {
-		_ = os.Remove(fresh)
 		return rollbackUpdate(old, exe, fmt.Errorf("не удалось заменить %s: %w", exe, err))
 	}
-	args := append([]string{updatedFromFlag + strconv.Itoa(os.Getpid())}, relaunchArgs...)
-	if err := u.launch(exe, args...); err != nil {
-		return rollbackUpdate(old, exe, fmt.Errorf("не удалось запустить новую версию: %w", err))
+	args := append([]string{updateWatchFlag, updatedFromFlag + strconv.Itoa(os.Getpid()),
+		updateReadyFlag + filepath.Base(dir) + ":" + strings.TrimPrefix(tag, "v")}, relaunchArgs...)
+	if err := u.launch(old, args...); err != nil {
+		return rollbackUpdate(old, exe, fmt.Errorf("не удалось запустить наблюдатель обновления: %w", err))
 	}
+	watching = true
 	return nil
 }
 
@@ -364,23 +415,25 @@ func rollbackUpdate(old, exe string, cause error) error {
 }
 
 // waitForPreviousCopy ждёт выхода старой копии до проверки блокировки одного экземпляра.
-func waitForPreviousCopy(args []string) {
+func waitForPreviousCopy(args []string) bool {
 	for _, arg := range args {
-		pid, err := strconv.Atoi(strings.TrimPrefix(arg, updatedFromFlag))
-		if !strings.HasPrefix(arg, updatedFromFlag) || err != nil {
+		value, ok := strings.CutPrefix(arg, updatedFromFlag)
+		if !ok {
 			continue
 		}
-		for deadline := time.Now().Add(oldCopyExitWait); pidAlive(pid) && time.Now().Before(deadline); {
+		pid, err := strconv.ParseInt(value, 10, 32)
+		if err != nil || pid <= 0 || int(pid) == os.Getpid() {
+			return false
+		}
+		for deadline := time.Now().Add(oldCopyExitWait); pidAlive(int(pid)); {
+			if time.Now().After(deadline) {
+				return false
+			}
 			time.Sleep(200 * time.Millisecond)
 		}
+		return true
 	}
-}
-
-func removeUpdateFiles() {
-	if exe, err := currentExecutable(); err == nil {
-		_ = os.Remove(exe + ".old")
-		_ = os.Remove(exe + ".new")
-	}
+	return true
 }
 
 func (a *App) startUpdater(ctx context.Context) {

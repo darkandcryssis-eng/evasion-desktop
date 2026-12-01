@@ -65,6 +65,25 @@ func TestAutoReportNeedsConsent(t *testing.T) {
 	}
 }
 
+func TestAnonymousReportRedirectDoesNotSendOrDropReport(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/v1/report" {
+			t.Error("followed a redirect with an anonymous report")
+			return
+		}
+		http.Redirect(w, req, "/other", http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	r := newAutoReporter(t.TempDir(), srv.URL+"/v1/report")
+	r.client = srv.Client()
+	if _, err := r.enqueue(autoReportPayload{Kind: reportKindManual}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.flush(t.Context()); err != errReportRetry || len(r.outbox()) != 1 {
+		t.Fatalf("redirect should leave the report queued: %v", err)
+	}
+}
+
 func TestAutoReportThrottle(t *testing.T) {
 	r, _ := newTestReporter(t)
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)

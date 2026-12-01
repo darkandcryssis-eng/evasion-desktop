@@ -3,10 +3,12 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 )
 
-// После обновления Evasion начинает с чистого листа: папка данных
+// При обычном запуске другой версии Evasion начинает с чистого листа: папка данных
 // (%LOCALAPPDATA%\Evasion) очищается от всего, что прошлая версия выучила и
 // накопила — выбранные способы обхода, ротации, кэши маршрутов, журналы, старый
 // config.json, игровая копия движка. Остаются только настройки пользователя и
@@ -25,6 +27,7 @@ var freshStateKeep = map[string]bool{
 	"warp-reserve-obfs.json":  true,
 	"system.json":             true,
 	"engine.lock":             true,
+	"engine.lock.guard":       true,
 }
 
 // freshRuntimeKeep — что остаётся в runtime\: WinDivert (драйвер может быть
@@ -53,18 +56,46 @@ var freshTopKeep = map[string]bool{
 	"state":                      true, // чистится по freshStateKeep
 }
 
-func cleanAfterUpdate() { cleanDataAfterUpdate(dataDir(), appVersion) }
+func cleanAfterUpdate() {
+	exe, _ := currentExecutable()
+	cleanStartupData(dataDir(), appVersion, exe, os.Args[1:])
+}
+
+func cleanStartupData(dir, version, exe string, args []string) bool {
+	if slices.Contains(args, updateRolledBackFlag) {
+		return false
+	}
+	if exe != "" {
+		if stage := updateReadyDir(exe, args, ""); stage != "" {
+			if info, err := os.Lstat(stage); err == nil && info.IsDir() {
+				// The candidate may still roll back. The watcher records the accepted version.
+				return false
+			}
+		}
+	}
+	cleanVerifiedUpdateBackup(exe)
+	return cleanDataAfterUpdate(dir, version, exe)
+}
 
 // cleanDataAfterUpdate чистит папку данных, если версия сменилась. true —
 // чистка была. Ошибки удаления отдельных файлов (файл занят) не мешают
 // запуску: такой файл просто останется.
-func cleanDataAfterUpdate(dir, version string) bool {
+func cleanDataAfterUpdate(dir, version, exe string) bool {
 	if version == "" || version == "dev" {
 		return false
 	}
 	marker := filepath.Join(dir, installedVersionFile)
 	if prev, err := os.ReadFile(marker); err == nil && strings.TrimSpace(string(prev)) == version {
 		return false
+	}
+	exeDir := dir
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		exeDir = resolved
+	}
+	if exe != "" {
+		if resolved, err := filepath.EvalSymlinks(filepath.Dir(exe)); err == nil {
+			exe = filepath.Join(resolved, filepath.Base(exe))
+		}
 	}
 	if entries, err := os.ReadDir(filepath.Join(dir, "state")); err == nil {
 		for _, e := range entries {
@@ -82,13 +113,41 @@ func cleanDataAfterUpdate(dir, version string) bool {
 	}
 	if entries, err := os.ReadDir(dir); err == nil {
 		for _, e := range entries {
-			if !freshTopKeep[e.Name()] {
+			if !freshTopKeep[e.Name()] && !isUpdateStageName(e.Name()) && !isInstalledExecutable(exeDir, e.Name(), exe) {
 				_ = os.RemoveAll(filepath.Join(dir, e.Name()))
 			}
 		}
 	}
-	if err := os.MkdirAll(dir, 0o755); err == nil {
-		_ = os.WriteFile(marker, []byte(version+"\n"), 0o644)
-	}
+	_ = writeInstalledVersion(dir, version)
 	return true
+}
+
+func writeInstalledVersion(dir, version string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, "installed-version-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.WriteString(version + "\n")
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), filepath.Join(dir, installedVersionFile))
+}
+
+func isInstalledExecutable(dir, name, exe string) bool {
+	if exe == "" {
+		return false
+	}
+	p := filepath.Join(dir, name)
+	if runtime.GOOS == "windows" {
+		p, exe = strings.ToLower(p), strings.ToLower(exe)
+	}
+	return p == exe || p == exe+".old" || p == exe+".new" || p == exe+".old"+updateVerifiedSuffix
 }
