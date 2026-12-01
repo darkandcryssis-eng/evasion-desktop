@@ -110,7 +110,7 @@ export function ServicesScreen({ state, onOpen }: { state: AppState | null; onOp
               </header>
               <ul className="svcparts">
                 {discord.groups.map((g) => (
-                  <li key={g.name} data-tip={groupTip(g, live)}>
+                  <li key={g.name} tabIndex={0} data-tip={groupTip(g, live)}>
                     <PartGlyph name={g.name} />
                     <span>{discordParts[g.name] ?? g.name}</span>
                     <i className={live ? "svc-dot svc-dot--on" : "svc-dot"} />
@@ -147,7 +147,7 @@ export function ServicesScreen({ state, onOpen }: { state: AppState | null; onOp
           </article>
         </div>
       )}
-      <div className="svc-guard" data-tip={`Банки, Госуслуги, Яндекс, VK и зоны ${RU_ZONES.slice(0, 3).join(", ")} исключены заранее${removed.length ? `. Из config.json убрано: ${removed.join(", ")}` : ""}`}>
+      <div className="svc-guard" tabIndex={0} data-tip={`Банки, Госуслуги, Яндекс, VK и зоны ${RU_ZONES.slice(0, 3).join(", ")} исключены заранее${removed.length ? `. Из config.json убрано: ${removed.join(", ")}` : ""}`}>
         <Icon name="shield" size={15} />
         <span>Российские сервисы — без обхода</span>
       </div>
@@ -545,7 +545,7 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, 
         <section className="settile settile--wide" aria-label="Связь">
           <header className="settile__head"><span className="settile__kicker">YouTube</span><Badge tone={tone} pulse={phase === "checking" || phase === "recovering"}>Автоматически</Badge></header>
           <strong className="settile__lead">{ytPhases[phase] ?? "Проверка недоступна"}</strong>
-          {health?.fresh && <div className="meta" data-tip={`${ytProfiles[health.profile] ?? "Способ проверяется"} · замен: ${health.switches} · откатов: ${health.rollbacks}`}><span>{health.checkedAt ? `Проверено в ${new Date(health.checkedAt).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}` : "Проверяем…"}</span></div>}
+          {health?.fresh && <div className="meta" tabIndex={0} data-tip={`${ytProfiles[health.profile] ?? "Способ проверяется"} · замен: ${health.switches} · откатов: ${health.rollbacks}`}><span>{health.checkedAt ? `Проверено в ${new Date(health.checkedAt).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}` : "Проверяем…"}</span></div>}
           {health?.fresh && health.checks.length > 0 && <div className="checks">{health.checks.map((c) => {
             const waitingMedia = c.target === "media_transport" && !health.mediaObserved;
             return <span key={c.target} className={`check check--${waitingMedia ? "idle" : c.ok ? "ok" : "fail"}`}><strong><i />{ytTargets[c.target] ?? "Проверка"}</strong><small>{waitingMedia ? "ждём видео" : c.ok ? `${c.ms} мс` : ytDNS[c.dns ?? ""] ?? ytStages[c.stage] ?? "сбой"}</small></span>;
