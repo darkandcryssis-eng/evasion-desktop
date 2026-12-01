@@ -72,7 +72,7 @@ func openAlbionWARP(ctx context.Context, dir string, logger *slog.Logger) (*tunn
 			return tn, nil
 		}
 		lastErr = err
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || errors.Is(err, errWARPRegister) {
 			break
 		}
 	}

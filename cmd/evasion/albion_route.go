@@ -26,12 +26,14 @@ import (
 const albionRouteLock = "albion-route.lock"
 
 const (
-	albionRouteRetry   = 5 * time.Second  // пауза после неудачного подъёма туннеля
-	albionRouteCheck   = 15 * time.Second // плановая проверка UDP через туннель
-	albionRouteStall   = 2 * time.Second  // столько клиент шлёт без ответов до внеплановой проверки
-	albionRouteRecheck = 3 * time.Second  // не чаще, пока туннель жив, а молчит сервер
-	albionRouteProbe   = 1200 * time.Millisecond
-	albionRouteIdle    = time.Minute
+	albionRegisterRetry    = 2 * time.Minute
+	albionRegisterRetryMax = 30 * time.Minute
+	albionRouteRetry       = 5 * time.Second  // пауза после неудачного подъёма туннеля
+	albionRouteCheck       = 15 * time.Second // плановая проверка UDP через туннель
+	albionRouteStall       = 2 * time.Second  // столько клиент шлёт без ответов до внеплановой проверки
+	albionRouteRecheck     = 3 * time.Second  // не чаще, пока туннель жив, а молчит сервер
+	albionRouteProbe       = 1200 * time.Millisecond
+	albionRouteIdle        = time.Minute
 )
 
 // albionRouteCommand держит маршрут Albion Online: UDP клиента к серверам
@@ -75,6 +77,7 @@ func runAlbionRoute(ctx context.Context, dir string, exes []string, logger *slog
 	defer lock.Release()
 
 	logger.Info("маршрут Albion включён: жду запуск клиента")
+	registerWait := albionRegisterRetry
 	for ctx.Err() == nil {
 		images := albionRunning(exes)
 		if len(images) == 0 {
@@ -82,7 +85,17 @@ func runAlbionRoute(ctx context.Context, dir string, exes []string, logger *slog
 			continue
 		}
 		logger.Info("маршрут Albion: найден клиент", "exe", images[0])
-		if err := albionRouteSession(ctx, dir, exes, images, logger); err != nil {
+		err := albionRouteSession(ctx, dir, exes, images, logger)
+		switch {
+		case err == nil:
+			registerWait = albionRegisterRetry
+		case errors.Is(err, errWARPRegister):
+			// Узел регистрации входит в радиус обхода: частые попытки сдвигали
+			// бы ротацию стратегий остальных сервисов.
+			logger.Warn("маршрут Albion: устройство WARP не зарегистрировано, Europe и Asia пока недоступны", "err", err, "повтор_через", registerWait.String())
+			albionSleep(ctx, registerWait)
+			registerWait = min(2*registerWait, albionRegisterRetryMax)
+		default:
 			logger.Warn("маршрут Albion: повтор после ошибки", "err", err, "через", albionRouteRetry.String())
 			albionSleep(ctx, albionRouteRetry)
 		}

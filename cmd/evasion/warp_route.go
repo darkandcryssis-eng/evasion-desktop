@@ -429,6 +429,10 @@ func openWARP(ctx context.Context, dir string, logger *slog.Logger) (warpDialer,
 	return nil, lastErr
 }
 
+// errWARPRegister — устройство WARP не зарегистрировалось. Маскировка туннеля
+// на регистрацию не влияет, поэтому перебор профилей при ней бесполезен.
+var errWARPRegister = errors.New("регистрация")
+
 func openWARPTunnelFile(ctx context.Context, dir, stateFile string, portWait time.Duration, parallelBatch int, obfs tunnel.Obfuscation, multiHost, retryDiscovery, verifyUDP bool, exclude map[string]struct{}, logger *slog.Logger) (*tunnel.Tunnel, error) {
 	path := filepath.Join(dir, stateFile)
 	acc, err := loadWARPAccount(path)
@@ -449,7 +453,7 @@ func openWARPTunnelFile(ctx context.Context, dir, stateFile string, portWait tim
 			logger.Info("резерв WARP: регистрация не прошла, повтор на другой стратегии", "попытка", attempt, "err", err)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("регистрация: %w", err)
+			return nil, fmt.Errorf("%w: %w", errWARPRegister, err)
 		}
 		if err = saveWARPAccount(path, acc); err != nil {
 			return nil, err
