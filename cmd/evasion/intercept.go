@@ -1060,7 +1060,10 @@ func runInterceptAuto(ctx context.Context, cfg *config.Config, domainSet *config
 	// не трогает продуктовый цикл (5.2).
 	bg.Go("sandbox-engine", func() {
 		defer closeSandbox()
-		_ = sandEngine.Run(bgCtx)
+		defer stopBackground()
+		if err := sandEngine.Run(bgCtx); err != nil && bgCtx.Err() == nil {
+			logger.Warn("перехват песочницы остановлен; фоновые пробы отключены", "ошибка", err)
+		}
 	})
 	bg.Go("sandbox-probes", func() { runSandboxProbes(bgCtx, engine, sb, targetHosts, arch.writer, van.ID, logger) })
 
@@ -1205,6 +1208,9 @@ func runSandboxProbes(ctx context.Context, engine *control.Engine, sb *sandbox.S
 				host = it.Target
 			}
 			su, to := sb.Evaluate(ctx, it.Strategy, host, sandboxProbesPerItem)
+			if ctx.Err() != nil {
+				return
+			}
 			if to == 0 {
 				continue
 			}
