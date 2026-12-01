@@ -616,7 +616,9 @@ func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Foolin
 			return
 		}
 		if pkt.Dir == core.DirectionInbound {
-			tgEngine.ObserveInbound(pkt)
+			if tgEngine.ObserveInbound(pkt) {
+				tgTunnel.notifyDirectReply()
+			}
 			if err := conn.Send(pkt); err != nil {
 				logger.Warn("десинк голоса: не удалось пропустить входящий пакет", "ошибка", err)
 			}
@@ -628,18 +630,9 @@ func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Foolin
 		}
 		dgrams++
 
-		if pkts, ok := tgEngine.BuildDecoys(pkt); ok {
-			for _, p := range pkts {
-				if err := conn.Send(p); err != nil {
-					logger.Warn("десинк голоса: не удалось отправить пакет", "ошибка", err)
-				}
-			}
+		if tg, ok := dispatchTelegramCall(pkt, tgEngine, tgTunnel, conn.Send, logger); ok {
 			acted++
 			actedTelegram++
-			tg := tgEngine.Stats()
-			if tg.FlowUnanswered {
-				tgTunnel.NotifyUnanswered()
-			}
 			if actedTelegram == 1 || time.Since(lastTelegramReport) >= voiceReportEvery {
 				ws := tgTunnel.Stats()
 				logger.Info("десинк голоса применён (звонок Telegram)",
@@ -701,6 +694,23 @@ func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Foolin
 }
 
 // Publish changes even if the call stalls and no more packets arrive.
+func dispatchTelegramCall(pkt capture.Packet, engine *telegramCallEngine, fallback *telegramCallTunnel, send func(capture.Packet) error, logger *slog.Logger) (telegramCallStats, bool) {
+	pkts, ok := engine.BuildDecoys(pkt)
+	if !ok {
+		return telegramCallStats{}, false
+	}
+	for _, p := range pkts {
+		if err := send(p); err != nil {
+			logger.Warn("десинк голоса: не удалось отправить пакет", "ошибка", err)
+		}
+	}
+	stats := engine.Stats()
+	if stats.FlowUnanswered {
+		fallback.NotifyUnanswered()
+	}
+	return stats, true
+}
+
 func logTelegramCallDiagnostics(ctx context.Context, direct *telegramCallEngine, tunnel *telegramCallTunnel, logger *slog.Logger) {
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
@@ -714,7 +724,7 @@ func logTelegramCallDiagnostics(ctx context.Context, direct *telegramCallEngine,
 				"stun", tg.STUN, "dtls", tg.DTLS, "legacy", tg.Legacy, "directReplies", tg.Replies,
 				"relayOpening", warp.Opening, "relayActive", warp.Active,
 				"relayAttempts", warp.Attempts, "relayFailures", warp.Failures,
-				"relayTx", warp.Sent, "relayRx", warp.Received)
+				"relayTx", warp.Sent, "relayRx", warp.Received, "relaySendErrors", warp.SendErrors)
 			lastTG, lastWARP, first = tg, warp, false
 		}
 		select {

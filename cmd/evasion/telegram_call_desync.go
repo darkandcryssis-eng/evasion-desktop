@@ -78,6 +78,7 @@ const (
 	tgCallRotateEvery       = 3
 	tgCallFlowTTL           = 45 * time.Second
 	tgCallRecentReplyWindow = 5 * time.Second
+	tgCallDirectFreshness   = 10 * time.Second
 	tgCallFlowCap           = 256
 )
 
@@ -87,6 +88,7 @@ type tgCallFlowState struct {
 	stage      tgCallStrategy
 	stageCount int
 	last       time.Time
+	lastReply  time.Time
 }
 
 type telegramCallStats struct {
@@ -105,16 +107,16 @@ type telegramCallStats struct {
 // reverse 5-tuple, and rotates compact decoy strategies per flow until replies
 // arrive.
 type telegramCallEngine struct {
-	owner telegramUDPOwner
+	owner  telegramUDPOwner
 	legacy *telegramReflectorTracker
-	now   func() time.Time
+	now    func() time.Time
 
-	mu      sync.Mutex
-	flows   map[telegramFlowKey]*tgCallFlowState
-	targets map[netip.Addr]struct{}
-	stun    int
-	dtls    int
-	legacyN int
+	mu             sync.Mutex
+	flows          map[telegramFlowKey]*tgCallFlowState
+	targets        map[netip.Addr]struct{}
+	stun           int
+	dtls           int
+	legacyN        int
 	replies        int
 	lastReply      time.Time
 	lastStr        tgCallStrategy
@@ -168,6 +170,7 @@ func (e *telegramCallEngine) ObserveInbound(pkt capture.Packet) bool {
 	}
 	st.replies++
 	st.last = now
+	st.lastReply = now
 	e.replies++
 	e.lastReply = now
 	e.flowUnanswered = false
@@ -269,7 +272,8 @@ func (e *telegramCallEngine) advanceFlow(srcIP netip.Addr, srcPort uint16, dstIP
 	if kind == tgCallLegacy {
 		rotateEvery = 1
 	}
-	if st.replies == 0 && st.stageCount >= rotateEvery {
+	freshReply := !st.lastReply.IsZero() && now.Sub(st.lastReply) < tgCallDirectFreshness
+	if !freshReply && st.stageCount >= rotateEvery {
 		st.stage = (st.stage + 1) % tgStratCount
 		st.stageCount = 0
 	}
@@ -297,7 +301,7 @@ func (e *telegramCallEngine) advanceFlow(srcIP netip.Addr, srcPort uint16, dstIP
 		trigger = telegramReflectorBurst
 	}
 	recentlyAnswered := e.hasActiveDirectPathLocked(key, now)
-	e.flowUnanswered = !recentlyAnswered && st.replies == 0 && st.sent >= trigger
+	e.flowUnanswered = !recentlyAnswered && !freshReply && st.sent >= trigger
 	return st.stage, sendCover
 }
 
@@ -306,7 +310,7 @@ func (e *telegramCallEngine) hasActiveDirectPathLocked(key telegramFlowKey, now 
 		return true
 	}
 	for k, v := range e.flows {
-		if k.srcIP == key.srcIP && k.srcPort == key.srcPort && v.replies > 0 && now.Sub(v.last) < tgCallFlowTTL {
+		if k.srcIP == key.srcIP && k.srcPort == key.srcPort && !v.lastReply.IsZero() && now.Sub(v.lastReply) < tgCallDirectFreshness {
 			return true
 		}
 	}

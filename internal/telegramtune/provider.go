@@ -117,7 +117,7 @@ func (p *Provider) ReportFailure(sni string, failed core.StrategyID) {
 
 	p.mu.Lock()
 	cur := p.portfolio[p.active]
-	if failed != "" && failed != cur.Strategy.ID && failed != p.fallback.ID {
+	if failed != "" && failed != cur.Strategy.ID {
 		p.mu.Unlock()
 		return
 	}
