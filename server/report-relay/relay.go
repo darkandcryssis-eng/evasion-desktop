@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -119,11 +120,26 @@ func retryLater(w http.ResponseWriter, delay time.Duration, msg string) {
 	reply(w, http.StatusTooManyRequests, msg)
 }
 
+func normalizedOrigin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" ||
+		u.ForceQuery || u.RawQuery != "" || strings.Contains(raw, "#") || strings.HasSuffix(u.Host, ":") ||
+		(u.Scheme != "https" && u.Scheme != "http") {
+		return ""
+	}
+	host := strings.ToLower(u.Host)
+	if (u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") {
+		host = strings.TrimSuffix(host, ":"+u.Port())
+	}
+	return u.Scheme + "://" + host
+}
+
 func (r *relay) checkOrigin(next http.HandlerFunc, required bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		origin := req.Header.Values("Origin")
 		if len(origin) != 0 || required {
-			if len(origin) != 1 || r.publicURL == "" || origin[0] != r.publicURL {
+			configured := normalizedOrigin(r.publicURL)
+			if len(origin) != 1 || configured == "" || normalizedOrigin(origin[0]) != configured {
 				reply(w, http.StatusForbidden, "invalid origin")
 				return
 			}

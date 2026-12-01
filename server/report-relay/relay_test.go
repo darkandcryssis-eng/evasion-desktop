@@ -335,6 +335,42 @@ func TestFailedSignedDeliveryRetriesSameSignatureAfterRestart(t *testing.T) {
 	}
 }
 
+func TestCheckOriginDefaultPorts(t *testing.T) {
+	for _, tc := range []struct {
+		configured, origin string
+		want               int
+	}{
+		{"https://relay.example:443", "https://relay.example", http.StatusNoContent},
+		{"https://relay.example", "https://relay.example:443", http.StatusNoContent},
+		{"http://relay.example:80", "http://relay.example", http.StatusNoContent},
+		{"http://relay.example", "http://relay.example:80", http.StatusNoContent},
+		{"https://[::1]:443", "https://[::1]", http.StatusNoContent},
+		{"https://relay.example:8443", "https://relay.example:8443", http.StatusNoContent},
+		{"https://relay.example", "https://relay.example:8443", http.StatusForbidden},
+		{"https://relay.example", "https://other.example:443", http.StatusForbidden},
+		{"https://relay.example", "http://relay.example:80", http.StatusForbidden},
+		{"https://relay.example", "https://relay.example/path", http.StatusForbidden},
+		{"https://relay.example", "https://relay.example?", http.StatusForbidden},
+		{"https://relay.example", "https://relay.example#", http.StatusForbidden},
+		{"https://relay.example", "https://user@relay.example", http.StatusForbidden},
+		{"https://relay.example", "null", http.StatusForbidden},
+	} {
+		t.Run(tc.configured+" "+tc.origin, func(t *testing.T) {
+			r := &relay{publicURL: tc.configured}
+			h := r.checkOrigin(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			}, true)
+			req := httptest.NewRequest("POST", "/admin/logout", nil)
+			req.Header.Set("Origin", tc.origin)
+			w := httptest.NewRecorder()
+			h(w, req)
+			if w.Code != tc.want {
+				t.Fatalf("status=%d want=%d", w.Code, tc.want)
+			}
+		})
+	}
+}
+
 func TestScrub(t *testing.T) {
 	in := `dial tcp 162.159.135.232:443: lookup gateway.discord.gg on [2a01:e5c0:6574::1]:53 at https://x.y/z?k=1 by me@mail.ru in C:\Users\Ivan\AppData\x via router.home.lan.example.org token AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA main.go 12:30:45`
 	out := scrub(in, 1000)
