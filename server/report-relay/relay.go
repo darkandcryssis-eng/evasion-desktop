@@ -170,6 +170,9 @@ func (r *relay) accept(ctx context.Context, rep *Report) (string, error) {
 		return r.acceptManual(ctx, rep)
 	}
 	fp := rep.fingerprint()
+	if !r.tg.enabled() {
+		fp = rep.legacyFingerprint()
+	}
 	now := r.now().UTC()
 	e, err := r.group(ctx, fp)
 	if err != nil {
@@ -185,7 +188,7 @@ func (r *relay) accept(ctx context.Context, rep *Report) (string, error) {
 			}
 			r.labeled = true
 		}
-		if e == nil {
+		if e == nil && r.tg.enabled() {
 			e, err = r.group(ctx, rep.legacyFingerprint())
 			if err != nil {
 				return "", err
