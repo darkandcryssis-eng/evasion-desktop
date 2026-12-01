@@ -245,14 +245,17 @@ var errGroupBusy = errors.New("report group busy")
 // повтор с той же установки — в суточную сводку Telegram.
 // Ошибка доставки новой ошибки возвращается клиенту, и он пришлёт отчёт снова.
 func (r *relay) accept(ctx context.Context, rep *Report) (string, error) {
+	var state signedDelivery
+	var err error
+	signatureKey := ""
 	if rep.signature != "" {
-		var fp string
-		err := r.db.QueryRowContext(ctx, "SELECT fingerprint FROM signed_requests WHERE signature = ?", rep.signature).Scan(&fp)
-		if err == nil {
-			return "fp_" + fp, nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
+		signatureKey = "signature:" + rep.signature
+		state, err = r.signedDelivery(ctx, rep.signature)
+		if err != nil {
 			return "", err
+		}
+		if state.delivered {
+			return "fp_" + state.fingerprint, nil
 		}
 	}
 	fp := rep.fingerprint()
@@ -263,20 +266,42 @@ func (r *relay) accept(ctx context.Context, rep *Report) (string, error) {
 		fp = rep.legacyFingerprint()
 		key = fp
 	}
+	if state.fingerprint != "" {
+		fp = state.fingerprint
+		if rep.Kind != "manual" {
+			key = fp
+		}
+	}
 	r.mu.Lock()
-	if r.inFlight[key] {
+	if r.inFlight[key] || (signatureKey != "" && r.inFlight[signatureKey]) {
 		r.mu.Unlock()
 		return "", errGroupBusy
 	}
 	r.inFlight[key] = true
+	if signatureKey != "" {
+		r.inFlight[signatureKey] = true
+	}
 	r.mu.Unlock()
 	defer func() {
 		r.mu.Lock()
 		delete(r.inFlight, key)
+		delete(r.inFlight, signatureKey)
 		r.mu.Unlock()
 	}()
 
 	now := r.now().UTC()
+	if rep.signature != "" {
+		state, err = r.signedDelivery(ctx, rep.signature)
+		if err != nil {
+			return "", err
+		}
+		if state.delivered {
+			return "fp_" + state.fingerprint, nil
+		}
+		if state.fingerprint != "" && state.fingerprint != fp {
+			return "", errGroupBusy
+		}
+	}
 	if rep.Kind == "manual" {
 		r.mu.Lock()
 		for k, t := range r.manualLast {
@@ -290,15 +315,12 @@ func (r *relay) accept(ctx context.Context, rep *Report) (string, error) {
 			return "", errTooSoon
 		}
 	}
-	id, err := r.persistReport(ctx, rep, fp, now)
-	if errors.Is(err, errReportReplay) {
-		if err := r.db.QueryRowContext(ctx, "SELECT fingerprint FROM signed_requests WHERE signature = ?", rep.signature).Scan(&fp); err != nil {
+	id := state.reportID
+	if id == 0 {
+		id, err = r.persistReport(ctx, rep, fp, now)
+		if err != nil {
 			return "", err
 		}
-		return "fp_" + fp, nil
-	}
-	if err != nil {
-		return "", err
 	}
 	network, cancel := context.WithTimeout(context.WithoutCancel(ctx), deliveryTimeout)
 	defer cancel()
@@ -306,11 +328,6 @@ func (r *relay) accept(ctx context.Context, rep *Report) (string, error) {
 	var digest bool
 	if rep.Kind == "manual" {
 		err = r.deliverManual(network, rep, fp)
-		if err == nil {
-			r.mu.Lock()
-			r.manualLast[rep.Install] = now
-			r.mu.Unlock()
-		}
 	} else {
 		e, digest, err = r.deliverGrouped(network, rep, fp, now)
 	}
@@ -321,6 +338,11 @@ func (r *relay) accept(ctx context.Context, rep *Report) (string, error) {
 	defer cancelSave()
 	if err := r.finishReport(saveCtx, rep, id, fp, e, digest); err != nil {
 		return "", err
+	}
+	if rep.Kind == "manual" {
+		r.mu.Lock()
+		r.manualLast[rep.Install] = now
+		r.mu.Unlock()
 	}
 	return "fp_" + fp, nil
 }

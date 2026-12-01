@@ -79,6 +79,9 @@ func openReports(dir string) (*sql.DB, error) {
 		err = migrateReportBudget(db)
 	}
 	if err == nil {
+		err = migrateSignedDelivery(db)
+	}
+	if err == nil {
 		err = importLegacy(db, filepath.Join(dir, "state.json"))
 	}
 	if err != nil {
@@ -86,6 +89,29 @@ func openReports(dir string) (*sql.DB, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+func migrateSignedDelivery(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var done int
+	if err := tx.QueryRow("SELECT count(*) FROM migrations WHERE name='signed-delivery'").Scan(&done); err != nil || done != 0 {
+		return err
+	}
+	if _, err := tx.Exec(`
+		ALTER TABLE signed_requests ADD COLUMN delivered INTEGER NOT NULL DEFAULT 1;
+		ALTER TABLE signed_requests ADD COLUMN report_id INTEGER NOT NULL DEFAULT 0;
+		CREATE INDEX signed_requests_report ON signed_requests(report_id) WHERE report_id > 0;
+		CREATE TRIGGER unlink_signed_report AFTER DELETE ON reports BEGIN
+			UPDATE signed_requests SET report_id=0 WHERE report_id=OLD.id AND report_id > 0;
+		END;
+		INSERT INTO migrations VALUES ('signed-delivery');`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func migrateReportBudget(db *sql.DB) error {
@@ -223,6 +249,22 @@ func saveGroup(ctx context.Context, tx *sql.Tx, fp string, e *entry) error {
 	return err
 }
 
+type signedDelivery struct {
+	fingerprint string
+	reportID    int64
+	delivered   bool
+}
+
+func (r *relay) signedDelivery(ctx context.Context, signature string) (signedDelivery, error) {
+	var state signedDelivery
+	err := r.db.QueryRowContext(ctx, "SELECT fingerprint, report_id, delivered FROM signed_requests WHERE signature=?",
+		signature).Scan(&state.fingerprint, &state.reportID, &state.delivered)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return state, err
+}
+
 var errReportReplay = errors.New("signed request already stored")
 
 func (r *relay) persistReport(ctx context.Context, rep *Report, fp string, now time.Time) (int64, error) {
@@ -244,8 +286,9 @@ func (r *relay) persistReport(ctx context.Context, rep *Report, fp string, now t
 	}
 	defer tx.Rollback()
 	if rep.signature != "" {
-		result, err := tx.ExecContext(ctx, `INSERT INTO signed_requests VALUES (?, ?, ?)
-			ON CONFLICT(signature) DO NOTHING`, rep.signature, fp, now.Add(2*signatureWindow).Unix())
+		result, err := tx.ExecContext(ctx, `INSERT INTO signed_requests (signature, fingerprint, expires, delivered) VALUES (?, ?, ?, 0)
+			ON CONFLICT(signature) DO UPDATE SET expires=excluded.expires
+			WHERE signed_requests.delivered=0 AND signed_requests.report_id=0`, rep.signature, fp, now.Add(2*signatureWindow).Unix())
 		if err != nil {
 			return 0, err
 		}
@@ -271,6 +314,11 @@ func (r *relay) persistReport(ctx context.Context, rep *Report, fp string, now t
 	if err != nil {
 		return 0, err
 	}
+	if rep.signature != "" {
+		if _, err := tx.ExecContext(ctx, "UPDATE signed_requests SET report_id=? WHERE signature=?", id, rep.signature); err != nil {
+			return 0, err
+		}
+	}
 	if err := pruneReportBudget(ctx, tx, maxStoredReports, maxStoredBytes); err != nil {
 		return 0, err
 	}
@@ -283,6 +331,12 @@ func (r *relay) finishReport(ctx context.Context, rep *Report, id int64, fp stri
 		return err
 	}
 	defer tx.Rollback()
+	if rep.signature != "" {
+		err := tx.QueryRowContext(ctx, "UPDATE signed_requests SET delivered=1 WHERE signature=? RETURNING report_id", rep.signature).Scan(&id)
+		if err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE reports SET digest=?, message_id=?, message_chat_id=? WHERE id=?`,
 		digest, rep.telegramMessage, rep.telegramChat, id); err != nil {
 		return err

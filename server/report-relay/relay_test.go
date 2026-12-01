@@ -274,12 +274,64 @@ func TestSignedIntakeCommitsBeforeDelivery(t *testing.T) {
 		Scan(&reports, &signatures); err != nil || reports != 1 || signatures != 1 {
 		t.Fatalf("before upstream returned: reports=%d signatures=%d err=%v", reports, signatures, err)
 	}
-	if w := request(h, "POST", "/v1/report", body, auth); w.Code != http.StatusAccepted {
+	if w := request(h, "POST", "/v1/report", body, auth); w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") == "" {
 		t.Fatalf("in-flight replay: %d %s", w.Code, w.Body)
 	}
 	unblock()
 	if w := <-done; w.Code != http.StatusAccepted {
 		t.Fatalf("original report: %d %s", w.Code, w.Body)
+	}
+	if w := request(h, "POST", "/v1/report", body, auth); w.Code != http.StatusAccepted {
+		t.Fatalf("completed replay: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestFailedSignedDeliveryRetriesSameSignatureAfterRestart(t *testing.T) {
+	ft, tg := newFakeTelegram(t)
+	dir := t.TempDir()
+	now := time.Now()
+	open := func() *relay {
+		r, err := newRelay(nil, tg, dir, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.now = func() time.Time { return now }
+		t.Cleanup(func() { _ = r.db.Close() })
+		return r
+	}
+	r := open()
+	secret := "test-only-retry-key"
+	if _, err := r.db.Exec("INSERT INTO telegram_links VALUES (?, ?, ?, ?, ?, ?)",
+		tokenHash(secret), secret, "aaaaaaaaaaaaaaaa", 42, "test", "test"); err != nil {
+		t.Fatal(err)
+	}
+	body := report("manual", "delivery retry", "aaaaaaaaaaaaaaaa")
+	auth := map[string]string{"X-Evasion-Signature": testSignature(secret, now, body)}
+	send := func() *httptest.ResponseRecorder { return request(r.routes(), "POST", "/v1/report", body, auth) }
+	ft.mu.Lock()
+	ft.fail = true
+	ft.mu.Unlock()
+	for range 2 {
+		if w := send(); w.Code != http.StatusBadGateway {
+			t.Fatalf("failed attempt: %d %s", w.Code, w.Body)
+		}
+	}
+	if err := r.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r = open()
+	ft.mu.Lock()
+	ft.fail = false
+	ft.mu.Unlock()
+	for range 2 {
+		if w := send(); w.Code != http.StatusAccepted {
+			t.Fatalf("successful retry/replay: %d %s", w.Code, w.Body)
+		}
+	}
+	var reports, completed int
+	if err := r.db.QueryRow("SELECT (SELECT count(*) FROM reports), (SELECT count(*) FROM signed_requests WHERE delivered=1)").
+		Scan(&reports, &completed); err != nil || reports != 1 || completed != 1 || len(ft.docs) != 1 {
+		t.Fatalf("reports=%d completed=%d deliveries=%d err=%v", reports, completed, len(ft.docs), err)
 	}
 }
 
