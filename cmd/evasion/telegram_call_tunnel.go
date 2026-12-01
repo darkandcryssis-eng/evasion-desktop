@@ -311,16 +311,22 @@ func newTelegramCallTunnel(parent context.Context, owner telegramUDPOwner, logge
 		}
 	}
 	t.openTunnel = func(c context.Context, exclude map[string]struct{}) (tgUDPTunnel, error) {
-		return openWARPTunnelFile(c, t.stateDir, telegramCallWARPStateFile, telegramCallWARPPortWait, telegramCallWARPBatch, t.currentObfuscation(), true, exclude, logger)
+		obfuscation, retry := t.warpAttempt()
+		return openWARPTunnelFile(c, t.stateDir, telegramCallWARPStateFile, telegramCallWARPPortWait, telegramCallWARPBatch, obfuscation, true, retry, exclude, logger)
 	}
 	return t
 }
 
 func (t *telegramCallTunnel) currentObfuscation() tunnel.Obfuscation {
+	profile, _ := t.warpAttempt()
+	return profile
+}
+
+func (t *telegramCallTunnel) warpAttempt() (tunnel.Obfuscation, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	profiles := tunnel.WARPObfuscationProfiles
-	return profiles[t.profile%len(profiles)]
+	return profiles[t.profile%len(profiles)], t.demandAttempts > 1
 }
 
 // rotateProfileLocked переключает маскировку после туннеля, который поднялся

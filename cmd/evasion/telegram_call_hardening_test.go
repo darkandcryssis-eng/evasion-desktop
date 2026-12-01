@@ -19,17 +19,16 @@ func TestTelegramDispatchRetriesWithoutAnotherHandshake(t *testing.T) {
 	fallback.supported = true
 	type attempt struct {
 		deadline time.Time
-		profile  int
+		profile  string
+		retry    bool
 	}
 	attempts := make(chan attempt, 2)
-	firstProfile := fallback.profile
+	firstProfile, _ := fallback.warpAttempt()
 	fallback.openTunnel = func(ctx context.Context, _ map[string]struct{}) (tgUDPTunnel, error) {
 		deadline, _ := ctx.Deadline()
-		fallback.mu.Lock()
-		profile := fallback.profile
-		fallback.mu.Unlock()
-		attempts <- attempt{deadline, profile}
-		if profile == firstProfile {
+		profile, retry := fallback.warpAttempt()
+		attempts <- attempt{deadline, profile.Name, retry}
+		if !retry {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}
@@ -55,8 +54,8 @@ func TestTelegramDispatchRetriesWithoutAnotherHandshake(t *testing.T) {
 	}
 	select {
 	case retry := <-attempts:
-		if retry.profile == firstProfile {
-			t.Fatal("retry used the same unresponsive profile")
+		if !retry.retry || retry.profile == firstProfile.Name {
+			t.Fatal("retry did not request a different profile and discovery order")
 		}
 		if !time.Now().Before(retry.deadline) || retry.deadline.Sub(before) >= 20*time.Second {
 			t.Fatalf("retry deadline %v is outside the call window", retry.deadline.Sub(before))
