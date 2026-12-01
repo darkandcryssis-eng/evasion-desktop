@@ -5,12 +5,12 @@ import (
 	"fmt"
 )
 
-func splitPacketBatch(data []byte) ([][]byte, error) {
-	var packets [][]byte
+func splitPacketBatch(data []byte, packets [][]byte) ([][]byte, error) {
+	packets = packets[:0]
 	for offset := 0; offset < len(data); {
 		remaining := data[offset:]
-		if len(remaining) < 1 {
-			return packets, fmt.Errorf("windivert: empty packet tail")
+		if len(packets) == cap(packets) {
+			return packets, fmt.Errorf("windivert: too many packets for batch")
 		}
 
 		var packetLen int
@@ -36,8 +36,9 @@ func splitPacketBatch(data []byte) ([][]byte, error) {
 		if packetLen > len(remaining) {
 			return packets, fmt.Errorf("windivert: truncated IP packet")
 		}
-		packets = append(packets, data[offset:offset+packetLen])
-		offset += packetLen
+		end := offset + packetLen
+		packets = append(packets, data[offset:end:end])
+		offset = end
 	}
 	return packets, nil
 }

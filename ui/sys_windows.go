@@ -92,15 +92,22 @@ func killStrayEngine(expected string) {
 		if err != nil {
 			continue
 		}
-		var buffer [32768]uint16
-		size := uint32(len(buffer))
-		if windows.QueryFullProcessImageName(h, 0, &buffer[0], &size) == nil && sameEngineImage(windows.UTF16ToString(buffer[:size]), expected) {
+		if image, err := processHandleImage(h); err == nil && sameEngineImage(image, expected) {
 			if windows.TerminateProcess(h, 0) == nil {
 				_, _ = windows.WaitForSingleObject(h, 1000)
 			}
 		}
 		windows.CloseHandle(h)
 	}
+}
+
+func processHandleImage(h windows.Handle) (string, error) {
+	var buffer [32768]uint16
+	size := uint32(len(buffer))
+	if err := windows.QueryFullProcessImageName(h, 0, &buffer[0], &size); err != nil {
+		return "", err
+	}
+	return windows.UTF16ToString(buffer[:size]), nil
 }
 
 func sameEngineImage(actual, expected string) bool {

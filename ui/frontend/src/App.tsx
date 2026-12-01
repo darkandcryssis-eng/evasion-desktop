@@ -74,6 +74,16 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, []);
   useEffect(() => {
+    let painted = 0;
+    const beforePaint = window.requestAnimationFrame(() => {
+      painted = window.requestAnimationFrame(() => void api.confirmUpdateWindowReady().catch(() => {}));
+    });
+    return () => {
+      window.cancelAnimationFrame(beforePaint);
+      window.cancelAnimationFrame(painted);
+    };
+  }, []);
+  useEffect(() => {
     if (booting) return;
     let alive = true;
     const timer = window.setTimeout(() => { void api.getErrorReports().then((r) => { if (alive && r.available && !r.asked) setAskReports(true); }).catch(() => {}); }, 1200);

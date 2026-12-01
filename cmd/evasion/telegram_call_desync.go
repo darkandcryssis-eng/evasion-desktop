@@ -105,16 +105,16 @@ type telegramCallStats struct {
 // reverse 5-tuple, and rotates compact decoy strategies per flow until replies
 // arrive.
 type telegramCallEngine struct {
-	owner telegramUDPOwner
+	owner  telegramUDPOwner
 	legacy *telegramReflectorTracker
-	now   func() time.Time
+	now    func() time.Time
 
-	mu      sync.Mutex
-	flows   map[telegramFlowKey]*tgCallFlowState
-	targets map[netip.Addr]struct{}
-	stun    int
-	dtls    int
-	legacyN int
+	mu             sync.Mutex
+	flows          map[telegramFlowKey]*tgCallFlowState
+	targets        map[netip.Addr]struct{}
+	stun           int
+	dtls           int
+	legacyN        int
 	replies        int
 	lastReply      time.Time
 	lastStr        tgCallStrategy

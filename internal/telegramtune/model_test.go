@@ -128,6 +128,33 @@ type recordingBaseProvider struct {
 	failures []string
 }
 
+func TestFallbackFailuresDoNotAdvanceAnotherProfile(t *testing.T) {
+	p, err := NewProvider(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, original := p.ActiveProfile()
+	fallback := p.Select(proxy.ConnMeta{Host: "149.154.167.91", IsClientHello: true, PayloadLength: 100})
+	if fallback.ID == original {
+		t.Fatal("expected a separate fallback strategy")
+	}
+	for range defaultAdvanceFailures {
+		p.ReportFailure("", fallback.ID)
+	}
+	if _, current := p.ActiveProfile(); current != original {
+		t.Fatal("fallback failure advanced the active strategy")
+	}
+	if !p.SetActiveByID(fallback.ID) {
+		t.Fatal("could not make the fallback strategy active")
+	}
+	for range defaultAdvanceFailures {
+		p.ReportFailure("", fallback.ID)
+	}
+	if _, current := p.ActiveProfile(); current == fallback.ID {
+		t.Fatal("failure of the active split-offset strategy did not advance")
+	}
+}
+
 func (b *recordingBaseProvider) Select(proxy.ConnMeta) proxy.Selection { return proxy.Selection{} }
 func (b *recordingBaseProvider) ReportFailure(sni string, _ core.StrategyID) {
 	b.failures = append(b.failures, sni)

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -152,6 +153,66 @@ func gameArgs(s GameFilterSettings) []string {
 	}
 	return args
 }
+
+func (m *engineManager) gameRun() (phase, lastErr string, pid int, args []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cmd != nil && m.cmd.Process != nil {
+		pid, args = m.cmd.Process.Pid, m.cmd.Args
+	}
+	return m.phase, m.lastErr, pid, args
+}
+
+func readGameRunArgs(args []string) (active []string, mode, protocol string) {
+	mode, protocol = "off", "both"
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "--game-vless-profile":
+			i++
+			continue
+		case "--game-mode", "--game-protocol":
+			if i+1 < len(args) {
+				if arg == "--game-mode" {
+					mode = args[i+1]
+				} else {
+					protocol = args[i+1]
+				}
+			}
+		}
+		if strings.HasPrefix(arg, "--game-") && arg != "--game-only" {
+			active = append(active, arg)
+			if !strings.Contains(arg, "=") && i+1 < len(args) {
+				i++
+				active = append(active, args[i])
+			}
+		}
+	}
+	return
+}
+
+func readGameSnapshot(base string, pid int, mode, protocol string, now time.Time) (gameSnapshot, bool) {
+	if pid <= 0 || mode == "off" {
+		return gameSnapshot{}, false
+	}
+	f, err := os.Open(filepath.Join(base, "game-runtime", "state", "gamefilter.json"))
+	if err != nil {
+		return gameSnapshot{}, false
+	}
+	defer f.Close()
+	const maxSnapshot = 16384
+	b, err := io.ReadAll(io.LimitReader(f, maxSnapshot+1))
+	if err != nil || len(b) > maxSnapshot {
+		return gameSnapshot{}, false
+	}
+	var snap gameSnapshot
+	if json.Unmarshal(b, &snap) != nil || snap.PID != pid || snap.Mode != mode || snap.Protocol != protocol {
+		return gameSnapshot{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, snap.At)
+	return snap, err == nil && now.Sub(at) <= 5*time.Second && !at.After(now.Add(time.Minute))
+}
+
 func (a *App) GetGameFilter() GameFilterView {
 	v := GameFilterView{Settings: defaultGameSettings(), ActiveMode: "off", ActiveProtocol: "both", Targets: []string{}, Processes: []GameProcessState{}}
 	l, err := resolveLayout()
@@ -167,56 +228,21 @@ func (a *App) GetGameFilter() GameFilterView {
 	if err != nil {
 		v.Error = err.Error()
 	}
-	state := a.games.snapshot()
+	phase, lastErr, pid, args := a.games.gameRun()
 	var activeArgs []string
-	if state.Phase == phaseFailed && v.Settings.Mode != "off" {
-		v.Error = "Движок не запустился: " + state.Error
+	if phase == phaseFailed && v.Settings.Mode != "off" {
+		v.Error = "Движок не запустился: " + lastErr
 	}
-	v.EngineRunning = state.Phase == phaseRunning
-
-	a.games.mu.Lock()
-	if v.EngineRunning && a.games.cmd != nil {
-		args := a.games.cmd.Args
-		for i := 0; i < len(args); i++ {
-			if args[i] == "--game-vless-profile" {
-				i++
-				continue
-			}
-			if strings.HasPrefix(args[i], "--game-") && args[i] != "--game-only" {
-				activeArgs = append(activeArgs, args[i])
-				if !strings.Contains(args[i], "=") && i+1 < len(args) {
-					i++
-					activeArgs = append(activeArgs, args[i])
-				}
-			}
-		}
-
-		for i, arg := range args {
-			if i+1 < len(args) {
-				switch arg {
-				case "--game-mode":
-					v.ActiveMode = args[i+1]
-				case "--game-protocol":
-					v.ActiveProtocol = args[i+1]
-				}
-			}
-		}
+	v.EngineRunning = phase == phaseRunning
+	if v.EngineRunning {
+		activeArgs, v.ActiveMode, v.ActiveProtocol = readGameRunArgs(args)
 	}
-	a.games.mu.Unlock()
 	v.Pending = !slices.Equal(activeArgs, gameArgs(v.Settings))
-	if !v.EngineRunning || v.ActiveMode == "off" {
+	if !v.EngineRunning {
 		return v
 	}
-	b, err := os.ReadFile(filepath.Join(l.Base, "game-runtime", "state", "gamefilter.json"))
-	if err != nil || len(b) > 16384 {
-		return v
-	}
-	var snap gameSnapshot
-	if json.Unmarshal(b, &snap) != nil || snap.PID != state.PID || snap.Mode != v.ActiveMode || snap.Protocol != v.ActiveProtocol {
-		return v
-	}
-	at, err := time.Parse(time.RFC3339Nano, snap.At)
-	if err != nil || time.Since(at) > 5*time.Second || at.After(time.Now().Add(time.Minute)) {
+	snap, ok := readGameSnapshot(l.Base, pid, v.ActiveMode, v.ActiveProtocol, time.Now())
+	if !ok {
 		return v
 	}
 	v.Fresh = true

@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-func withTelegramPortHooks(t *testing.T, holder func(int) (portHolder, bool), retire func(uint32)) {
+func withTelegramPortHooks(t *testing.T, holder func(int) (portHolder, bool), retire func(portHolder)) {
 	t.Helper()
 	oldHolder, oldRetire, oldWait, oldStep := telegramPortHolder, retireEvasionCopy, telegramPortWait, telegramPortStep
 	telegramPortHolder, retireEvasionCopy, telegramPortWait, telegramPortStep = holder, retire, 200*time.Millisecond, 5*time.Millisecond
@@ -30,7 +30,7 @@ func TestTelegramPortRetiresLeftoverEvasion(t *testing.T) {
 		t.Skip(err)
 	}
 	retired := []uint32{}
-	withTelegramPortHooks(t, func(int) (portHolder, bool) { return portHolder{PID: 4242, Image: exe + ".old"}, true }, func(pid uint32) { retired = append(retired, pid) })
+	withTelegramPortHooks(t, func(int) (portHolder, bool) { return portHolder{PID: 4242, Image: exe + ".old"}, true }, func(holder portHolder) { retired = append(retired, holder.PID) })
 	calls := 0
 	err = startOnTelegramPort(17655, func() error {
 		calls++
@@ -47,7 +47,7 @@ func TestTelegramPortRetiresLeftoverEvasion(t *testing.T) {
 func TestTelegramPortNamesForeignHolder(t *testing.T) {
 	withTelegramPortHooks(t, func(int) (portHolder, bool) {
 		return portHolder{PID: 77, Image: filepath.Join("C:", "Tools", "TgWsProxy.exe")}, true
-	}, func(uint32) { t.Fatal("foreign process must not be closed") })
+	}, func(portHolder) { t.Fatal("foreign process must not be closed") })
 	err := startOnTelegramPort(17655, func() error { return busyErr() })
 	if err == nil || !strings.Contains(err.Error(), "TgWsProxy.exe (PID 77)") || !strings.Contains(err.Error(), "17655") {
 		t.Fatalf("err=%v", err)
@@ -55,7 +55,7 @@ func TestTelegramPortNamesForeignHolder(t *testing.T) {
 }
 
 func TestTelegramPortWaitsForReleasedPort(t *testing.T) {
-	withTelegramPortHooks(t, func(int) (portHolder, bool) { return portHolder{}, false }, func(uint32) {})
+	withTelegramPortHooks(t, func(int) (portHolder, bool) { return portHolder{}, false }, func(portHolder) {})
 	calls := 0
 	err := startOnTelegramPort(17655, func() error {
 		calls++
@@ -70,7 +70,7 @@ func TestTelegramPortWaitsForReleasedPort(t *testing.T) {
 }
 
 func TestTelegramPortOtherErrorsAreNotRetried(t *testing.T) {
-	withTelegramPortHooks(t, func(int) (portHolder, bool) { t.Fatal("no lookup expected"); return portHolder{}, false }, func(uint32) {})
+	withTelegramPortHooks(t, func(int) (portHolder, bool) { t.Fatal("no lookup expected"); return portHolder{}, false }, func(portHolder) {})
 	want := errors.New("boom")
 	calls := 0
 	if err := startOnTelegramPort(17655, func() error { calls++; return want }); err != want || calls != 1 {
@@ -84,7 +84,7 @@ func TestTelegramPortRealListenerConflict(t *testing.T) {
 		t.Skip(err)
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
-	withTelegramPortHooks(t, func(int) (portHolder, bool) { return portHolder{}, false }, func(uint32) {})
+	withTelegramPortHooks(t, func(int) (portHolder, bool) { return portHolder{}, false }, func(portHolder) {})
 	go func() { time.Sleep(30 * time.Millisecond); _ = ln.Close() }()
 	var second net.Listener
 	err = startOnTelegramPort(port, func() error {

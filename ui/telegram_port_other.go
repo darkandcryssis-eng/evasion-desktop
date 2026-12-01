@@ -9,4 +9,4 @@ import (
 
 func addrInUse(err error) bool              { return errors.Is(err, syscall.EADDRINUSE) }
 func findPortHolder(int) (portHolder, bool) { return portHolder{}, false }
-func retireProcess(uint32)                  {}
+func retireProcess(portHolder)              {}

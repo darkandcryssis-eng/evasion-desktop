@@ -20,7 +20,8 @@ func TestConflictDetection(t *testing.T) {
 		name, image string
 		want        bool
 	}{
-		{"zapret", "", true},
+		{"zapret", "", false},
+		{"GoodbyeDPI", `C:\Windows\system32\svchost.exe -k unrelated`, false},
 		{"GoodbyeDPI", `"C:\gdpi\x86_64\goodbyedpi.exe" -9`, true},
 		{"zapret_discord", `"C:\Program Files\zapret\bin\winws.exe" --wf-tcp=443`, true},
 		{"custom", `C:\tools\winws.exe --wf-tcp=443 --dpi-desync=fake`, true},
@@ -32,7 +33,7 @@ func TestConflictDetection(t *testing.T) {
 		{"Dnscache", `C:\Windows\system32\svchost.exe -k winws.exe`, false},
 	}
 	for _, s := range services {
-		if got := isConflictService(s.name, s.image); got != s.want {
+		if got := isConflictService(s.image); got != s.want {
 			t.Errorf("service %s (%s) = %v, want %v", s.name, s.image, got, s.want)
 		}
 	}

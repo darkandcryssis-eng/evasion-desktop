@@ -40,7 +40,7 @@ func startOnTelegramPort(port int, start func() error) error {
 		holder, found := telegramPortHolder(port)
 		if found && holder.PID != uint32(os.Getpid()) && !retired[holder.PID] && isEvasionImage(holder.Image) {
 			retired[holder.PID] = true
-			retireEvasionCopy(holder.PID)
+			retireEvasionCopy(holder)
 		} else if time.Now().After(deadline) {
 			return telegramPortBusy(port, holder, found)
 		}

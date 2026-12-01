@@ -33,6 +33,10 @@ const (
 	telegramCallWARPTrigger          = 4
 	telegramCallWARPRetry            = 30 * time.Second
 	telegramCallWARPStartupRetryWait = 3 * time.Second
+	telegramCallWARPStartupBudget    = 16 * time.Second
+	telegramCallWARPFirstAttempt     = 8 * time.Second
+	telegramCallWARPDemandAttempts   = 2
+	telegramCallWARPWriteWait        = 75 * time.Millisecond
 	telegramCallWARPDeadRetry        = 1 * time.Second
 	telegramCallWARPBadPeerTTL       = 10 * time.Minute
 	telegramCallWARPPortWait         = 1800 * time.Millisecond
@@ -208,14 +212,15 @@ type tgTunnelConn interface {
 }
 
 type tgCallTunnelStats struct {
-	Active   bool
-	Opening  bool
-	Attempts int
-	Failures int
-	Peer     string
-	Sent     int64
-	Received int64
-	Sockets  int
+	Active     bool
+	Opening    bool
+	Attempts   int
+	Failures   int
+	Peer       string
+	Sent       int64
+	Received   int64
+	SendErrors int64
+	Sockets    int
 }
 
 type tgLocalSocketKey struct {
@@ -247,15 +252,20 @@ type telegramCallTunnel struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu       sync.Mutex
-	closed   bool
-	opening  bool
-	active   bool
-	attempts int
-	failures int
-	retryAt  time.Time
-	peer     string
-	badPeers map[string]time.Time
+	mu             sync.Mutex
+	closed         bool
+	opening        bool
+	active         bool
+	attempts       int
+	failures       int
+	retryAt        time.Time
+	demandUntil    time.Time
+	demandAttempts int
+	demandID       uint64
+	retryTimer     *time.Timer
+	stopOpening    context.CancelFunc
+	peer           string
+	badPeers       map[string]time.Time
 	// profile — индекс текущего профиля маскировки в
 	// tunnel.WARPObfuscationProfiles, profileFails — сколько туннелей подряд
 	// умерло на маскировке без единого ответа.
@@ -270,9 +280,10 @@ type telegramCallTunnel struct {
 	sendMu sync.Mutex
 	wg     sync.WaitGroup
 
-	sent      atomic.Int64
-	received  atomic.Int64
-	lastRelay atomic.Int64
+	sent       atomic.Int64
+	received   atomic.Int64
+	sendErrors atomic.Int64
+	lastRelay  atomic.Int64
 }
 
 func newTelegramCallTunnel(parent context.Context, owner telegramUDPOwner, logger *slog.Logger) *telegramCallTunnel {
@@ -300,16 +311,22 @@ func newTelegramCallTunnel(parent context.Context, owner telegramUDPOwner, logge
 		}
 	}
 	t.openTunnel = func(c context.Context, exclude map[string]struct{}) (tgUDPTunnel, error) {
-		return openWARPTunnelFile(c, t.stateDir, telegramCallWARPStateFile, telegramCallWARPPortWait, telegramCallWARPBatch, t.currentObfuscation(), true, exclude, logger)
+		obfuscation, retry := t.warpAttempt()
+		return openWARPTunnelFile(c, t.stateDir, telegramCallWARPStateFile, telegramCallWARPPortWait, telegramCallWARPBatch, obfuscation, true, retry, exclude, logger)
 	}
 	return t
 }
 
 func (t *telegramCallTunnel) currentObfuscation() tunnel.Obfuscation {
+	profile, _ := t.warpAttempt()
+	return profile
+}
+
+func (t *telegramCallTunnel) warpAttempt() (tunnel.Obfuscation, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	profiles := tunnel.WARPObfuscationProfiles
-	return profiles[t.profile%len(profiles)]
+	return profiles[t.profile%len(profiles)], t.demandAttempts > 1
 }
 
 // rotateProfileLocked переключает маскировку после туннеля, который поднялся
@@ -390,16 +407,74 @@ func (t *telegramCallTunnel) NotifyUnanswered() {
 		return
 	}
 	t.mu.Lock()
-	if t.closed || t.active || t.opening || t.now().Before(t.retryAt) {
-		t.mu.Unlock()
+	defer t.mu.Unlock()
+	if t.closed || t.active || t.opening || t.ctx.Err() != nil {
 		return
+	}
+	now := t.now()
+	if !now.Before(t.demandUntil) {
+		t.clearDemandLocked()
+		t.demandUntil = now.Add(telegramCallWARPStartupBudget)
+	}
+	t.scheduleDemandLocked(now)
+}
+
+func (t *telegramCallTunnel) notifyDirectReply() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.clearDemandLocked()
+}
+
+func (t *telegramCallTunnel) clearDemandLocked() {
+	t.demandID++
+	t.demandUntil = time.Time{}
+	t.demandAttempts = 0
+	if t.retryTimer != nil {
+		t.retryTimer.Stop()
+		t.retryTimer = nil
+	}
+	if t.stopOpening != nil {
+		t.stopOpening()
+		t.stopOpening = nil
+	}
+}
+
+func (t *telegramCallTunnel) scheduleDemandLocked(now time.Time) {
+	if t.closed || t.active || t.opening || t.ctx.Err() != nil || t.demandAttempts >= telegramCallWARPDemandAttempts ||
+		!now.Before(t.demandUntil) || !t.retryAt.Before(t.demandUntil) {
+		return
+	}
+	id := t.demandID
+	if wait := t.retryAt.Sub(now); wait > 0 {
+		if t.retryTimer == nil {
+			var timer *time.Timer
+			timer = time.AfterFunc(wait, func() {
+				t.mu.Lock()
+				defer t.mu.Unlock()
+				if t.demandID == id && t.retryTimer == timer {
+					t.retryTimer = nil
+					t.scheduleDemandLocked(t.now())
+				}
+			})
+			t.retryTimer = timer
+		}
+		return
+	}
+	if t.retryTimer != nil {
+		t.retryTimer.Stop()
+		t.retryTimer = nil
 	}
 	t.opening = true
 	t.attempts++
+	t.demandAttempts++
+	budget := t.demandUntil.Sub(now)
+	if t.demandAttempts == 1 {
+		budget = min(budget, telegramCallWARPFirstAttempt)
+	}
+	ctx, cancel := context.WithTimeout(t.ctx, budget)
+	t.stopOpening = cancel
 	t.wg.Add(1)
-	t.mu.Unlock()
-
-	go t.activate()
+	go t.activate(ctx, cancel, id)
 }
 
 func (t *telegramCallTunnel) activeBadPeersLocked(now time.Time) map[string]struct{} {
@@ -420,8 +495,7 @@ func (t *telegramCallTunnel) activeBadPeersLocked(now time.Time) map[string]stru
 	return out
 }
 
-func (t *telegramCallTunnel) openVerifiedTunnel(deprioritized map[string]struct{}) (tgUDPTunnel, error) {
-	ctx := t.ctx
+func (t *telegramCallTunnel) openVerifiedTunnel(ctx context.Context, deprioritized map[string]struct{}) (tgUDPTunnel, error) {
 	var probeErr error
 	for attempt := range 2 {
 		if attempt == 1 {
@@ -444,7 +518,7 @@ func (t *telegramCallTunnel) openVerifiedTunnel(deprioritized map[string]struct{
 		}
 		peer := tn.Endpoint()
 		_ = tn.Close()
-		if err := t.ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		t.logger.Warn("звонок Telegram: резерв WARP не прошёл повторную проверку UDP", "пир", peer, "err", probeErr)
@@ -461,21 +535,22 @@ func (t *telegramCallTunnel) openVerifiedTunnel(deprioritized map[string]struct{
 	return nil, fmt.Errorf("повторная проверка UDP перед звонком: %w", probeErr)
 }
 
-func (t *telegramCallTunnel) activate() {
+func (t *telegramCallTunnel) activate(ctx context.Context, cancel context.CancelFunc, demandID uint64) {
 	defer t.wg.Done()
+	defer cancel()
 
 	t.mu.Lock()
 	exclude := t.activeBadPeersLocked(t.now())
 	t.mu.Unlock()
 
 	t.logger.Info("звонок Telegram: запуск резервного UDP-туннеля WARP")
-	tn, err := t.openVerifiedTunnel(exclude)
+	tn, err := t.openVerifiedTunnel(ctx, exclude)
 	if err != nil {
 		t.mu.Lock()
 		t.opening = false
 		retry := telegramCallWARPRetry
-		closed := t.closed
-		if !closed && t.ctx.Err() == nil {
+		failed := !t.closed && t.ctx.Err() == nil && t.demandID == demandID
+		if failed {
 			t.failures++
 			// Ни один адрес не прошёл рукопожатие или проверку UDP с этой
 			// маскировкой: следующая попытка идёт с другой, и быстро, пока
@@ -484,16 +559,17 @@ func (t *telegramCallTunnel) activate() {
 				retry = telegramCallWARPStartupRetryWait
 			}
 			t.retryAt = t.now().Add(retry)
+			t.scheduleDemandLocked(t.now())
 		}
 		t.mu.Unlock()
-		if !closed && t.ctx.Err() == nil {
+		if failed {
 			t.logger.Warn("звонок Telegram: резервный UDP-туннель WARP не поднялся", "err", err, "повтор_через", retry.String())
 		}
 		return
 	}
 
 	t.mu.Lock()
-	if t.closed || t.ctx.Err() != nil {
+	if t.closed || ctx.Err() != nil {
 		t.opening = false
 		t.mu.Unlock()
 		_ = tn.Close()
@@ -506,9 +582,10 @@ func (t *telegramCallTunnel) activate() {
 		_ = tn.Close()
 		t.mu.Lock()
 		t.opening = false
-		if !t.closed {
+		if !t.closed && t.demandID == demandID && ctx.Err() == nil {
 			t.failures++
 			t.retryAt = t.now().Add(telegramCallWARPRetry)
+			t.scheduleDemandLocked(t.now())
 		}
 		closed := t.closed
 		t.mu.Unlock()
@@ -519,7 +596,7 @@ func (t *telegramCallTunnel) activate() {
 	}
 
 	t.mu.Lock()
-	if t.closed || t.ctx.Err() != nil {
+	if t.closed || ctx.Err() != nil {
 		t.opening = false
 		t.mu.Unlock()
 		_ = handle.Close()
@@ -531,6 +608,7 @@ func (t *telegramCallTunnel) activate() {
 	t.peer = tn.Endpoint()
 	t.active = true
 	t.opening = false
+	t.clearDemandLocked()
 	t.wg.Add(1)
 	t.mu.Unlock()
 
@@ -544,6 +622,7 @@ func (t *telegramCallTunnel) serve(handle tgTunnelConn, tn tgUDPTunnel) {
 	health := &tgRelayHealth{}
 	targets := &tgTargetStats{}
 	watchCtx, cancelWatch := context.WithCancel(t.ctx)
+	var readers sync.WaitGroup
 	watchDone := make(chan struct{})
 	t.markRelay()
 	go func() {
@@ -554,6 +633,7 @@ func (t *telegramCallTunnel) serve(handle tgTunnelConn, tn tgUDPTunnel) {
 		cancelWatch()
 		<-watchDone
 		t.closeSockets()
+		readers.Wait()
 		_ = handle.Close()
 		_ = tn.Close()
 		t.mu.Lock()
@@ -599,13 +679,18 @@ func (t *telegramCallTunnel) serve(handle tgTunnelConn, tn tgUDPTunnel) {
 			t.sendPacket(handle, pkt)
 			continue
 		}
-		relay := t.getOrCreateSocket(handle, tn, tgLocalSocketKey{ip: srcIP, port: srcPort}, pkt.Reinject, targets, health)
+		relay := t.getOrCreateSocket(watchCtx, &readers, handle, tn, tgLocalSocketKey{ip: srcIP, port: srcPort}, pkt.Reinject, targets, health)
 		if relay == nil || health.retired.Load() {
 			t.sendPacket(handle, pkt)
 			continue
 		}
 		dstAP := netip.AddrPortFrom(dstIP, dstPort)
-		if n, err := relay.pc.WriteTo(payload, net.UDPAddrFromAddrPort(dstAP)); err != nil {
+		err = relay.pc.SetWriteDeadline(time.Now().Add(telegramCallWARPWriteWait))
+		var n int
+		if err == nil {
+			n, err = relay.pc.WriteTo(payload, net.UDPAddrFromAddrPort(dstAP))
+		}
+		if err != nil {
 			t.removeSocket(relay)
 			if n == 0 {
 				t.sendPacket(handle, pkt)
@@ -746,7 +831,7 @@ func (t *telegramCallTunnel) logExitInfo(tn tgUDPTunnel) {
 	t.logger.Info("звонок Telegram: выход WARP", "пир", tn.Endpoint(), "узел", info)
 }
 
-func (t *telegramCallTunnel) getOrCreateSocket(handle tgTunnelConn, tn tgUDPTunnel, key tgLocalSocketKey, reinject any, targets *tgTargetStats, health *tgRelayHealth) *tgSocketRelay {
+func (t *telegramCallTunnel) getOrCreateSocket(ctx context.Context, readers *sync.WaitGroup, handle tgTunnelConn, tn tgUDPTunnel, key tgLocalSocketKey, reinject any, targets *tgTargetStats, health *tgRelayHealth) *tgSocketRelay {
 	now := t.now()
 	t.mu.Lock()
 	if t.closed {
@@ -813,15 +898,17 @@ func (t *telegramCallTunnel) getOrCreateSocket(handle tgTunnelConn, tn tgUDPTunn
 		return existing
 	}
 	t.sockets[key] = relay
-	t.wg.Add(1)
+	readers.Add(1)
 	t.mu.Unlock()
 
-	go t.readSocket(handle, relay, targets, health)
+	go func() {
+		defer readers.Done()
+		t.readSocket(ctx, handle, relay, targets, health)
+	}()
 	return relay
 }
 
-func (t *telegramCallTunnel) readSocket(handle tgTunnelConn, relay *tgSocketRelay, targets *tgTargetStats, health *tgRelayHealth) {
-	defer t.wg.Done()
+func (t *telegramCallTunnel) readSocket(ctx context.Context, handle tgTunnelConn, relay *tgSocketRelay, targets *tgTargetStats, health *tgRelayHealth) {
 	defer t.removeSocket(relay)
 
 	buf := make([]byte, 65535)
@@ -829,7 +916,7 @@ func (t *telegramCallTunnel) readSocket(handle tgTunnelConn, relay *tgSocketRela
 	for {
 		_ = relay.pc.SetReadDeadline(time.Now().Add(telegramCallSocketIdle))
 		n, from, err := relay.pc.ReadFrom(buf)
-		if err != nil {
+		if err != nil || ctx.Err() != nil || health.retired.Load() {
 			return
 		}
 		if n == 0 {
@@ -848,11 +935,13 @@ func (t *telegramCallTunnel) readSocket(handle tgTunnelConn, relay *tgSocketRela
 		relay.lastUsed = t.now()
 		relay.mu.Unlock()
 
-		t.sendPacket(handle, capture.Packet{
+		if err := t.sendPacket(handle, capture.Packet{
 			Data:     raw,
 			Dir:      core.DirectionInbound,
 			Reinject: makeInboundReinject(reinject),
-		})
+		}); err != nil {
+			continue
+		}
 		if health.received() == 1 {
 			t.markProfileGood()
 		}
@@ -884,24 +973,29 @@ func (t *telegramCallTunnel) closeSockets() {
 	}
 }
 
-func (t *telegramCallTunnel) sendPacket(handle tgTunnelConn, pkt capture.Packet) {
+func (t *telegramCallTunnel) sendPacket(handle tgTunnelConn, pkt capture.Packet) error {
 	t.sendMu.Lock()
-	_ = handle.Send(pkt)
+	err := handle.Send(pkt)
 	t.sendMu.Unlock()
+	if err != nil {
+		t.sendErrors.Add(1)
+	}
+	return err
 }
 
 func (t *telegramCallTunnel) Stats() tgCallTunnelStats {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return tgCallTunnelStats{
-		Active:   t.active,
-		Opening:  t.opening,
-		Attempts: t.attempts,
-		Failures: t.failures,
-		Peer:     t.peer,
-		Sent:     t.sent.Load(),
-		Received: t.received.Load(),
-		Sockets:  len(t.sockets),
+		Active:     t.active,
+		Opening:    t.opening,
+		Attempts:   t.attempts,
+		Failures:   t.failures,
+		Peer:       t.peer,
+		Sent:       t.sent.Load(),
+		Received:   t.received.Load(),
+		SendErrors: t.sendErrors.Load(),
+		Sockets:    len(t.sockets),
 	}
 }
 
@@ -912,6 +1006,7 @@ func (t *telegramCallTunnel) Close() {
 		return
 	}
 	t.closed = true
+	t.clearDemandLocked()
 	handle := t.handle
 	tn := t.tn
 	t.mu.Unlock()

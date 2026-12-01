@@ -83,12 +83,15 @@ func (a *App) watchGames(ctx context.Context) {
 		if present {
 			lastSeen = now
 		}
-		phase := a.games.snapshot().Phase
+		phase, _, pid, args := a.games.gameRun()
 		// A game started by an added launcher keeps the filter on after the
 		// launcher itself has exited.
-		if !present && phase == phaseRunning && len(a.GetGameFilter().Targets) > 0 {
-			present = true
-			lastSeen = now
+		if !present && phase == phaseRunning {
+			_, mode, protocol := readGameRunArgs(args)
+			if snap, ok := readGameSnapshot(l.Base, pid, mode, protocol, now); ok && len(snap.Targets) > 0 {
+				present = true
+				lastSeen = now
+			}
 		}
 		if phase == phaseStarting || phase == phaseStopping {
 			continue
@@ -98,7 +101,8 @@ func (a *App) watchGames(ctx context.Context) {
 			continue
 		}
 		a.lifecycle.Lock()
-		if a.gameArmed.Load() && !a.shuttingDown {
+		currentPhase, _, currentPID, _ := a.games.gameRun()
+		if a.gameArmed.Load() && !a.shuttingDown && phase == currentPhase && pid == currentPID {
 			if start {
 				_ = a.startGameFilterLocked()
 			} else {

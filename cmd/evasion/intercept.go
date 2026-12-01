@@ -41,6 +41,19 @@ import (
 	"github.com/fitting-1c/evasion/internal/youtubetune"
 )
 
+type sandboxCaptureSource struct {
+	*windivert.Handle
+	onError func(error)
+}
+
+func (s sandboxCaptureSource) Recv() (capture.Packet, error) {
+	pkt, err := s.Handle.Recv()
+	if err != nil {
+		s.onError(err)
+	}
+	return pkt, err
+}
+
 type youtubePacketSink struct{ capture.PacketSink }
 
 func (s youtubePacketSink) Send(p capture.Packet) error {
@@ -669,13 +682,6 @@ func runIntercept(opts interceptOptions) error {
 	// «пилинк→тупит→перезаход».
 	go startBlocklistRefresher(ctx, blocklist, rtcTracker, logger)
 
-	// Остановка: по отмене контекста закрываем дескриптор, чтобы разблокировать
-	// зависший на приёме Recv — иначе цикл ждал бы пакет вечно.
-	go func() {
-		<-ctx.Done()
-		_ = handle.Close()
-	}()
-
 	tgProfile := ""
 	if tgBypass != nil {
 		tgProfile, _ = tgBypass.ActiveProfile()
@@ -950,10 +956,10 @@ func runInterceptAuto(ctx context.Context, cfg *config.Config, domainSet *config
 	defer hProd.Close()
 	hSand, err := windivert.Open(sandFilter)
 	if err != nil {
-		_ = hProd.Close()
 		return err
 	}
-	defer hSand.Close()
+	closeSandbox := sync.OnceFunc(func() { _ = hSand.Close() })
+	defer closeSandbox()
 	sendYouTube, closeYouTubeSender := openYouTubePacketSender(logger)
 	defer closeYouTubeSender()
 
@@ -1003,17 +1009,17 @@ func runInterceptAuto(ctx context.Context, cfg *config.Config, domainSet *config
 	go startBlocklistRefresher(ctx, blocklist, rtcTracker, logger)
 
 	prodEngine, err := intercept.New(intercept.Options{
-		Source:        hProd,
-		Sink:          hProd,
-		DesyncSink:    sendYouTube,
-		Flows:         flow.NewTable(flowCapacity, flowTTL, intercept.TLSHelloDetector),
+		Source:                hProd,
+		Sink:                  hProd,
+		DesyncSink:            sendYouTube,
+		Flows:                 flow.NewTable(flowCapacity, flowTTL, intercept.TLSHelloDetector),
 		Provider:              productProvider,
 		IncludePacketMetadata: true,
 		Exec:                  packetexec.New(),
-		Parse:         intercept.TLSHelloParser,
-		Logger:        logger,
-		OnStall:       reportSiteStall,
-		OnClientHello: composeHooks(sniTrack.Observe, quicClientHelloHook(quicTracker)),
+		Parse:                 intercept.TLSHelloParser,
+		Logger:                logger,
+		OnStall:               reportSiteStall,
+		OnClientHello:         composeHooks(sniTrack.Observe, quicClientHelloHook(quicTracker)),
 		// Пассивный сигнал срыва (5.10): повтор ClientHello на живом трафике —
 		// бесплатный признак, что стратегия на этой цели загибается. Вешается
 		// только на продуктовый движок: трафик песочницы синтетический.
@@ -1024,8 +1030,16 @@ func runInterceptAuto(ctx context.Context, cfg *config.Config, domainSet *config
 	if err != nil {
 		return err
 	}
+	bgCtx, stopBackground := context.WithCancel(ctx)
+	defer stopBackground()
+	sandSource := sandboxCaptureSource{Handle: hSand, onError: func(err error) {
+		if bgCtx.Err() == nil {
+			stopBackground()
+			logger.Warn("перехват песочницы остановлен; фоновые пробы отключены", "ошибка", err)
+		}
+	}}
 	sandEngine, err := intercept.New(intercept.Options{
-		Source:     hSand,
+		Source:     sandSource,
 		Sink:       hSand,
 		DesyncSink: sendYouTube,
 		Flows:      flow.NewTable(flowCapacity, flowTTL, intercept.TLSHelloDetector),
@@ -1046,14 +1060,6 @@ func runInterceptAuto(ctx context.Context, cfg *config.Config, domainSet *config
 		logger.Warn("контрольные цели не заданы: killswitch по связности отключён")
 	}
 
-	// Остановка: по отмене закрываем оба дескриптора — разблокирует Recv в
-	// обоих циклах.
-	go func() {
-		<-ctx.Done()
-		_ = hProd.Close()
-		_ = hSand.Close()
-	}()
-
 	// Фоновые горутины —  через safego.Group: панику гасим, перехват переводим
 	// в прозрачный режим, продолжаем жить. На выходе — Wait, чтобы main не
 	// возвращал управление до остановки всех фоновых работ (инвариант 1.3).
@@ -1065,12 +1071,19 @@ func runInterceptAuto(ctx context.Context, cfg *config.Config, domainSet *config
 		logger.Error("фоновая горутина упала с паникой — поднят прозрачный режим обоих контуров",
 			"горутина", name)
 	})
-	defer bg.Wait()
+	defer func() {
+		stopBackground()
+		bg.Wait()
+	}()
 
 	// Песочный цикл перехвата и оркестратор проб — в своих горутинах. Их сбой
 	// не трогает продуктовый цикл (5.2).
-	bg.Go("sandbox-engine", func() { _ = sandEngine.Run(ctx) })
-	bg.Go("sandbox-probes", func() { runSandboxProbes(ctx, engine, sb, targetHosts, arch.writer, van.ID, logger) })
+	bg.Go("sandbox-engine", func() {
+		defer closeSandbox()
+		defer stopBackground()
+		_ = sandEngine.Run(bgCtx)
+	})
+	bg.Go("sandbox-probes", func() { runSandboxProbes(bgCtx, engine, sb, targetHosts, arch.writer, van.ID, logger) })
 
 	// Фоновый генератор (5.6): по --search ищет новые стратегии в той же
 	// песочнице и пополняет портфель кандидатами. Засев — стартовый портфель.
@@ -1086,7 +1099,7 @@ func runInterceptAuto(ctx context.Context, cfg *config.Config, domainSet *config
 		// IPv6-правок (как у search по умолчанию). Генератор не заводит своих
 		// проб — читает оценки этого же контура и отдаёт потомков в портфель.
 		bg.Go("background-search", func() {
-			runBackgroundSearch(ctx, engine, packetexec.New().Capabilities(), known, 4, logger)
+			runBackgroundSearch(bgCtx, engine, packetexec.New().Capabilities(), known, 4, logger)
 		})
 	}
 

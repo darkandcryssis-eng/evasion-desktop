@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,6 +72,10 @@ func TestUpdateInstallReplacesExecutable(t *testing.T) {
 	if err := os.WriteFile(exe, []byte("old build"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	marker := exe + ".old" + updateVerifiedSuffix
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	var launched []string
 	u := testUpdater(t, srv, exe, &launched)
 
@@ -87,7 +92,11 @@ func TestUpdateInstallReplacesExecutable(t *testing.T) {
 	if b, _ := os.ReadFile(exe + ".old"); string(b) != "old build" {
 		t.Fatalf("old = %q", b)
 	}
-	if len(launched) != 3 || launched[0] != exe || !strings.HasPrefix(launched[1], updatedFromFlag) || launched[2] != resumeFlag+"x" {
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("new backup inherited a previous verification marker: %v", err)
+	}
+	if len(launched) != 5 || launched[0] != exe+".old" || launched[1] != updateWatchFlag ||
+		!strings.HasPrefix(launched[2], updatedFromFlag) || updateReadyDir(exe, launched[3:], "0.1.2") == "" || launched[4] != resumeFlag+"x" {
 		t.Fatalf("launched = %v", launched)
 	}
 }
@@ -109,11 +118,173 @@ func TestUpdateInstallRejectsBadChecksum(t *testing.T) {
 	if b, _ := os.ReadFile(exe); string(b) != "old build" {
 		t.Fatalf("exe = %q", b)
 	}
-	if _, err := os.Stat(exe + ".new"); err == nil || launched != nil {
+	stages, err := filepath.Glob(filepath.Join(filepath.Dir(exe), updateDirPrefix+"*"))
+	if err != nil || len(stages) != 0 || launched != nil {
 		t.Fatalf("leftovers: launched=%v", launched)
 	}
 	if st := u.snapshot(); st.Downloading || st.Error == "" {
 		t.Fatalf("state = %+v", st)
+	}
+}
+
+func TestUpdateRejectsInsecureRedirect(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("followed an insecure redirect")
+	}))
+	defer target.Close()
+	source := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/releases/tag/v0.1.2", http.StatusFound)
+	}))
+	defer source.Close()
+	client := source.Client()
+	client.CheckRedirect = checkUpdateRedirect
+	if _, err := client.Head(source.URL); err == nil {
+		t.Fatal("accepted an HTTPS-to-HTTP redirect")
+	}
+}
+
+func TestUpdateRedirectOnlyAllowsReleaseHosts(t *testing.T) {
+	download := "https://github.com/owner/repo/releases/download/v0.1.2/Evasion.exe"
+	latest := "https://github.com/owner/repo/releases/latest"
+	request := func(raw string) *http.Request {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &http.Request{URL: u}
+	}
+	for _, tt := range []struct {
+		from, to string
+		allowed  bool
+	}{
+		{latest, "https://github.com/owner/repo/releases/tag/v0.1.2", true},
+		{download, "https://release-assets.githubusercontent.com/file", true},
+		{latest, "https://release-assets.githubusercontent.com/file", false},
+		{download, "https://example.test/file", false},
+	} {
+		if err := checkUpdateRedirect(request(tt.to), []*http.Request{request(tt.from)}); (err == nil) != tt.allowed {
+			t.Errorf("%s -> %s: %v", tt.from, tt.to, err)
+		}
+	}
+}
+
+func TestUpdateReadinessIsBoundToVersionAndStage(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "Evasion.exe")
+	dir, err := os.MkdirTemp(filepath.Dir(exe), updateDirPrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{updateReadyFlag + filepath.Base(dir) + ":0.1.2"}
+	if got := updateReadyDir(exe, args, "0.1.2"); got != dir {
+		t.Fatalf("ready directory = %q, want %q", got, dir)
+	}
+	if got := updateReadyDir(exe, args, "0.1.1"); got != "" {
+		t.Fatalf("wrong version acknowledged %q", got)
+	}
+	if got := updateReadyDir(exe, []string{updateReadyFlag + updateDirPrefix + "1/../other:0.1.2"}, "0.1.2"); got != "" {
+		t.Fatalf("accepted a path instead of a stage name: %q", got)
+	}
+}
+
+func TestWaitForUpdateWindow(t *testing.T) {
+	t.Run("crashed before rendering", func(t *testing.T) {
+		exited := make(chan error, 1)
+		failure := errors.New("process crashed")
+		exited <- failure
+		if err := waitForUpdateWindow(t.Context(), t.TempDir(), exited); !errors.Is(err, failure) {
+			t.Fatalf("got %v, want %v", err, failure)
+		}
+	})
+	t.Run("forwarded before rendering", func(t *testing.T) {
+		exited := make(chan error, 1)
+		exited <- nil
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		if err := waitForUpdateWindow(ctx, t.TempDir(), exited); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("successful process exit passed as readiness: %v", err)
+		}
+	})
+	t.Run("rendered", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := signalUpdateReady(dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := waitForUpdateWindow(t.Context(), dir, nil); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestUpdateFallbackRestoresAndRelaunchesOldBuild(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "Evasion.exe")
+	old := exe + ".old"
+	for path, contents := range map[string]string{exe: "new build", old: "old build"} {
+		if err := os.WriteFile(path, []byte(contents), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	launched := false
+	failure := errors.New("process crashed")
+	err := finishWatchedUpdate(old, exe, []string{"--resume=state"}, failure, func(path string, args ...string) error {
+		launched = true
+		if path != exe || strings.Join(args, " ") != "--update-rolled-back --resume=state" {
+			t.Fatalf("launch %q %q", path, args)
+		}
+		return nil
+	})
+	content, readErr := os.ReadFile(exe)
+	if !errors.Is(err, failure) || readErr != nil || string(content) != "old build" || !launched {
+		t.Fatalf("fallback: %v, read %q (%v), launched=%t", err, content, readErr, launched)
+	}
+}
+
+func TestUpdateFallbackKeepsBackupWhenExitWasForwarded(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "Evasion.exe")
+	old := exe + ".old"
+	for path, contents := range map[string]string{exe: "new build", old: "old build"} {
+		if err := os.WriteFile(path, []byte(contents), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := finishWatchedUpdate(old, exe, nil, errUpdateUnconfirmed, func(string, ...string) error {
+		t.Fatal("did not verify that the candidate can safely be replaced")
+		return nil
+	})
+	if !errors.Is(err, errUpdateUnconfirmed) {
+		t.Fatalf("fallback error: %v", err)
+	}
+	for path, want := range map[string]string{exe: "new build", old: "old build"} {
+		if b, err := os.ReadFile(path); err != nil || string(b) != want {
+			t.Errorf("%s = %q (%v), want %q", path, b, err, want)
+		}
+	}
+}
+
+func TestVerifiedUpdateBackupIsRemovedWhenUnlocked(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "Evasion.exe")
+	old := exe + ".old"
+	if err := os.Mkdir(old, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(old, "busy")
+	if err := os.WriteFile(locked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cleanVerifiedUpdateBackup(exe)
+	if _, err := os.Stat(old); err != nil {
+		t.Fatalf("unverified backup removed: %v", err)
+	}
+	if err := finishWatchedUpdate(old, exe, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(locked); err != nil {
+		t.Fatal(err)
+	}
+	cleanVerifiedUpdateBackup(exe)
+	for _, p := range []string{old, old + updateVerifiedSuffix} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s remains: %v", p, err)
+		}
 	}
 }
 

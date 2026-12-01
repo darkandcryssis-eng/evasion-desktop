@@ -3,6 +3,7 @@ package tgproxy
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -45,6 +46,7 @@ func (s *Server) guardian() {
 }
 
 func (s *Server) guardianPass() {
+	defer s.router.pruneRetiredCommunityRoutes()
 	for _, key := range s.usedKeysSnapshot() {
 		if s.ctx.Err() != nil {
 			return
@@ -63,17 +65,75 @@ func (s *Server) usedKeysSnapshot() []poolKey {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	keys := make([]poolKey, 0, len(s.usedKeys))
+	priority := s.guardianPriority
+	if _, ok := s.usedKeys[priority]; ok {
+		keys = append(keys, priority)
+	}
+	s.guardianPriority = poolKey{}
 	for key := range s.usedKeys {
-		keys = append(keys, key)
+		if key != priority {
+			keys = append(keys, key)
+		}
 	}
 	return keys
 }
 
 // pingGuardian будит стража без блокировки вызывающего.
-func (s *Server) pingGuardian() {
+func (s *Server) pingGuardian(keys ...poolKey) {
+	if len(keys) != 0 {
+		s.mu.Lock()
+		s.guardianPriority = keys[0]
+		s.mu.Unlock()
+	}
 	select {
 	case s.guardianSignal <- struct{}{}:
 	default:
+	}
+}
+
+func (r *router) retain(candidate route) func() {
+	r.mu.Lock()
+	r.known[candidate.id] = candidate
+	r.active[candidate.id]++
+	r.mu.Unlock()
+	return func() {
+		r.mu.Lock()
+		r.active[candidate.id]--
+		if r.active[candidate.id] == 0 {
+			delete(r.active, candidate.id)
+		}
+		r.mu.Unlock()
+	}
+}
+
+func (r *router) pruneRetiredCommunityRoutes() {
+	if !r.community {
+		return
+	}
+	r.pool.mu.Lock()
+	defer r.pool.mu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	domains := make(map[string]bool)
+	for _, domain := range r.domains.all() {
+		domains[domain] = true
+	}
+	warm := make(map[string]bool)
+	for _, items := range r.pool.idle {
+		for _, item := range items {
+			warm[item.route.id] = true
+		}
+	}
+	for id, candidate := range r.known {
+		domain := strings.TrimPrefix(candidate.host, fmt.Sprintf("kws%d.", candidate.dc))
+		if !candidate.community || domains[domain] || warm[id] || r.active[id] != 0 || r.health[id].inflight != 0 {
+			continue
+		}
+		delete(r.known, id)
+		delete(r.health, id)
+		if r.cache != nil {
+			r.cache.forget(id)
+		}
 	}
 }
 

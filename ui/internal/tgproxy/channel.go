@@ -15,6 +15,7 @@ type relayChannel struct {
 	upstream    peer
 	route       route
 	latency     time.Duration
+	release     func()
 	encrypt     cipher.Stream
 	decrypt     cipher.Stream
 	firstHeader []byte
@@ -104,11 +105,14 @@ func (a *channelAttempt) route() (route, bool) {
 // полёте не больше двух попыток, отказ одной сразу заменяется новой.
 func (s *Server) openChannel(ctx context.Context, h handshake, firstFrame []byte) (*relayChannel, error) {
 	attemptCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	results := make(chan channelOutcome, 16)
 	routed := make(chan *channelAttempt, 16)
 	var attempts []*channelAttempt
 	inflight := 0
+	defer func() {
+		cancel()
+		drainAttempts(results, inflight)
+	}()
 	launch := func(avoid string) {
 		a := &channelAttempt{started: time.Now()}
 		attempts = append(attempts, a)
@@ -139,7 +143,6 @@ func (s *Server) openChannel(ctx context.Context, h handshake, firstFrame []byte
 	for {
 		select {
 		case <-ctx.Done():
-			go drainAttempts(results, inflight)
 			return nil, ctx.Err()
 		case a := <-routed:
 			if !hedged && !a.done && inflight == 1 {
@@ -167,22 +170,13 @@ func (s *Server) openChannel(ctx context.Context, h handshake, firstFrame []byte
 						s.router.failure(c.id, protocolProbeError{errOutrun})
 					}
 				}
-				go drainAttempts(results, inflight)
 				s.up.Add(uint64(len(firstFrame)))
-				s.router.success(winner, o.channel.latency)
-				if h.media {
-					s.router.warmBest(h.dc, h.media)
-				} else {
-					s.router.warm(h.dc, h.media, o.channel.route)
-				}
-				s.log("INFO", "Есть обмен с Telegram", o.channel.label)
 				return o.channel, nil
 			}
 			lastErr = o.err
 			hedge.Stop()
 			hedgeC = nil
 			if ctx.Err() != nil {
-				go drainAttempts(results, inflight)
 				return nil, ctx.Err()
 			}
 			if o.connect {
@@ -209,6 +203,7 @@ func drainAttempts(results <-chan channelOutcome, inflight int) {
 	for range inflight {
 		if o := <-results; o.channel != nil {
 			_ = o.channel.upstream.Close()
+			o.channel.release()
 		}
 	}
 }
@@ -220,6 +215,7 @@ func (s *Server) openAttempt(ctx context.Context, h handshake, firstFrame []byte
 	if err != nil {
 		return nil, true, err
 	}
+	release := s.router.retain(candidate)
 	a.mu.Lock()
 	a.candidate, a.known = candidate, true
 	a.mu.Unlock()
@@ -250,6 +246,7 @@ func (s *Server) openAttempt(ctx context.Context, h handshake, firstFrame []byte
 	if err != nil {
 		stopClose()
 		_ = upstream.Close()
+		defer release()
 		if ctx.Err() != nil {
 			return nil, false, ctx.Err()
 		}
@@ -261,7 +258,7 @@ func (s *Server) openAttempt(ctx context.Context, h handshake, firstFrame []byte
 		s.log("INFO", "Маршрут Telegram не ответил, выбираю другой", label+": "+err.Error())
 		return nil, false, err
 	}
-	return &relayChannel{upstream: upstream, route: candidate, latency: latency, encrypt: tgEnc, decrypt: tgDec, firstHeader: firstHeader, label: label}, false, nil
+	return &relayChannel{upstream: upstream, route: candidate, latency: latency, release: release, encrypt: tgEnc, decrypt: tgDec, firstHeader: firstHeader, label: label}, false, nil
 }
 
 // switchChannel opens a replacement upstream route after an active channel
@@ -285,6 +282,7 @@ func (s *Server) switchChannel(ctx context.Context, h handshake, avoid string, r
 			break
 		}
 		tried[candidate.id] = true
+		release := s.router.retain(candidate)
 		stopClose := context.AfterFunc(switchCtx, func() { _ = upstream.Close() })
 		label := telegramRouteLabel(candidate, h.dc)
 		init, tgEnc, tgDec, err := relayHandshake(h)
@@ -323,19 +321,15 @@ func (s *Server) switchChannel(ctx context.Context, h handshake, avoid string, r
 			if switchCtx.Err() == nil {
 				s.router.failure(candidate.id, err)
 			}
+			release()
 			lastErr = err
 			continue
-		}
-		s.router.success(candidate.id, latency)
-		if h.media {
-			s.router.warmBest(h.dc, h.media)
-		} else {
-			s.router.warm(h.dc, h.media, candidate)
 		}
 		return &relayChannel{
 			upstream:    upstream,
 			route:       candidate,
 			latency:     latency,
+			release:     release,
 			encrypt:     tgEnc,
 			decrypt:     tgDec,
 			firstHeader: firstHeader,

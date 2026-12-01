@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -48,20 +49,20 @@ func processImagePath(pid uint32) string {
 		return ""
 	}
 	defer windows.CloseHandle(h)
-	buf := make([]uint16, 32768)
-	size := uint32(len(buf))
-	if windows.QueryFullProcessImageName(h, 0, &buf[0], &size) != nil {
-		return ""
-	}
-	return windows.UTF16ToString(buf[:size])
+	image, _ := processHandleImage(h)
+	return image
 }
 
-func retireProcess(pid uint32) {
-	h, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, pid)
+func retireProcess(holder portHolder) {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, holder.PID)
 	if err != nil {
 		return
 	}
 	defer windows.CloseHandle(h)
+	image, err := processHandleImage(h)
+	if err != nil || !strings.EqualFold(image, holder.Image) || !isEvasionImage(image) {
+		return
+	}
 	if windows.TerminateProcess(h, 0) == nil {
 		_, _ = windows.WaitForSingleObject(h, 3000)
 	}
