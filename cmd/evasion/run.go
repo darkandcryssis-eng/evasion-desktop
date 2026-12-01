@@ -92,6 +92,7 @@ func runCommand(ctx context.Context, args []string) error {
 		observe         = fs.Bool("observe", false, "режим наблюдения: не применять стратегии")
 		quicFlag        = fs.String("quic", "", "режим QUIC: block|desync|off (переопределяет конфиг)")
 		groupsFlag      = fs.String("groups", "", "ограничить радиус группами через запятую")
+		albionRouteFlag = fs.Bool("albion-route", true, "intercept: при запущенном Albion Online вести регионы, закрытые провайдером, через WARP")
 		siteReserveFlag = fs.Bool("site-reserve", true, "intercept: сайты, замерзающие после рукопожатия, уводить в WARP через системный PAC")
 		radiusFlag      = fs.String("radius", "", "режим радиуса: groups|all (переопределяет конфиг)")
 		stateDir        = fs.String("state-dir", defaultStateDir, "каталог состояния для команд status и portfolio")
@@ -229,6 +230,7 @@ func runCommand(ctx context.Context, args []string) error {
 			telegramProfile: *telegramProfile,
 			ipListPath:      *ipListFlag,
 			siteReserve:     *siteReserveFlag,
+			albionRoute:     *albionRouteFlag,
 		})
 	}
 

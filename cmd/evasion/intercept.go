@@ -274,6 +274,7 @@ type interceptOptions struct {
 	ytStartProfile, discordProfile              string
 	youtubeProfile, telegramProfile, ipListPath string
 	siteReserve                                 bool
+	albionRoute                                 bool
 }
 
 // runIntercept запускает системный перехват этапа 1 через WinDivert.
@@ -312,6 +313,12 @@ func runIntercept(opts interceptOptions) error {
 		return err
 	}
 	defer func() { _ = lock.Release() }()
+
+	if opts.albionRoute {
+		albionCtx, stopAlbion := context.WithCancel(ctx)
+		wait := startAlbionRoute(albionCtx, defaultStateDir, logger)
+		defer func() { stopAlbion(); wait() }()
+	}
 
 	discordListen := ""
 	if discordProfile != "" {

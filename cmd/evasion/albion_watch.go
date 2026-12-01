@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -91,6 +92,10 @@ func albionWatchCommand(ctx context.Context, args []string) error {
 	}
 	watcher := albion.NewWatcher(owns, albionRegionAddrs(ctx))
 
+	// Ответ из туннеля канал отдаёт клиенту инъекцией. Дойдёт ли её копия до
+	// наблюдателя, зависит от драйвера, поэтому такие ответы учитываются один
+	// раз: в канале, а копия пропускается.
+	injected := &albionInjected{}
 	if *warp {
 		o := gamefilter.Options{Mode: "strong", Protocol: "udp", Executables: albionDesyncTargets(images)}
 		if err := o.Validate(); err != nil {
@@ -103,9 +108,12 @@ func albionWatchCommand(ctx context.Context, args []string) error {
 		}
 		defer tn.Close()
 		bridge, err := gameproxy.Start(watchCtx, gameproxy.Options{
-			UDP: true, Owner: gamefilter.NewOwners(o), Route: albionTunneled, ListenUDP: tn.ListenUDP,
+			UDP: true, Owner: gamefilter.NewOwners(o), Route: albionTunneled, ListenUDP: tn.ListenUDP, Filter: albionRouteFilter(),
 			Observe: func(p capture.Packet) {
 				addr, _ := p.Reinject.(windivert.Address)
+				if !addr.Outbound() {
+					injected.mark(p.Data)
+				}
 				watcher.Add(p.Data, addr.Outbound())
 			},
 		})
@@ -160,6 +168,9 @@ func albionWatchCommand(ctx context.Context, args []string) error {
 			break
 		}
 		addr, _ := pkt.Reinject.(windivert.Address)
+		if !addr.Outbound() && injected.seen(pkt.Data) {
+			continue
+		}
 		watcher.Add(pkt.Data, addr.Outbound())
 	}
 	if filterDone != nil {
@@ -243,4 +254,33 @@ func printAlbionWatch(w io.Writer, flows []albion.Flow) {
 		}
 		fmt.Fprintf(w, "%-4s %-28s %-9s %8d %8d  %s\n", f.Protocol, f.Remote, region, f.Out, f.In, verdicts[f.Verdict])
 	}
+}
+
+// albionInjected помнит ответы, которые канал уже учёл перед инъекцией.
+type albionInjected struct {
+	mu   sync.Mutex
+	sums map[[sha256.Size]byte]int
+}
+
+func (a *albionInjected) mark(data []byte) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.sums == nil || len(a.sums) > 4096 {
+		a.sums = map[[sha256.Size]byte]int{}
+	}
+	a.sums[sha256.Sum256(data)]++
+}
+
+// seen сообщает, что пакет уже учтён, и снимает одну отметку.
+func (a *albionInjected) seen(data []byte) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	sum := sha256.Sum256(data)
+	if a.sums[sum] == 0 {
+		return false
+	}
+	if a.sums[sum]--; a.sums[sum] == 0 {
+		delete(a.sums, sum)
+	}
+	return true
 }

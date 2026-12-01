@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/fitting-1c/evasion/internal/albion"
+	"github.com/fitting-1c/evasion/internal/iplist"
 	"github.com/fitting-1c/evasion/internal/tunnel"
 )
 
@@ -18,6 +19,25 @@ import (
 func albionTunneled(addr netip.Addr) bool {
 	region := albion.RegionOf(addr)
 	return region != "" && region != albion.Regions()[0].ID
+}
+
+// albionWARPStateFile — отдельное устройство WARP для игры. С общим ключом
+// два туннеля (игра и резерв сайтов основного обхода) отбирали бы сессию
+// друг у друга.
+const albionWARPStateFile = "warp-albion.json"
+
+// albionRouteFilter — фильтр WinDivert: только UDP к подсетям регионов,
+// которые идут через туннель. Остальной трафик машины канал не трогает.
+func albionRouteFilter() string {
+	var subnets []string
+	for _, r := range albion.Regions()[1:] {
+		subnets = append(subnets, r.Subnet)
+	}
+	set, err := iplist.Parse(strings.Join(subnets, "\n"))
+	if err != nil || set.DestinationFilter() == "" {
+		return "false"
+	}
+	return "udp and " + set.DestinationFilter()
 }
 
 // albionWARPProfileFile хранит имя маскировки, с которой WARP поднялся в
@@ -46,7 +66,7 @@ func albionWARPProfiles(dir string) []tunnel.Obfuscation {
 func openAlbionWARP(ctx context.Context, dir string, logger *slog.Logger) (*tunnel.Tunnel, error) {
 	lastErr := errors.New("туннель WARP не поднялся")
 	for _, obfs := range albionWARPProfiles(dir) {
-		tn, err := openWARPTunnelFile(ctx, dir, warpStateFile, warpPortWait, warpReserveBatch, obfs, false, false, true, nil, logger)
+		tn, err := openWARPTunnelFile(ctx, dir, albionWARPStateFile, warpPortWait, warpReserveBatch, obfs, false, false, true, nil, logger)
 		if err == nil {
 			_ = os.WriteFile(filepath.Join(dir, albionWARPProfileFile), []byte(obfuscationLabel(obfs)), 0o600)
 			return tn, nil

@@ -58,26 +58,48 @@ func albionRouteCommand(ctx context.Context, args []string) error {
 			cancel()
 		}()
 	}
-	lock, err := enginelock.Acquire(enginelock.Options{Path: filepath.Join(*stateDir, "albion-route.lock"), Filter: "albion-route"})
+	return runAlbionRoute(ctx, *stateDir, exes, newLogger(os.Stderr, *jsonOut))
+}
+
+// runAlbionRoute ждёт клиент Albion и ведёт его маршрут, пока жив ctx. Его же
+// запускает основной обход: игроку не нужна отдельная команда.
+func runAlbionRoute(ctx context.Context, dir string, exes []string, logger *slog.Logger) error {
+	lock, err := enginelock.Acquire(enginelock.Options{Path: filepath.Join(dir, "albion-route.lock"), Filter: "albion-route"})
 	if err != nil {
 		return err
 	}
 	defer lock.Release()
 
-	logger := newLogger(os.Stderr, *jsonOut)
 	logger.Info("маршрут Albion включён: жду запуск клиента")
 	for ctx.Err() == nil {
 		images := albionRunning(exes)
 		if len(images) == 0 {
-			albionSleep(ctx, time.Second)
+			albionSleep(ctx, 2*time.Second)
 			continue
 		}
-		if err := albionRouteSession(ctx, *stateDir, exes, images, logger); err != nil {
+		logger.Info("маршрут Albion: найден клиент", "exe", images[0])
+		if err := albionRouteSession(ctx, dir, exes, images, logger); err != nil {
 			logger.Warn("маршрут Albion: повтор после ошибки", "err", err, "через", albionRouteRetry.String())
 			albionSleep(ctx, albionRouteRetry)
 		}
 	}
 	return nil
+}
+
+// startAlbionRoute запускает маршрут рядом с основным обходом. Его отказ
+// обход не останавливает. Возвращает функцию ожидания остановки.
+func startAlbionRoute(ctx context.Context, dir string, logger *slog.Logger) func() {
+	if runtime.GOOS != "windows" {
+		return func() {}
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := runAlbionRoute(ctx, dir, nil, logger); err != nil {
+			logger.Warn("маршрут Albion не запущен; основной обход продолжает работать", "err", err)
+		}
+	}()
+	return func() { <-done }
 }
 
 // albionRunning возвращает запущенные процессы клиента; заданные вручную exe
@@ -132,7 +154,7 @@ func albionRouteSession(ctx context.Context, dir string, exes, images []string, 
 	}
 	link := newAlbionLink(first)
 	defer link.close()
-	bridge, err := gameproxy.Start(ctx, gameproxy.Options{UDP: true, Owner: gamefilter.NewOwners(o), Route: albionTunneled, ListenUDP: link.ListenUDP})
+	bridge, err := gameproxy.Start(ctx, gameproxy.Options{UDP: true, Owner: gamefilter.NewOwners(o), Route: albionTunneled, ListenUDP: link.ListenUDP, Filter: albionRouteFilter()})
 	if err != nil {
 		return err
 	}

@@ -45,6 +45,9 @@ type Options struct {
 	Route func(netip.Addr) bool
 	// ListenUDP заменяет SOCKS-прокси для UDP: сокет открывается прямо в туннеле.
 	ListenUDP func(ipv6 bool) (net.PacketConn, error)
+	// Filter сужает перехват до нужных пакетов (язык WinDivert); пустой — весь
+	// исходящий TCP и UDP.
+	Filter string
 }
 type key struct {
 	local, remote netip.AddrPort
@@ -104,7 +107,11 @@ func Start(ctx context.Context, o Options) (*Bridge, error) {
 	b.stack.SetSpoofing(1, true)
 	b.stack.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: 1}, {Destination: header.IPv6EmptySubnet, NIC: 1}})
 	var err error
-	b.h, err = windivert.OpenPriority("outbound and not loopback and not impostor and (tcp or udp)", 200)
+	filter := "outbound and not loopback and not impostor and (tcp or udp)"
+	if o.Filter != "" {
+		filter += " and (" + o.Filter + ")"
+	}
+	b.h, err = windivert.OpenPriority(filter, 200)
 	if err != nil {
 		cancel()
 		b.stack.Close()

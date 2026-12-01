@@ -28,6 +28,9 @@ type Options struct {
 	Route func(netip.Addr) bool
 	// ListenUDP заменяет SOCKS-прокси для UDP: сокет открывается прямо в туннеле.
 	ListenUDP func(ipv6 bool) (net.PacketConn, error)
+	// Filter сужает перехват до нужных пакетов (язык WinDivert); пустой — весь
+	// исходящий TCP и UDP.
+	Filter string
 }
 type Bridge struct{}
 
