@@ -95,7 +95,15 @@ func TestAlbionLinkReplaysUnansweredPacketsOnNewTunnel(t *testing.T) {
 	if link.stalled(0) {
 		t.Fatal("после ответов поток всё ещё считается зависшим")
 	}
-	// Отвеченные пакеты второй раз не повторяются.
+	// Отвеченные пакеты второй раз не повторяются, а свежие ответ сервера из
+	// буфера не убирает: он пришёл на более ранний пакет.
+	ac := c.(*albionConn)
+	ac.mu.Lock()
+	if len(ac.pending) != 2 {
+		t.Fatalf("ответ убрал из буфера свежие пакеты: осталось %d", len(ac.pending))
+	}
+	ac.pending = albionFresh(ac.pending, time.Now())
+	ac.mu.Unlock()
 	if n := link.swap(&fakeAlbionTunnel{}); n != 0 {
 		t.Fatalf("повторено %d отвеченных пакетов", n)
 	}

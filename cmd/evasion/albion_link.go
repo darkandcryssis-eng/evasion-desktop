@@ -13,7 +13,10 @@ const (
 	// времени обнаружения срыва (около 4,5 с) и быстрого подъёма туннеля:
 	// иначе пакет, с которого началось молчание, до нового туннеля не дожил бы.
 	albionReplayWindow = 10 * time.Second
-	albionReplayLimit  = 96              // пакетов без ответа на один поток
+	// albionReplyGrace — пакеты моложе этого ответ сервера из буфера не
+	// убирает: ответ пришёл на более ранний пакет, а эти могли не дойти.
+	albionReplyGrace   = time.Second
+	albionReplayLimit  = 96 // пакетов без ответа на один поток
 	albionInboundQueue = 512
 )
 
@@ -184,7 +187,7 @@ func (c *albionConn) pump(pc net.PacketConn) {
 			return
 		}
 		c.mu.Lock()
-		c.pending = nil
+		c.pending = albionFresh(c.pending, time.Now().Add(-albionReplyGrace))
 		c.mu.Unlock()
 		c.link.rearm()
 		select {
@@ -194,6 +197,14 @@ func (c *albionConn) pump(pc net.PacketConn) {
 		default: // клиент не успевает читать: лишнее теряется, как в обычном UDP
 		}
 	}
+}
+
+// albionFresh оставляет пакеты, отправленные после since.
+func albionFresh(sent []albionSent, since time.Time) []albionSent {
+	for len(sent) > 0 && !sent[0].at.After(since) {
+		sent = sent[1:]
+	}
+	return sent
 }
 
 func (c *albionConn) ReadFrom(p []byte) (int, net.Addr, error) {
