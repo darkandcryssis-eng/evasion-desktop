@@ -67,29 +67,29 @@ func (r *relay) configureTelegram(bot, owner, public string) error {
 	if bot != "" && !botUsername.MatchString(bot) {
 		return errors.New("invalid TELEGRAM_BOT_USERNAME")
 	}
+	if owner != "" {
+		id, err := strconv.ParseInt(owner, 10, 64)
+		if err != nil || id <= 0 {
+			return errors.New("TELEGRAM_OWNER_ID must be a positive Telegram user ID")
+		}
+		r.owner = id
+	} else if id, err := strconv.ParseInt(r.tg.chat, 10, 64); err == nil && id > 0 {
+		var chat struct {
+			ID   int64  `json:"id"`
+			Type string `json:"type"`
+		}
+		if err := r.tg.jsonCall(context.Background(), "getChat", map[string]string{"chat_id": r.tg.chat}, &chat); err == nil &&
+			chat.Type == "private" && chat.ID == id {
+			r.owner = id
+		}
+	}
 	if public != "" {
 		u, err := url.Parse(public)
 		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
 			(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
 			return errors.New("REPORT_PUBLIC_URL must be an HTTPS origin")
 		}
-		if owner == "" {
-			owner = r.tg.chat
-		}
-		var errID error
-		r.owner, errID = strconv.ParseInt(owner, 10, 64)
-		if errID != nil || r.owner <= 0 {
-			return errors.New("TELEGRAM_OWNER_ID must be a positive Telegram user ID")
-		}
 		r.publicURL = strings.TrimSuffix(u.String(), "/")
-	}
-	if r.owner == 0 {
-		if owner == "" {
-			owner = r.tg.chat
-		}
-		if id, err := strconv.ParseInt(owner, 10, 64); err == nil && id > 0 {
-			r.owner = id
-		}
 	}
 	r.botName = bot
 	return nil

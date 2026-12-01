@@ -137,6 +137,31 @@ func TestTelegramLinkAndSignedReports(t *testing.T) {
 	}
 }
 
+func TestOwnerFallbackRequiresPrivateChat(t *testing.T) {
+	for _, tc := range []struct {
+		id, kind, owner string
+		want            int64
+	}{
+		{"42", "private", "", 42},
+		{"41", "private", "", 0},
+		{"42", "group", "", 0},
+		{"42", "group", "99", 99},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if !strings.HasSuffix(req.URL.Path, "/getChat") {
+				t.Errorf("unexpected Telegram method: %s", req.URL.Path)
+			}
+			fmt.Fprintf(w, `{"ok":true,"result":{"id":%s,"type":%q}}`, tc.id, tc.kind)
+		}))
+		r := relay{tg: &telegram{base: server.URL, token: "tok", chat: "42", client: server.Client()}}
+		err := r.configureTelegram("ReportTestBot", tc.owner, "https://reports.example.com")
+		server.Close()
+		if err != nil || r.owner != tc.want {
+			t.Errorf("chat (%s, %s), explicit owner %q: got owner %d, err %v; want %d", tc.id, tc.kind, tc.owner, r.owner, err, tc.want)
+		}
+	}
+}
+
 func TestOwnerAdminAndReportFilters(t *testing.T) {
 	ft, tg := newFakeTelegram(t)
 	r, err := newRelay(nil, tg, t.TempDir(), false)

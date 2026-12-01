@@ -35,6 +35,9 @@ func newFakeTelegram(t *testing.T) (*fakeTelegram, *telegram) {
 			return
 		}
 		switch {
+		case strings.HasSuffix(r.URL.Path, "/bottok/getChat"):
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"id":42,"type":"private"}}`))
+			return
 		case strings.HasSuffix(r.URL.Path, "/bottok/sendMessage"):
 			var in struct{ Text, ChatID string }
 			b, _ := io.ReadAll(r.Body)
