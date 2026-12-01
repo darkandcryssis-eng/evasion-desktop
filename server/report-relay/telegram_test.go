@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 type fakeTelegram struct {
@@ -216,5 +219,56 @@ func TestUnknownKindAndHugeLogsRejected(t *testing.T) {
 	big, _ := json.Marshal(map[string]any{"schema": 1, "kind": "manual", "version": "1.4.120", "platform": "windows/amd64", "install": "aaaaaaaaaaaaaaaa", "logs": strings.Repeat("x", maxLogs+1)})
 	if w := post(h, string(big)); w.Code != http.StatusBadRequest {
 		t.Fatalf("logs: %d", w.Code)
+	}
+}
+
+func TestDiagnosticLimitsAtIntakeAndDelivery(t *testing.T) {
+	for name, diagnostic := range map[string]string{
+		"depth": `{"data":` + strings.Repeat("[", maxDiagnosticDepth) + "0" + strings.Repeat("]", maxDiagnosticDepth) + "}",
+		"nodes": `{"data":[` + strings.Repeat("0,", maxDiagnosticNodes) + "0]}",
+		"bytes": `{"data":"` + strings.Repeat("x", maxDetails) + `"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, err := newRelay(nil, nil, t.TempDir(), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.db.Close()
+			var rep Report
+			if err := json.Unmarshal([]byte(report("manual", "example", "aaaaaaaaaaaaaaaa")), &rep); err != nil {
+				t.Fatal(err)
+			}
+			rep.Report = json.RawMessage(diagnostic)
+			body, err := json.Marshal(rep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if w := post(r.routes(), string(body)); w.Code != http.StatusBadRequest {
+				t.Fatalf("intake = %d: %s", w.Code, w.Body)
+			}
+			var old bytes.Buffer
+			withGzip := gzip.NewWriter(&old)
+			_, _ = withGzip.Write(body)
+			if err := withGzip.Close(); err != nil {
+				t.Fatal(err)
+			}
+			decoded, err := unpackReport(old.Bytes())
+			if err != nil || decoded.Summary != rep.Summary || len(decoded.Report) != 0 {
+				t.Fatalf("old row: summary=%q diagnostic bytes=%d err=%v", decoded.Summary, len(decoded.Report), err)
+			}
+			for _, output := range []string{string(reportFile(&rep, "test")), issueBody(&rep, "test", 0)} {
+				if strings.Contains(output, "Диагностика") {
+					t.Fatal("over-limit diagnostic was rendered")
+				}
+			}
+		})
+	}
+
+	rep := Report{Kind: "manual", Report: json.RawMessage(`{"data":"` + strings.Repeat("ё", 40000) + `"}`)}
+	if issue := issueBody(&rep, "test", 0); !utf8.ValidString(issue) || len(issue) > bodyLimit {
+		t.Fatalf("truncated issue: UTF-8=%v bytes=%d", utf8.ValidString(issue), len(issue))
+	}
+	if output := string(reportFile(&rep, "test")); !strings.Contains(output, string(rep.Report)) {
+		t.Fatal("within-budget diagnostic missing")
 	}
 }

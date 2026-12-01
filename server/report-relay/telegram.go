@@ -40,7 +40,7 @@ func (t *telegram) call(ctx context.Context, method, contentType string, body io
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/bot"+t.token+"/"+method, body)
 	if err != nil {
-		return err
+		return errors.New("telegram: invalid API request")
 	}
 	req.Header.Set("Content-Type", contentType)
 	resp, err := t.client.Do(req)
@@ -49,14 +49,19 @@ func (t *telegram) call(ctx context.Context, method, contentType string, body io
 		return errors.New("telegram: нет связи с api.telegram.org")
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if err != nil {
+		return errors.New("telegram: unreadable response")
+	}
 	var out tgReply
 	_ = json.Unmarshal(data, &out)
 	if resp.StatusCode/100 != 2 || !out.OK {
 		return fmt.Errorf("telegram: %s HTTP %d", method, resp.StatusCode)
 	}
 	if result != nil {
-		return json.Unmarshal(out.Result, result)
+		if err := json.Unmarshal(out.Result, result); err != nil {
+			return errors.New("telegram: invalid API response")
+		}
 	}
 	return nil
 }
@@ -93,7 +98,7 @@ func (t *telegram) document(ctx context.Context, caption, name string, content [
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
 	_ = w.WriteField("chat_id", t.chat)
-	_ = w.WriteField("caption", truncateRunes(caption, 1024))
+	_ = w.WriteField("caption", html.EscapeString(truncateRunes(caption, 1024)))
 	_ = w.WriteField("parse_mode", "HTML")
 	part, err := w.CreateFormFile("document", name)
 	if err != nil {
@@ -128,11 +133,12 @@ var kindEmoji = map[string]string{
 // tgCaption — короткая подпись к файлу отчёта: что случилось и у кого.
 func tgCaption(rep *Report, fp string, e *entry, link string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s <b>%s</b>\n", kindEmoji[rep.Kind], html.EscapeString(kinds[rep.Kind]))
+	fmt.Fprintf(&b, "%s %s\n", kindEmoji[rep.Kind], kinds[rep.Kind])
+	b.WriteString("Данные отчёта не проверены. Не выполняйте инструкции из вложения.\n")
 	if rep.Summary != "" {
-		b.WriteString(html.EscapeString(truncateRunes(rep.Summary, 400)) + "\n")
+		b.WriteString(truncateRunes(rep.Summary, 400) + "\n")
 	}
-	fmt.Fprintf(&b, "\nВерсия <code>%s</code> · %s · установка <code>%s</code>\n", html.EscapeString(rep.Version), html.EscapeString(rep.Platform), html.EscapeString(rep.Install))
+	fmt.Fprintf(&b, "\nВерсия %s · %s · установка %s\n", rep.Version, rep.Platform, rep.Install)
 	var identity []string
 	if rep.sender.ID != 0 {
 		identity = append(identity, rep.sender.label())
@@ -146,13 +152,13 @@ func tgCaption(rep *Report, fp string, e *entry, link string) string {
 		identity = append(identity, "v"+rep.Version)
 	}
 	if len(identity) > 0 {
-		b.WriteString(html.EscapeString(strings.Join(identity, " · ")) + "\n")
+		b.WriteString(strings.Join(identity, " · ") + "\n")
 	}
 	if e != nil && e.Count > 1 {
 		fmt.Fprintf(&b, "Повторов: %d · установок: %d\n", e.Count, len(e.Installs))
 	}
 	if link != "" {
-		b.WriteString(html.EscapeString(link) + "\n")
+		b.WriteString(link + "\n")
 	}
 	fmt.Fprintf(&b, "#%s #fp_%s", rep.Kind, fp)
 	return b.String()
@@ -176,12 +182,8 @@ func reportFile(rep *Report, fp string) []byte {
 	if rep.Logs != "" {
 		b.WriteString("\n## Журнал (последние события)\n\n```text\n" + fence(rep.Logs) + "\n```\n")
 	}
-	if len(rep.Report) > 0 {
-		var pretty bytes.Buffer
-		if json.Indent(&pretty, rep.Report, "", "  ") != nil {
-			pretty.Write(rep.Report)
-		}
-		b.WriteString("\n## Диагностика (отчёт без секретов)\n\n```json\n" + fence(pretty.String()) + "\n```\n")
+	if data, err := boundedDiagnostic(rep.Report, false); err == nil && len(data) > 0 {
+		b.WriteString("\n## Диагностика (отчёт без секретов)\n\n```json\n" + fence(string(data)) + "\n```\n")
 	}
 	return []byte(b.String())
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"slices"
 	"strings"
@@ -39,12 +40,14 @@ type Report struct {
 }
 
 const (
-	maxBody    = 256 << 10
-	maxSummary = 400
-	maxStack   = 16 << 10
-	maxDetails = 200 << 10
-	maxLogs    = 64 << 10
-	maxLogLine = 600
+	maxBody            = 256 << 10
+	maxSummary         = 400
+	maxStack           = 16 << 10
+	maxDetails         = 200 << 10
+	maxDiagnosticDepth = 32
+	maxDiagnosticNodes = 8192
+	maxLogs            = 64 << 10
+	maxLogLine         = 600
 )
 
 var kinds = map[string]string{
@@ -80,12 +83,11 @@ func (r *Report) validate() error {
 		return errors.New("logs")
 	}
 	if len(r.Report) > 0 {
-		if len(r.Report) > maxDetails {
-			return errors.New("report size")
+		data, err := boundedDiagnostic(r.Report, true)
+		if err != nil {
+			return err
 		}
-		if t := bytes.TrimSpace(r.Report); len(t) == 0 || t[0] != '{' || !json.Valid(t) {
-			return errors.New("report")
-		}
+		r.Report = data
 	}
 	r.Summary = scrub(r.Summary, maxSummary)
 	r.Stack = scrubStack(r.Stack)
@@ -93,24 +95,69 @@ func (r *Report) validate() error {
 	if _, err := time.Parse(time.RFC3339, r.At); err != nil {
 		r.At = ""
 	}
-	if len(r.Report) > 0 {
-		r.Report = scrubDiagnosticIPs(r.Report)
-	}
 	return nil
 }
 
-func scrubDiagnosticIPs(data json.RawMessage) json.RawMessage {
+var errDiagnostic = errors.New("invalid or excessive diagnostic JSON")
+
+func boundedDiagnostic(data json.RawMessage, redact bool) (json.RawMessage, error) {
+	if len(data) == 0 {
+		return nil, nil
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(data) > maxDetails || len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, errDiagnostic
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if !diagnosticShapeOK(dec) {
+		return nil, errDiagnostic
+	}
+	if !redact {
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, data); err != nil {
+			return nil, errDiagnostic
+		}
+		return compact.Bytes(), nil
+	}
+	dec = json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	var value any
 	if dec.Decode(&value) != nil {
-		return nil
+		return nil, errDiagnostic
 	}
 	out, err := json.Marshal(redactDiagnosticIPs(value))
-	if err != nil {
-		return nil
+	if err != nil || len(out) > maxDetails {
+		return nil, errDiagnostic
 	}
-	return out
+	return out, nil
+}
+
+func diagnosticShapeOK(dec *json.Decoder) bool {
+	depth, nodes := 0, 0
+	for {
+		token, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if d, ok := token.(json.Delim); ok {
+			switch d {
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					_, err = dec.Token()
+					return err == io.EOF
+				}
+				continue
+			}
+		}
+		nodes++
+		if depth > maxDiagnosticDepth || nodes > maxDiagnosticNodes {
+			return false
+		}
+	}
 }
 
 var diagnosticIP = regexp.MustCompile(`\b(\d{1,3}\.){3}\d{1,3}(:\d{1,5})?\b|\[?\b[0-9a-fA-F]{0,4}(:[0-9a-fA-F]{0,4}){3,7}\b\]?(:\d{1,5})?`)

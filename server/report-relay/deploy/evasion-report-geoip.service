@@ -5,9 +5,15 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+User=evasion-report-geoip
+Group=evasion-report-geoip
 CacheDirectory=evasion-report-geoip
+CacheDirectoryMode=0755
 ExecStart=/opt/evasion-report-relay/update-geoip.sh /var/cache/evasion-report-geoip
-ExecStartPost=/usr/bin/systemctl --no-block try-restart evasion-report-relay.service
+ExecStartPost=+/bin/sh -c 'if test -f /var/cache/evasion-report-geoip/.changed; then exec /usr/bin/systemctl --no-block try-restart evasion-report-relay.service; fi'
 NoNewPrivileges=yes
 ProtectHome=yes
 ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=

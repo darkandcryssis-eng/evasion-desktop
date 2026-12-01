@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net"
+	"strings"
 
 	"github.com/oschwald/maxminddb-golang"
 )
@@ -24,6 +25,23 @@ func (g location) provider() string {
 
 type geoDB struct {
 	asn, city *maxminddb.Reader
+}
+
+func verifyGeoIP(asnPath, cityPath string) error {
+	geo, err := openGeo(asnPath, cityPath)
+	if err != nil {
+		return err
+	}
+	defer geo.close()
+	for kind, db := range map[string]*maxminddb.Reader{"asn": geo.asn, "city": geo.city} {
+		if !strings.Contains(strings.ToLower(db.Metadata.DatabaseType), kind) {
+			return fmt.Errorf("wrong %s GeoIP database type: %s", kind, db.Metadata.DatabaseType)
+		}
+		if err := db.Verify(); err != nil {
+			return fmt.Errorf("invalid %s GeoIP database: %w", kind, err)
+		}
+	}
+	return nil
 }
 
 func openGeo(asnPath, cityPath string) (*geoDB, error) {
