@@ -55,8 +55,29 @@ type Server struct {
 // hostStats — что реально происходило с соединениями клиента к одному узлу.
 type hostStats struct {
 	opened, active, silent int
+	unreplied              int
+	replied                atomic.Int64
 	up, down               atomic.Int64
 	lastDown               atomic.Int64 // UnixNano последнего входящего блока
+}
+
+type hostReport struct {
+	Host        string `json:"host"`
+	Connections int    `json:"connections"`
+	Replied     int64  `json:"replied"`
+	Unreplied   int    `json:"unreplied"`
+}
+
+func (s *Server) reportStats() []hostReport {
+	s.statsMu.Lock()
+	defer s.statsMu.Unlock()
+	var out []hostReport
+	for _, host := range []string{"discord.com", "gateway.discord.gg"} {
+		if st := s.stats[host]; st != nil && st.opened != 0 {
+			out = append(out, hostReport{host, st.opened, st.replied.Load(), st.unreplied})
+		}
+	}
+	return out
 }
 
 func (s *Server) track(host string, fn func(*hostStats)) *hostStats {
@@ -120,6 +141,9 @@ func (s *Server) reportLoop(ctx context.Context) {
 		case <-ticker.C:
 			if summary := s.Summary(); summary != "" && s.Logger != nil {
 				s.Logger.Info("прокси Discord: соединения клиента", "узлы", summary)
+				if stats := s.reportStats(); len(stats) != 0 {
+					s.Logger.Info("discord_proxy_diagnostics", "hosts", stats)
+				}
 			}
 		}
 	}
@@ -166,12 +190,13 @@ type countingWriter struct {
 	n     *atomic.Int64 // по соединению
 	total *atomic.Int64 // по узлу
 	stamp *atomic.Int64
+	first *atomic.Int64
 }
 
 // Write засчитывает байты до записи: получатель может ответить раньше, чем
 // запись вернёт управление, и ответ не должен опередить счёт.
 func (c countingWriter) Write(p []byte) (int, error) {
-	c.n.Add(int64(len(p)))
+	count := c.n.Add(int64(len(p)))
 	c.total.Add(int64(len(p)))
 	n, err := c.w.Write(p)
 	if short := int64(len(p) - n); short > 0 {
@@ -180,6 +205,9 @@ func (c countingWriter) Write(p []byte) (int, error) {
 	}
 	if c.stamp != nil && n > 0 {
 		c.stamp.Store(time.Now().UnixNano())
+	}
+	if c.first != nil && n > 0 && count == int64(len(p)) {
+		c.first.Add(1)
 	}
 	return n, err
 }
@@ -310,8 +338,11 @@ func (s *Server) handle(ctx context.Context, client net.Conn) {
 	defer func() {
 		s.track(host, func(st *hostStats) {
 			st.active--
-			if up.Load() > 0 && down.Load() == 0 {
-				st.silent++
+			if down.Load() == 0 {
+				st.unreplied++
+				if up.Load() > 0 {
+					st.silent++
+				}
 			}
 		})
 	}()
@@ -342,12 +373,13 @@ func (s *Server) handle(ctx context.Context, client net.Conn) {
 
 	done := make(chan struct{})
 	go func() {
-		_, _ = io.Copy(clientReply{countingWriter{upstream, &up, &stats.up, &lastUp}, records, &pending}, reader)
+		_, _ = io.Copy(clientReply{countingWriter{w: upstream, n: &up, total: &stats.up, stamp: &lastUp}, records, &pending}, reader)
 		_ = upstream.Close()
 		_ = client.Close()
 		close(done)
 	}()
-	_, _ = io.Copy(serverReply{countingWriter{countingWriter{client, &down, &stats.down, &stats.lastDown}, &discard, &discard, &connDown}, &pending, &recordCut{partial: &partial}}, upstream)
+	replies := countingWriter{w: client, n: &down, total: &stats.down, stamp: &stats.lastDown, first: &stats.replied}
+	_, _ = io.Copy(serverReply{countingWriter{w: replies, n: &discard, total: &discard, stamp: &connDown}, &pending, &recordCut{partial: &partial}}, upstream)
 	_ = upstream.Close()
 	_ = client.Close()
 	<-done

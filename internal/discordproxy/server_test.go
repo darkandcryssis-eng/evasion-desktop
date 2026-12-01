@@ -209,6 +209,39 @@ func TestSummaryCountsRelayedBytes(t *testing.T) {
 	if got := server.Summary(); got != "" {
 		t.Fatalf("повторная сводка без изменений: %q", got)
 	}
+	if got := server.reportStats(); len(got) != 1 || got[0] != (hostReport{"discord.com", 1, 1, 0}) {
+		t.Fatalf("Discord API counts: %+v", got)
+	}
+}
+
+func TestReportStatsCountsClosedGatewayWithoutReply(t *testing.T) {
+	client, proxy := net.Pipe()
+	defer client.Close()
+	upstream, peer := net.Pipe()
+	defer peer.Close()
+	server := &Server{Dial: func(context.Context, string, string) (net.Conn, error) { return upstream, nil }}
+	done := make(chan struct{})
+	go func() { defer close(done); server.handle(context.Background(), proxy) }()
+	_ = client.SetDeadline(time.Now().Add(time.Second))
+	_, err := fmt.Fprint(client, "CONNECT gateway.discord.gg:443 HTTP/1.1\r\nHost: gateway.discord.gg:443\r\n\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(client), &http.Request{Method: http.MethodConnect})
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT: %v, %v", response, err)
+	}
+	_ = response.Body.Close()
+	_ = peer.Close()
+	_ = client.Close()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("proxy connection did not close")
+	}
+	if got := server.reportStats(); len(got) != 1 || got[0] != (hostReport{"gateway.discord.gg", 1, 0, 1}) {
+		t.Fatalf("Discord gateway counts: %+v", got)
+	}
 }
 
 func TestRerouteSendsDiscordHostThroughPassthrough(t *testing.T) {

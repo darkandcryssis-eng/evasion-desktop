@@ -10,8 +10,127 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 )
+
+func TestDiscordClientProbeStages(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != DiscordAPI.Path {
+			t.Errorf("request path: %s", r.URL.Path)
+		}
+		_, _ = io.WriteString(w, `{"url":"wss://gateway.discord.gg"}`)
+	}))
+	defer server.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	for _, tc := range []struct {
+		name, route string
+		status      int
+		codes       []string
+	}{
+		{"direct", RouteDirect, 200, []string{"route_ok", "dns_ok", "tcp_ok", "tls_ok", "https_ok"}},
+		{"proxy", RouteEvasionProxy, 200, []string{"route_ok", "tcp_ok", "proxy_ok", "tls_ok", "https_ok"}},
+		{"system proxy", RouteSystemProxy, 200, []string{"route_ok", "tcp_ok", "proxy_ok", "tls_ok", "https_ok"}},
+		{"proxy unavailable", RouteEvasionProxy, 0, []string{"route_ok", "tcp_error"}},
+		{"CONNECT refused", RouteEvasionProxy, 502, []string{"route_ok", "tcp_ok", "proxy_error"}},
+		{"CONNECT closed", RouteEvasionProxy, 0, []string{"route_ok", "tcp_ok", "proxy_eof"}},
+		{"unknown", RouteUnknown, 0, []string{"route_error"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			endpoint := DiscordAPI
+			endpoint.Host = "example.com"
+			result := check(context.Background(), endpoint, probeNetwork{
+				requireProxy: true,
+				route: func(context.Context, string) (ProxyRoute, error) {
+					switch tc.route {
+					case RouteEvasionProxy, RouteSystemProxy:
+						return ProxyRoute{Kind: tc.route, Address: "proxy"}, nil
+					case RouteUnknown:
+						return ProxyRoute{}, errors.New("cannot read client route")
+					default:
+						return ProxyRoute{}, nil
+					}
+				},
+				lookup: func(context.Context, string) ([]net.IPAddr, error) {
+					if tc.route != RouteDirect {
+						t.Error("unexpected direct DNS lookup")
+					}
+					return nil, nil
+				},
+				dial: func(ctx context.Context, _, addr string) (net.Conn, error) {
+					switch addr {
+					case "example.com:443":
+						if tc.route != RouteDirect {
+							t.Error("unexpected direct dial")
+						}
+						return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+					case "proxy":
+						if tc.name == "proxy unavailable" {
+							return nil, errors.New("proxy unavailable")
+						}
+						client, proxy := net.Pipe()
+						go func() {
+							defer proxy.Close()
+							reader := bufio.NewReader(proxy)
+							req, err := http.ReadRequest(reader)
+							if err != nil || req.Method != http.MethodConnect || req.Host != "example.com:443" {
+								return
+							}
+							if tc.status == 0 {
+								return
+							}
+							if tc.status == 502 {
+								_, _ = io.WriteString(proxy, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+								return
+							}
+							upstream, err := net.Dial("tcp", server.Listener.Addr().String())
+							if err != nil {
+								return
+							}
+							defer upstream.Close()
+							_, _ = io.WriteString(proxy, "HTTP/1.1 200 Connection Established\r\n\r\n")
+							go func() { _, _ = io.Copy(upstream, reader) }()
+							_, _ = io.Copy(proxy, upstream)
+						}()
+						return client, nil
+					default:
+						t.Fatalf("unexpected dial: %s", addr)
+						return nil, nil
+					}
+				},
+				tlsConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+			})
+			var codes []string
+			for _, step := range result.Steps {
+				codes = append(codes, step.Code)
+				if (step.ID == "https" || step.ID == "proxy") && step.HTTPStatus != tc.status {
+					t.Fatalf("%s status = %d, want %d", step.ID, step.HTTPStatus, tc.status)
+				}
+			}
+			if result.Route != tc.route || !slices.Equal(codes, tc.codes) {
+				t.Fatalf("route %q, steps %v; want %q, %v", result.Route, codes, tc.route, tc.codes)
+			}
+		})
+	}
+}
+
+func TestDiscordClientRouteUnavailableStopsBeforeNetwork(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code string
+	}{
+		{ErrDiscordNotRunning, "discord_not_running"},
+		{ErrDiscordUnsupported, "discord_unsupported"},
+	} {
+		result := CheckDiscordClient(context.Background(), func(context.Context, string) (ProxyRoute, error) {
+			return ProxyRoute{}, tc.err
+		})
+		if result.Route != RouteUnknown || len(result.Steps) != 1 || result.Steps[0].Code != tc.code {
+			t.Fatalf("Discord route result: %+v", result)
+		}
+	}
+}
 
 func TestInstagramProbeUsesBrowserRoute(t *testing.T) {
 	for _, tt := range []struct {
@@ -31,14 +150,14 @@ func TestInstagramProbeUsesBrowserRoute(t *testing.T) {
 			endpoint := InstagramWeb
 			endpoint.Host = "example.com"
 			result := check(context.Background(), endpoint, probeNetwork{
-				route: func(_ context.Context, target string) (string, error) {
+				route: func(_ context.Context, target string) (ProxyRoute, error) {
 					if target != "https://example.com/" {
 						t.Errorf("incorrect PAC input: %s", target)
 					}
 					if tt.routeFails {
-						return "", errors.New("PAC unavailable")
+						return ProxyRoute{}, errors.New("PAC unavailable")
 					}
-					return tt.proxy, nil
+					return ProxyRoute{Kind: RouteEvasionProxy, Address: tt.proxy}, nil
 				},
 				lookup: func(context.Context, string) ([]net.IPAddr, error) {
 					if tt.route == RouteEvasionProxy || tt.routeFails {

@@ -58,6 +58,8 @@ type App struct {
 	windowReady     chan struct{}
 	reports         *autoReporter
 	ymusic          ymusicModule
+
+	discordClientResult ServiceDiagnostic
 }
 
 func NewApp() *App {
