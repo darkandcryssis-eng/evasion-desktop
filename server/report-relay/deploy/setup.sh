@@ -167,7 +167,7 @@ $DOMAIN {
 	request_body {
 		max_size 300KB
 	}
-	@relay path /v1/report /v1/telegram/* /admin /admin/*
+	@relay path /v1/report /v1/heartbeat /v1/telegram/* /admin /admin/*
 	handle @relay {
 		reverse_proxy 127.0.0.1:$PORT {
 			header_up X-Real-IP {remote_host}
@@ -201,7 +201,7 @@ if [ -z "$holders" ] || [ "$holders" = "caddy " ]; then
     cp "$CF" "$CF.bak.$(date +%s)"
     { echo; caddy_block; } >> "$CF"
   else
-    warn "Обновите только блок relay по примеру deploy/Caddyfile.example, если он ещё не проксирует /v1/telegram/* и /admin."
+    warn "Обновите только блок relay по примеру deploy/Caddyfile.example, если он ещё не проксирует /v1/heartbeat, /v1/telegram/* и /admin."
   fi
   caddy validate --config "$CF" --adapter caddyfile >/dev/null
   systemctl enable caddy >/dev/null
@@ -220,7 +220,7 @@ server {
         proxy_pass http://127.0.0.1:$PORT;
         proxy_set_header X-Real-IP \$remote_addr;
     }
-    location ~ ^/(v1/telegram/|admin(?:/|\$)) {
+    location ~ ^/(v1/heartbeat\$|v1/telegram/|admin(?:/|\$)) {
         proxy_pass http://127.0.0.1:$PORT;
         proxy_set_header X-Real-IP \$remote_addr;
     }

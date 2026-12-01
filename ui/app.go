@@ -38,6 +38,7 @@ type App struct {
 	lifecycle       sync.Mutex
 	settingsMu      sync.Mutex
 	cancelAutoStart context.CancelFunc
+	stopHeartbeat   context.CancelFunc
 	shuttingDown    bool
 	ctx             context.Context
 	engine          *engineManager
@@ -121,6 +122,9 @@ func (a *App) shutdown(context.Context) {
 	a.lifecycle.Unlock()
 	if a.cancelAutoStart != nil {
 		a.cancelAutoStart()
+	}
+	if a.stopHeartbeat != nil {
+		a.stopHeartbeat()
 	}
 	// Порт Telegram освобождается первым: новая копия после обновления
 	// занимает его, пока эта ещё останавливает движки.

@@ -7,7 +7,7 @@ reports.example.com {
 	request_body {
 		max_size 300KB
 	}
-	@relay path /v1/report /v1/telegram/* /admin /admin/*
+	@relay path /v1/report /v1/heartbeat /v1/telegram/* /admin /admin/*
 	handle @relay {
 		reverse_proxy 127.0.0.1:8087 {
 			header_up X-Real-IP {remote_host}

@@ -370,6 +370,9 @@ func (a *App) startAutoReports(ctx context.Context) {
 	if a.reports.endpoint == "" {
 		return
 	}
+	heartbeatCtx, cancel := context.WithCancel(ctx)
+	a.stopHeartbeat = cancel
+	go a.reports.heartbeatLoop(heartbeatCtx, heartbeatInterval)
 	go a.reports.loop(ctx)
 	go a.watchHealth(ctx)
 	go func() {

@@ -68,6 +68,7 @@ type relay struct {
 	loginLimiter   *limiter
 	now            func() time.Time
 	limiter        *limiter
+	heartbeatLimit *limiter
 	signedLimiter  *limiter
 	authLimiter    *limiter
 	anonymousSlots chan struct{}
@@ -92,10 +93,13 @@ func newRelay(gh *github, tg *telegram, stateDir string, trustXFF bool) (*relay,
 	authLimiter.global, authLimiter.perIP = -1, 100
 	claimLimiter := newLimiter()
 	claimLimiter.window, claimLimiter.global, claimLimiter.perIP = linkWindow, 6000, 300
+	heartbeatLimit := newLimiter()
+	heartbeatLimit.window, heartbeatLimit.global, heartbeatLimit.perIP = time.Minute, 1200, 120
 	return &relay{
 		gh: gh, tg: tg, db: db, now: time.Now, trustXFF: trustXFF,
 		limiter: newLimiter(), signedLimiter: signedLimiter, authLimiter: authLimiter, linkLimiter: newLimiter(),
 		claimLimiter: claimLimiter, unlinkLimiter: newLimiter(), loginLimiter: newLimiter(),
+		heartbeatLimit: heartbeatLimit,
 		anonymousSlots: make(chan struct{}, maxConcurrentAnonymous), signedSlots: make(chan struct{}, maxConcurrentSigned),
 		inFlight: map[string]bool{}, manualLast: map[string]time.Time{},
 	}, nil
@@ -105,6 +109,7 @@ func (r *relay) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	mux.HandleFunc("POST /v1/report", r.checkOrigin(r.handleReport, false))
+	mux.HandleFunc("POST /v1/heartbeat", r.checkOrigin(r.handleHeartbeat, false))
 	mux.HandleFunc("POST /v1/telegram/start", r.checkOrigin(r.startLink, false))
 	mux.HandleFunc("POST /v1/telegram/claim", r.checkOrigin(r.claimLink, false))
 	mux.HandleFunc("POST /v1/telegram/unlink", r.checkOrigin(r.unlink, false))
