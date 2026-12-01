@@ -28,13 +28,11 @@ scripts\start-discord.bat
 1. **Собрать бинарник** (не обязательно вручную — лаунчер делает сам):
 
    ```
-   set "GOTOOLCHAIN=go1.27.2"
+   set "GOTOOLCHAIN=auto"
    go build -o evasion.exe .\cmd\evasion
    ```
 
-   > Не писать это одной строкой через `&&`: cmd захватывает пробел перед
-   > `&&` в значение переменной, и `go` молча падает с
-   > `non-semver module version "...go1.27.2 ..."`.
+   > С `GOTOOLCHAIN=auto` Go сам подтянет нужную версию из `go.mod`.
 
 2. **Положить рядом** `WinDivert.dll` и `WinDivert64.sys`.
 
