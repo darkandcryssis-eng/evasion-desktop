@@ -90,15 +90,25 @@ func main() {
 	if r.botName != "" || r.publicURL != "" {
 		go r.pollTelegram(ctx)
 	}
-	go func() {
-		<-ctx.Done()
+	log.Printf("report-relay слушает %s (telegram: %t, github: %t)", listen, tg.enabled(), gh != nil)
+	if err := serveUntilCancelled(ctx, srv, srv.ListenAndServe); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func serveUntilCancelled(ctx context.Context, srv *http.Server, serve func() error) error {
+	errc := make(chan error, 1)
+	go func() { errc <- serve() }()
+	select {
+	case err := <-errc:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
+	case <-ctx.Done():
 		shut, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shut)
-	}()
-	log.Printf("report-relay слушает %s (telegram: %t, github: %t)", listen, tg.enabled(), gh != nil)
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatal(err)
+		return srv.Shutdown(shut)
 	}
 }
 
