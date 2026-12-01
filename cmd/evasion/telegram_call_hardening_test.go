@@ -171,27 +171,32 @@ func TestTelegramRelayDoesNotCreditFailedReinjection(t *testing.T) {
 	}
 }
 
-func TestTelegramCallOutboundTrafficDoesNotKeepOldReplyFresh(t *testing.T) {
+func TestTelegramCallPreservesActiveNonReflectorTURN(t *testing.T) {
 	engine := newTelegramCallEngine(nil, newTelegramReflectorTracker())
 	now := time.Now()
 	engine.now = func() time.Time { return now }
-	request := buildUDPPacketIPv4(t, "91.108.16.100", 54321, 599, stunPayload(0x0001, 20))
+	allocate := buildUDPPacketIPv4(t, "149.154.167.50", 54321, 3478, stunPayload(0x0003, 48))
+	if _, ok := engine.BuildDecoys(allocate); !ok {
+		t.Fatal("TURN allocation did not match")
+	}
+	reply := buildInboundUDPPacketIPv4(t, "149.154.167.50", 3478, 54321, stunPayload(0x0103, 32))
+	if !engine.ObserveInbound(reply) {
+		t.Fatal("TURN allocation reply did not match")
+	}
+	// An active TURN channel carries server media outside the capture filter.
+	now = now.Add(15 * time.Second)
+	refresh := buildUDPPacketIPv4(t, "149.154.167.50", 54321, 3478, stunPayload(0x0004, 24))
+	if _, ok := engine.BuildDecoys(refresh); !ok {
+		t.Fatal("TURN refresh did not match")
+	}
+	sibling := buildUDPPacketIPv4(t, "149.154.167.51", 54321, 3478, stunPayload(0x0001, 20))
 	for range telegramCallWARPTrigger {
-		engine.BuildDecoys(request)
+		if _, ok := engine.BuildDecoys(sibling); !ok {
+			t.Fatal("same-socket probe did not match")
+		}
 	}
-	raw, _ := buildInboundUDPPacket(netip.MustParseAddrPort("91.108.16.100:599"), netip.MustParseAddrPort("10.0.0.1:54321"), stunPayload(0x0101, 20))
-	if !engine.ObserveInbound(capture.Packet{Data: raw, Dir: core.DirectionInbound}) {
-		t.Fatal("direct response did not match the flow")
-	}
-	now = now.Add(tgCallDirectFreshness / 2)
-	engine.BuildDecoys(request)
 	if engine.Stats().FlowUnanswered {
-		t.Fatal("fresh reply did not suppress fallback")
-	}
-	now = now.Add(tgCallDirectFreshness / 2)
-	engine.BuildDecoys(request)
-	if !engine.Stats().FlowUnanswered {
-		t.Fatal("outbound traffic kept the old inbound reply fresh")
+		t.Fatal("same-socket probes would reroute the working direct TURN allocation")
 	}
 }
 
