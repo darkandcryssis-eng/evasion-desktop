@@ -19,6 +19,8 @@ import (
 
 type DialContextFunc func(context.Context, string, string) (net.Conn, error)
 
+const connectIOTimeout = 10 * time.Second
+
 type Server struct {
 	Dial DialContextFunc
 	// Passthrough, если задан, обслуживает адреса вне Discord (порт 443)
@@ -249,7 +251,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 
 func (s *Server) handle(ctx context.Context, client net.Conn) {
 	defer client.Close()
-	_ = client.SetDeadline(time.Now().Add(10 * time.Second))
+	_ = client.SetDeadline(time.Now().Add(connectIOTimeout))
 	stopClient := context.AfterFunc(ctx, func() { _ = client.Close() })
 	defer stopClient()
 
@@ -285,6 +287,7 @@ func (s *Server) handle(ctx context.Context, client net.Conn) {
 		dial = s.Passthrough
 	}
 	upstream, err := dial(ctx, "tcp", target)
+	_ = client.SetWriteDeadline(time.Now().Add(connectIOTimeout))
 	if err != nil {
 		s.warn("прокси Discord: соединение не установлено", "адрес", target, "err", err)
 		writeError(client, http.StatusBadGateway)
