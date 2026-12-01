@@ -57,6 +57,9 @@ func TestWatcherCountsOnlyClientFlows(t *testing.T) {
 		t.Fatalf("got %+v", flows)
 	}
 	eu, as := flows[0], flows[1]
+	if eu.Region != "europe" {
+		eu, as = as, eu
+	}
 	if eu.Region != "europe" || eu.Out != 2 || eu.In != 1 || eu.Verdict != "answered" || eu.FirstOut != "010203" || eu.FirstIn != "0909" {
 		t.Fatalf("europe: %+v", eu)
 	}
