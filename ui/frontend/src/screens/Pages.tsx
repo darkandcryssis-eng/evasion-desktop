@@ -378,7 +378,7 @@ export function TelegramScreen({ state, onRefresh }: { state?: TelegramState; on
 
 /* ═════════════ Диагностика ═════════════ */
 const serviceNames = [["telegram", "Telegram · приложение"], ["telegram-web", "Telegram · сайт"], ["discord-api", "Discord · приложение"], ["discord-gateway", "Discord · соединение"], ["instagram-web", "Instagram · сайт"]];
-const stageNames: Record<string, string> = { dns: "DNS", tcp: "TCP", tls: "TLS", https: "HTTPS", gateway: "WebSocket", mtproto: "MTProto" };
+const stageNames: Record<string, string> = { route: "Маршрут", proxy: "Прокси", dns: "DNS", tcp: "TCP", tls: "TLS", https: "HTTPS", gateway: "WebSocket", mtproto: "MTProto" };
 const doctorTone = (s: string): DiagnosticTone => (s === "ok" ? "success" : s === "warn" || s === "fail" ? "warning" : "neutral");
 
 export function DiagnosticsScreen({ state }: { state: AppState | null }) {

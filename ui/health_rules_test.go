@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fitting-1c/evasion-ui/internal/netcheck"
 )
 
 func TestHealthTrackerNeedsPersistentFailure(t *testing.T) {
@@ -58,5 +60,19 @@ func TestTelegramStuck(t *testing.T) {
 	}
 	if telegramStuck(prev, prev) {
 		t.Fatal("клиент не подключался — не застрял")
+	}
+}
+
+func TestInstagramHealthRequiresKnownRoute(t *testing.T) {
+	failed := netcheck.Result{
+		ID: netcheck.InstagramWeb.ID, Status: "fail", Route: netcheck.RouteUnknown,
+		Steps: []netcheck.Step{{ID: "route", Code: "route_timeout"}},
+	}
+	if got := healthCheckFailed(failed); got != "" {
+		t.Fatalf("route selection failure counted as a bypass failure: %s", got)
+	}
+	failed.Route, failed.Steps[0] = netcheck.RouteWARP, netcheck.Step{ID: "tls", Code: "tls_timeout"}
+	if got := healthCheckFailed(failed); !strings.Contains(got, "tls_timeout") || !strings.Contains(got, netcheck.RouteWARP) {
+		t.Fatalf("routed failure lost stage or route: %s", got)
 	}
 }
