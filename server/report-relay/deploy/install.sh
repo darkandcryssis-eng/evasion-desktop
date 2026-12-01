@@ -4,6 +4,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+if ! id evasion-report-geoip >/dev/null 2>&1; then
+  useradd --system --user-group --no-create-home --shell /usr/sbin/nologin evasion-report-geoip
+fi
 install -d -m 755 /opt/evasion-report-relay
 install -m 755 report-relay /opt/evasion-report-relay/report-relay
 install -m 644 evasion-report-relay.service /etc/systemd/system/evasion-report-relay.service
@@ -12,7 +15,7 @@ install -m 644 evasion-report-geoip.{service,timer} /etc/systemd/system/
 
 if [ ! -f /etc/evasion-report-relay.env ]; then
   install -m 600 evasion-report-relay.env.example /etc/evasion-report-relay.env
-  echo "Заполните /etc/evasion-report-relay.env (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID) и запустите install.sh ещё раз."
+  echo "Заполните /etc/evasion-report-relay.env (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, TELEGRAM_OWNER_ID) и запустите install.sh ещё раз."
   exit 0
 fi
 chmod 600 /etc/evasion-report-relay.env

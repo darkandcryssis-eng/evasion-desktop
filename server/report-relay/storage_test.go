@@ -96,3 +96,161 @@ func TestSQLiteRetentionAndLegacyMigration(t *testing.T) {
 		}
 	}
 }
+
+func TestReportBudgetPrunesOldestAndKeepsWALSettings(t *testing.T) {
+	ctx := context.Background()
+	r, err := newRelay(nil, nil, t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.db.Close()
+	r.db.SetMaxIdleConns(0)
+	for key, want := range map[string]string{"journal_mode": "wal", "secure_delete": "1", "busy_timeout": "5000"} {
+		var value string
+		if err := r.db.QueryRow("PRAGMA " + key).Scan(&value); err != nil || value != want {
+			t.Fatalf("PRAGMA %s=%q, want %q: %v", key, value, want, err)
+		}
+	}
+	rep := &Report{Kind: "manual", Install: "aaaaaaaaaaaaaaaa"}
+	now := time.Now()
+	for i := range 4 {
+		if _, err := r.persistReport(ctx, rep, "test", now.Add(time.Duration(i)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var rowBytes int
+	if err := tx.QueryRow("SELECT size_bytes FROM reports WHERE id=4").Scan(&rowBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := pruneReportBudget(ctx, tx, 3, 2*rowBytes, 0); err != nil {
+		t.Fatal(err)
+	}
+	var oldest, newest, rows, storageBytes int
+	if err := tx.QueryRow("SELECT (SELECT min(id) FROM reports), (SELECT max(id) FROM reports), rows, bytes FROM report_budget").
+		Scan(&oldest, &newest, &rows, &storageBytes); err != nil || oldest != 3 || newest != 4 || rows != 2 || storageBytes != 2*rowBytes {
+		t.Fatalf("oldest=%d newest=%d rows=%d bytes=%d error=%v", oldest, newest, rows, storageBytes, err)
+	}
+	if err := pruneReportBudget(ctx, tx, 1, 2*rowBytes, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow("SELECT rows FROM report_budget").Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("row cap rows=%d: %v", rows, err)
+	}
+}
+
+func TestReportBudgetEvictsAnonymousBeforeSigned(t *testing.T) {
+	r, err := newRelay(nil, nil, t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.db.Close()
+	ctx := context.Background()
+	now := time.Now()
+	for i, linkID := range []string{"signed", "", "signed", ""} {
+		rep := &Report{Kind: "manual", Install: "aaaaaaaaaaaaaaaa", linkID: linkID}
+		if _, err := r.persistReport(ctx, rep, "test", now.Add(time.Duration(i)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var oldestAnonymousBytes int
+	if err := tx.QueryRow("SELECT size_bytes FROM reports WHERE id=2").Scan(&oldestAnonymousBytes); err != nil {
+		t.Fatal(err)
+	}
+	var totalBytes int
+	if err := tx.QueryRow("SELECT bytes FROM report_budget").Scan(&totalBytes); err != nil {
+		t.Fatal(err)
+	}
+	assertRemaining := func(want string) {
+		t.Helper()
+		var got string
+		if err := tx.QueryRow("SELECT group_concat(id, ',') FROM (SELECT id FROM reports ORDER BY id)").Scan(&got); err != nil || got != want {
+			t.Fatalf("remaining ids=%q want=%q err=%v", got, want, err)
+		}
+	}
+	if err := pruneReportBudget(ctx, tx, 4, totalBytes-oldestAnonymousBytes, 0); err != nil {
+		t.Fatal(err)
+	}
+	assertRemaining("1,3,4")
+	if err := pruneReportBudget(ctx, tx, 2, totalBytes, 0); err != nil {
+		t.Fatal(err)
+	}
+	assertRemaining("1,3")
+	if err := pruneReportBudget(ctx, tx, 1, totalBytes, 0); err != nil {
+		t.Fatal(err)
+	}
+	assertRemaining("3")
+}
+
+func TestReportBudgetKeepsCurrentAnonymousReport(t *testing.T) {
+	r, err := newRelay(nil, nil, t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.db.Close()
+	ctx := context.Background()
+	now := time.Now()
+	signed := &Report{Kind: "manual", Install: "aaaaaaaaaaaaaaaa", linkID: "signed"}
+	for i := range 2 {
+		if _, err := r.persistReport(ctx, signed, "test", now.Add(time.Duration(i)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	anonymous := &Report{Kind: "manual", Install: "bbbbbbbbbbbbbbbb"}
+	id, err := r.persistReport(ctx, anonymous, "test", now.Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := pruneReportBudget(ctx, tx, 2, maxStoredBytes, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.finishReport(ctx, anonymous, id, "test", nil, true); err != nil {
+		t.Fatal(err)
+	}
+	var oldest, rows int
+	var digest bool
+	if err := r.db.QueryRow(`SELECT min(id), count(*), EXISTS(SELECT 1 FROM reports WHERE id=? AND digest=1) FROM reports`, id).
+		Scan(&oldest, &rows, &digest); err != nil || oldest != 2 || rows != 2 || !digest {
+		t.Fatalf("oldest=%d rows=%d current in digest=%t err=%v", oldest, rows, digest, err)
+	}
+}
+
+func BenchmarkPersistReport(b *testing.B) {
+	for _, journal := range []string{"DELETE", "WAL"} {
+		b.Run(journal, func(b *testing.B) {
+			r, err := newRelay(nil, nil, b.TempDir(), false)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer r.db.Close()
+			if _, err := r.db.Exec("PRAGMA journal_mode=" + journal); err != nil {
+				b.Fatal(err)
+			}
+			rep := &Report{Kind: "manual", Install: "aaaaaaaaaaaaaaaa", Logs: strings.Repeat("INFO example message\n", 128)}
+			now := time.Now()
+			b.ResetTimer()
+			for range b.N {
+				if _, err := r.persistReport(context.Background(), rep, "benchmark", now); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

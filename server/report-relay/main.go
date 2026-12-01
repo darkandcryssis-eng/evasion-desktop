@@ -7,7 +7,8 @@
 // Настройка — переменными окружения (см. README.md):
 //
 //	TELEGRAM_BOT_TOKEN  токен бота от @BotFather
-//	TELEGRAM_CHAT_ID    чат, куда слать отчёты (ваш id: напишите боту /start)
+//	TELEGRAM_CHAT_ID    явно заданный чат, куда слать отчёты
+//	TELEGRAM_OWNER_ID   явный ID владельца для панели и ответов в Telegram
 //	GITHUB_TOKEN        необязательно: fine-grained токен, Issues: Read and write
 //	GITHUB_REPO         необязательно: owner/name приватного репозитория
 //	LISTEN              адрес, по умолчанию 127.0.0.1:8087
@@ -31,6 +32,12 @@ import (
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.LUTC)
+	if len(os.Args) == 4 && os.Args[1] == "verify-geoip" {
+		if err := verifyGeoIP(os.Args[2], os.Args[3]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	client := &http.Client{Timeout: 30 * time.Second}
 	tg := &telegram{token: os.Getenv("TELEGRAM_BOT_TOKEN"), chat: os.Getenv("TELEGRAM_CHAT_ID"), client: client}
 	var gh *github

@@ -13,14 +13,12 @@ func (r *relay) sendDigests(ctx context.Context, now time.Time) error {
 	if !r.tg.enabled() {
 		return nil
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	rows, err := r.db.QueryContext(ctx, `SELECT day, kind, service, asn, MAX(isp), COUNT(*),
 		COUNT(DISTINCT install), GROUP_CONCAT(DISTINCT version)
 		FROM reports WHERE digest=1 AND day < ? AND day >= ?
 		AND day NOT IN (SELECT day FROM digest_days)
 		GROUP BY day, fingerprint ORDER BY day, COUNT(*) DESC, fingerprint`,
-		dayOf(now), dayOf(now.Add(-reportRetention)))
+		dayOf(now.Add(-time.Minute)), dayOf(now.Add(-reportRetention)))
 	if err != nil {
 		return err
 	}
@@ -50,13 +48,15 @@ func (r *relay) sendDigests(ctx context.Context, now time.Time) error {
 		return err
 	}
 	for _, d := range days {
+		network, cancel := context.WithTimeout(ctx, deliveryTimeout)
 		head := "🔁 Сводка повторов за " + d.day + " (UTC)"
 		message := html.EscapeString(head + "\n" + d.text.String())
 		if len(message) <= 4096 {
-			err = r.tg.sendMessage(ctx, message)
+			err = r.tg.sendMessage(network, message)
 		} else {
-			err = r.tg.sendDocument(ctx, head, "evasion-digest-"+d.day+".txt", []byte(d.text.String()))
+			err = r.tg.sendDocument(network, head, "evasion-digest-"+d.day+".txt", []byte(d.text.String()))
 		}
+		cancel()
 		if err != nil {
 			return err
 		}
