@@ -66,7 +66,6 @@ func NewApp() *App {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-	// После обновления — с чистого листа (до чтения любого состояния).
 	cleanAfterUpdate()
 	a.startReliabilityLog()
 	// Подчистить оставшиеся подпроцессы этой установки Evasion.

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -57,7 +58,22 @@ var freshTopKeep = map[string]bool{
 
 func cleanAfterUpdate() {
 	exe, _ := currentExecutable()
-	cleanDataAfterUpdate(dataDir(), appVersion, exe)
+	cleanStartupData(dataDir(), appVersion, exe, os.Args[1:])
+}
+
+func cleanStartupData(dir, version, exe string, args []string) bool {
+	if slices.Contains(args, updateRolledBackFlag) {
+		return false
+	}
+	if exe != "" {
+		if stage := updateReadyDir(exe, args, version); stage != "" {
+			if info, err := os.Lstat(stage); err == nil && info.IsDir() {
+				// The candidate may still roll back. Migrate on its next ordinary launch.
+				return false
+			}
+		}
+	}
+	return cleanDataAfterUpdate(dir, version, exe)
 }
 
 // cleanDataAfterUpdate чистит папку данных, если версия сменилась. true —

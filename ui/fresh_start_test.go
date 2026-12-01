@@ -50,3 +50,33 @@ func TestCleanDataAfterUpdateKeepsSettings(t *testing.T) {
 		t.Fatal("dev build must not clean")
 	}
 }
+
+func TestPendingUpdateDoesNotWipePreviousConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "Evasion.exe")
+	stage := updateDirPrefix + "1234"
+	if err := os.Mkdir(filepath.Join(dir, stage), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(dir, payloadConfig)
+	marker := filepath.Join(dir, installedVersionFile)
+	for path, value := range map[string]string{config: "custom config", marker: "0.1.69\n"} {
+		if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if cleanStartupData(dir, "0.1.70", exe, []string{updateReadyFlag + stage + ":0.1.70"}) {
+		t.Fatal("unconfirmed update triggered cleanup")
+	}
+	if cleanStartupData(dir, "0.1.69", exe, []string{updateRolledBackFlag}) {
+		t.Fatal("rollback triggered cleanup")
+	}
+	for path, want := range map[string]string{config: "custom config", marker: "0.1.69\n"} {
+		if b, err := os.ReadFile(path); err != nil || string(b) != want {
+			t.Fatalf("%s = %q (%v), want %q", path, b, err, want)
+		}
+	}
+	if !cleanStartupData(dir, "0.1.70", exe, nil) {
+		t.Fatal("ordinary launch did not migrate")
+	}
+}

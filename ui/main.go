@@ -41,7 +41,7 @@ func main() {
 	}
 	app := NewApp()
 	for _, arg := range args {
-		if arg == "--update-rolled-back" {
+		if arg == updateRolledBackFlag {
 			app.updates.change(func(s *UpdateState) {
 				s.Error = "Новая версия не открылась; восстановлена предыдущая версия."
 			})

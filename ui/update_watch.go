@@ -13,10 +13,11 @@ import (
 )
 
 const (
-	updateWatchFlag     = "--update-watch"
-	updateReadyFlag     = "--update-ready="
-	updateDirPrefix     = ".evasion-update-"
-	updateWindowTimeout = 60 * time.Second
+	updateWatchFlag      = "--update-watch"
+	updateReadyFlag      = "--update-ready="
+	updateRolledBackFlag = "--update-rolled-back"
+	updateDirPrefix      = ".evasion-update-"
+	updateWindowTimeout  = 60 * time.Second
 )
 
 var errUpdateUnconfirmed = errors.New("не удалось подтвердить запуск новой версии; предыдущая копия сохранена")
@@ -150,7 +151,7 @@ func finishWatchedUpdate(old, exe string, args []string, failure error, launch f
 	if err := os.Rename(old, exe); err != nil {
 		return errors.Join(failure, fmt.Errorf("не удалось восстановить предыдущую версию: %w", err))
 	}
-	args = append([]string{"--update-rolled-back"}, args...)
+	args = append([]string{updateRolledBackFlag}, args...)
 	return errors.Join(failure, launch(exe, args...))
 }
 
