@@ -66,7 +66,7 @@ func cleanStartupData(dir, version, exe string, args []string) bool {
 		return false
 	}
 	if exe != "" {
-		if stage := updateReadyDir(exe, args, version); stage != "" {
+		if stage := updateReadyDir(exe, args, ""); stage != "" {
 			if info, err := os.Lstat(stage); err == nil && info.IsDir() {
 				// The candidate may still roll back. Migrate on its next ordinary launch.
 				return false

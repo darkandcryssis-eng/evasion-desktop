@@ -68,6 +68,9 @@ func TestPendingUpdateDoesNotWipePreviousConfiguration(t *testing.T) {
 	if cleanStartupData(dir, "0.1.70", exe, []string{updateReadyFlag + stage + ":0.1.70"}) {
 		t.Fatal("unconfirmed update triggered cleanup")
 	}
+	if cleanStartupData(dir, "0.1.70", exe, []string{updateReadyFlag + stage + ":0.1.71"}) {
+		t.Fatal("wrong candidate version triggered cleanup")
+	}
 	if cleanStartupData(dir, "0.1.69", exe, []string{updateRolledBackFlag}) {
 		t.Fatal("rollback triggered cleanup")
 	}
