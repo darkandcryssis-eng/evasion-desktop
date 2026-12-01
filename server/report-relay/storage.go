@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS reports (
 	message_id INTEGER NOT NULL, link_id TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS reports_received ON reports(received);
+CREATE INDEX IF NOT EXISTS reports_eviction ON reports((link_id <> ''), received);
 CREATE INDEX IF NOT EXISTS reports_digest ON reports(digest, day);
 CREATE TABLE IF NOT EXISTS digest_days (day TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY);
@@ -155,10 +156,10 @@ func pruneReportBudget(ctx context.Context, tx *sql.Tx, maxRows, maxBytes int) e
 			return nil
 		}
 		result, err := tx.ExecContext(ctx, `WITH oldest AS (
-			SELECT id, received, size_bytes FROM reports ORDER BY received, id LIMIT ?
+			SELECT id, received, size_bytes, link_id <> '' AS signed FROM reports ORDER BY signed, received, id LIMIT ?
 		), running AS (
-			SELECT id, row_number() OVER (ORDER BY received, id) AS n,
-				sum(size_bytes) OVER (ORDER BY received, id ROWS UNBOUNDED PRECEDING) - size_bytes AS previous_bytes
+			SELECT id, row_number() OVER (ORDER BY signed, received, id) AS n,
+				sum(size_bytes) OVER (ORDER BY signed, received, id ROWS UNBOUNDED PRECEDING) - size_bytes AS previous_bytes
 			FROM oldest
 		)
 		DELETE FROM reports WHERE id IN (SELECT id FROM running WHERE n <= ? OR previous_bytes < ?)`,

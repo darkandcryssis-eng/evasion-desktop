@@ -143,6 +143,54 @@ func TestReportBudgetPrunesOldestAndKeepsWALSettings(t *testing.T) {
 	}
 }
 
+func TestReportBudgetEvictsAnonymousBeforeSigned(t *testing.T) {
+	r, err := newRelay(nil, nil, t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.db.Close()
+	ctx := context.Background()
+	now := time.Now()
+	for i, linkID := range []string{"signed", "", "signed", ""} {
+		rep := &Report{Kind: "manual", Install: "aaaaaaaaaaaaaaaa", linkID: linkID}
+		if _, err := r.persistReport(ctx, rep, "test", now.Add(time.Duration(i)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var oldestAnonymousBytes int
+	if err := tx.QueryRow("SELECT size_bytes FROM reports WHERE id=2").Scan(&oldestAnonymousBytes); err != nil {
+		t.Fatal(err)
+	}
+	var totalBytes int
+	if err := tx.QueryRow("SELECT bytes FROM report_budget").Scan(&totalBytes); err != nil {
+		t.Fatal(err)
+	}
+	assertRemaining := func(want string) {
+		t.Helper()
+		var got string
+		if err := tx.QueryRow("SELECT group_concat(id, ',') FROM (SELECT id FROM reports ORDER BY id)").Scan(&got); err != nil || got != want {
+			t.Fatalf("remaining ids=%q want=%q err=%v", got, want, err)
+		}
+	}
+	if err := pruneReportBudget(ctx, tx, 4, totalBytes-oldestAnonymousBytes); err != nil {
+		t.Fatal(err)
+	}
+	assertRemaining("1,3,4")
+	if err := pruneReportBudget(ctx, tx, 2, totalBytes); err != nil {
+		t.Fatal(err)
+	}
+	assertRemaining("1,3")
+	if err := pruneReportBudget(ctx, tx, 1, totalBytes); err != nil {
+		t.Fatal(err)
+	}
+	assertRemaining("3")
+}
+
 func BenchmarkPersistReport(b *testing.B) {
 	for _, journal := range []string{"DELETE", "WAL"} {
 		b.Run(journal, func(b *testing.B) {
