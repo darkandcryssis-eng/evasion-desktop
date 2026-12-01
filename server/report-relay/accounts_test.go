@@ -191,7 +191,8 @@ func TestOwnerAdminAndReportFilters(t *testing.T) {
 		t.Fatalf("unauthenticated download: %d", w.Code)
 	}
 	exchange := request(h, "GET", "/admin/login?token="+code, "", nil)
-	if exchange.Code != 303 || exchange.Header().Get("Location") != "/admin/login" || len(exchange.Result().Cookies()) != 1 ||
+	if exchange.Code != 303 || exchange.Header().Get("Location") != "/admin/login" ||
+		exchange.Header().Get("Referrer-Policy") != "no-referrer" || len(exchange.Result().Cookies()) != 1 ||
 		strings.Contains(exchange.Body.String(), code) {
 		t.Fatalf("exchange status=%d location=%q", exchange.Code, exchange.Header().Get("Location"))
 	}
@@ -208,7 +209,8 @@ func TestOwnerAdminAndReportFilters(t *testing.T) {
 			"Cookie": confirmation.Name + "=" + confirmation.Value, "Origin": origin,
 		})
 	}
-	if w := request(h, "GET", "/admin/login", "", map[string]string{"Cookie": confirmation.Name + "=" + confirmation.Value}); w.Code != 200 || !strings.Contains(w.Body.String(), "<button>Войти</button>") || strings.Contains(w.Body.String(), code) {
+	if w := request(h, "GET", "/admin/login", "", map[string]string{"Cookie": confirmation.Name + "=" + confirmation.Value}); w.Code != 200 ||
+		w.Header().Get("Referrer-Policy") != "same-origin" || !strings.Contains(w.Body.String(), "<button>Войти</button>") || strings.Contains(w.Body.String(), code) {
 		t.Fatalf("confirmation page: %d", w.Code)
 	}
 	if login("https://other.example.com").Code != 403 || login("").Code != 403 {

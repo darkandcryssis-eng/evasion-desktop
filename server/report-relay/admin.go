@@ -154,6 +154,7 @@ type adminView struct {
 
 func renderAdmin(w http.ResponseWriter, view adminView) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Referrer-Policy", "same-origin")
 	_ = adminTemplate.Execute(w, view)
 }
 
