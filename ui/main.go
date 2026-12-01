@@ -25,8 +25,29 @@ const (
 var assets embed.FS
 
 func main() {
-	waitForPreviousCopy(os.Args[1:])
+	args := os.Args[1:]
+	if len(args) != 0 && args[0] == updateWatchFlag {
+		exe, err := currentExecutable()
+		if err == nil {
+			err = watchUpdatedCopy(exe, args[1:])
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if !waitForPreviousCopy(args) {
+		log.Fatal("previous Evasion instance is still running")
+	}
 	app := NewApp()
+	for _, arg := range args {
+		if arg == "--update-rolled-back" {
+			app.updates.change(func(s *UpdateState) {
+				s.Error = "Новая версия не открылась; восстановлена предыдущая версия."
+			})
+			break
+		}
+	}
 	err := wails.Run(&options.App{
 		Title:            "Evasion",
 		Width:            mainWindowWidth,

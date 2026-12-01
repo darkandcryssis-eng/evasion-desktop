@@ -5,14 +5,11 @@ import "strings"
 // Сторонние средства обхода, которые держат свой перехват WinDivert на том же
 // трафике. Два перехватчика применяют десинк друг поверх друга, и обход
 // становится нестабильным, поэтому перед запуском движка они останавливаются.
-var (
-	conflictProcesses = []string{
-		"winws.exe", "winws2.exe", "zapret.exe", // zapret
-		"goodbyedpi.exe",
-		"ciadpi.exe", "byedpi.exe", // byedpi
-	}
-	conflictServices = []string{"zapret", "zapret2", "winws", "winws1", "winws2", "goodbyedpi"}
-)
+var conflictProcesses = []string{
+	"winws.exe", "winws2.exe", "zapret.exe", // zapret
+	"goodbyedpi.exe",
+	"ciadpi.exe", "byedpi.exe", // byedpi
+}
 
 // conflictReport — что сделала подготовка перед запуском движка.
 type conflictReport struct {
@@ -29,14 +26,8 @@ func isConflictProcess(name string) bool {
 	return false
 }
 
-// isConflictService узнаёт службу по имени или по исполняемому файлу: сборки
-// zapret регистрируют winws.exe под произвольными именами служб.
-func isConflictService(name, imagePath string) bool {
-	for _, known := range conflictServices {
-		if strings.EqualFold(name, known) {
-			return true
-		}
-	}
+// Имя службы может быть произвольным; сравниваем только её исполняемый файл.
+func isConflictService(imagePath string) bool {
 	return isConflictProcess(serviceBinary(imagePath))
 }
 

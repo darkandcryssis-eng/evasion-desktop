@@ -1,0 +1,174 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	updateWatchFlag     = "--update-watch"
+	updateReadyFlag     = "--update-ready="
+	updateDirPrefix     = ".evasion-update-"
+	updateWindowTimeout = 60 * time.Second
+)
+
+var errUpdateUnconfirmed = errors.New("не удалось подтвердить запуск новой версии; предыдущая копия сохранена")
+
+func updateReadyDir(exe string, args []string, version string) string {
+	for _, arg := range args {
+		value, ok := strings.CutPrefix(arg, updateReadyFlag)
+		if !ok {
+			continue
+		}
+		dir, want, ok := strings.Cut(value, ":")
+		suffix, prefixed := strings.CutPrefix(dir, updateDirPrefix)
+		_, err := strconv.ParseUint(suffix, 10, 32)
+		if !ok || !prefixed || err != nil || version != "" && version != want {
+			return ""
+		}
+		if _, ok := parseVersion(want); !ok {
+			return ""
+		}
+		return filepath.Join(filepath.Dir(exe), dir)
+	}
+	return ""
+}
+
+func cleanUpdateDir(dir string) {
+	_ = os.Remove(filepath.Join(dir, "download.exe"))
+	_ = os.Remove(filepath.Join(dir, "ready"))
+	_ = os.Remove(dir)
+}
+
+func signalUpdateReady(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return errUpdateUnconfirmed
+	}
+	if err := os.Mkdir(filepath.Join(dir, "ready"), 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return nil
+}
+
+func waitForUpdateWindow(ctx context.Context, dir string, exited <-chan error) error {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if info, err := os.Lstat(filepath.Join(dir, "ready")); err == nil && info.IsDir() {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case err := <-exited:
+			if err != nil {
+				if info, statErr := os.Lstat(filepath.Join(dir, "ready")); statErr == nil && info.IsDir() {
+					return nil
+				}
+				return err
+			}
+			// Wails exits successfully when it forwards to an existing window.
+			// That window can acknowledge readiness on behalf of this launch.
+			exited = nil
+		case <-ticker.C:
+		}
+	}
+}
+
+func verifyUpdatedCopy(exe, dir string, args []string) error {
+	cmd := exec.Command(exe, args...)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	exited, finished := make(chan error, 1), make(chan struct{})
+	var exitErr error
+	go func() {
+		exitErr = cmd.Wait()
+		close(finished)
+		exited <- exitErr
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), updateWindowTimeout)
+	defer cancel()
+	err := waitForUpdateWindow(ctx, dir, exited)
+	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	select {
+	case <-finished:
+		if exitErr == nil {
+			return errUpdateUnconfirmed
+		}
+	default:
+		if killErr := cmd.Process.Kill(); killErr != nil {
+			return errors.Join(errUpdateUnconfirmed, killErr)
+		}
+		<-finished
+	}
+	return err
+}
+
+func watchUpdatedCopy(old string, args []string) error {
+	exe, ok := strings.CutSuffix(old, ".old")
+	if !ok || len(args) < 2 || !strings.HasPrefix(args[0], updatedFromFlag) {
+		return errUpdateUnconfirmed
+	}
+	dir := updateReadyDir(exe, args[1:2], "")
+	if dir == "" {
+		return errUpdateUnconfirmed
+	}
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return errUpdateUnconfirmed
+	}
+	defer cleanUpdateDir(dir)
+	if !waitForPreviousCopy(args[:1]) {
+		return rollbackUpdate(old, exe, errors.New("предыдущая версия не завершилась"))
+	}
+	var resumeArgs []string
+	if resume, ok := parseResume(args[1:]); ok {
+		resumeArgs = append(resumeArgs, resume.arg())
+	}
+	candidateArgs := append([]string{args[1]}, resumeArgs...)
+	return finishWatchedUpdate(old, exe, resumeArgs, verifyUpdatedCopy(exe, dir, candidateArgs), launchUpdatedCopy)
+}
+
+func finishWatchedUpdate(old, exe string, args []string, failure error, launch func(string, ...string) error) error {
+	if failure == nil || errors.Is(failure, errUpdateUnconfirmed) {
+		return failure
+	}
+	if err := os.Rename(old, exe); err != nil {
+		return errors.Join(failure, fmt.Errorf("не удалось восстановить предыдущую версию: %w", err))
+	}
+	args = append([]string{"--update-rolled-back"}, args...)
+	return errors.Join(failure, launch(exe, args...))
+}
+
+func (a *App) ConfirmUpdateWindowReady() {
+	a.readyOnce.Do(func() { close(a.windowReady) })
+	a.confirmUpdateArgs(os.Args[1:])
+}
+
+func (a *App) confirmUpdateArgs(args []string) {
+	exe, err := currentExecutable()
+	if err != nil {
+		return
+	}
+	dir := updateReadyDir(exe, args, appVersion)
+	if dir == "" {
+		return
+	}
+	timer := time.NewTimer(updateWindowTimeout)
+	defer timer.Stop()
+	select {
+	case <-a.windowReady:
+		_ = signalUpdateReady(dir)
+	case <-timer.C:
+	}
+}

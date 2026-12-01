@@ -4,6 +4,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	"unsafe"
@@ -46,7 +47,7 @@ func stopConflictServices(r *conflictReport) {
 	key.Close()
 	var m *mgr.Mgr
 	for _, name := range names {
-		if driverServiceName.MatchString(name) || !isConflictService(name, serviceImagePath(name)) {
+		if driverServiceName.MatchString(name) || !isConflictService(serviceImagePath(name)) {
 			continue
 		}
 		if m == nil {
@@ -87,7 +88,7 @@ func killConflictProcesses(r *conflictReport) {
 		return
 	}
 	defer windows.CloseHandle(snapshot)
-	seen := map[string]bool{}
+	stopped, failed := map[string]bool{}, map[string]bool{}
 	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
 	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
 		name := windows.UTF16ToString(entry.ExeFile[:])
@@ -95,21 +96,33 @@ func killConflictProcesses(r *conflictReport) {
 			continue
 		}
 		name = strings.ToLower(name)
-		h, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, entry.ProcessID)
+		h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, entry.ProcessID)
 		if err != nil {
-			if !seen[name] {
+			if !failed[name] {
 				r.Failed = append(r.Failed, name)
-				seen[name] = true
+				failed[name] = true
 			}
 			continue
 		}
+		image, imageErr := processHandleImage(h)
+		if imageErr == nil && !strings.EqualFold(filepath.Base(image), name) {
+			windows.CloseHandle(h)
+			continue
+		}
 		// Ждём выхода: дескриптор WinDivert освобождается только с процессом.
-		if windows.TerminateProcess(h, 0) == nil {
-			_, _ = windows.WaitForSingleObject(h, 2000)
-			if !seen[name] {
+		var exited bool
+		if imageErr == nil && windows.TerminateProcess(h, 0) == nil {
+			result, err := windows.WaitForSingleObject(h, 2000)
+			exited = err == nil && result == windows.WAIT_OBJECT_0
+		}
+		if exited {
+			if !stopped[name] {
 				r.Stopped = append(r.Stopped, name)
-				seen[name] = true
+				stopped[name] = true
 			}
+		} else if !failed[name] {
+			r.Failed = append(r.Failed, name)
+			failed[name] = true
 		}
 		windows.CloseHandle(h)
 	}

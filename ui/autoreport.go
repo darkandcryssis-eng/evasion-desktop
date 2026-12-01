@@ -269,14 +269,13 @@ var errReportRetry = errors.New("сервер отчётов недоступе�
 func (r *autoReporter) flush(ctx context.Context) error {
 	r.sendMu.Lock()
 	defer r.sendMu.Unlock()
-	enabled := r.state().Enabled
 	for _, f := range r.outbox() {
 		info, err := os.Stat(f)
 		if err != nil {
 			continue
 		}
 		auto := strings.HasPrefix(filepath.Base(f), "a-")
-		if (auto && !enabled) || r.now().Sub(info.ModTime()) > autoReportMaxAge {
+		if (auto && !r.state().Enabled) || r.now().Sub(info.ModTime()) > autoReportMaxAge {
 			_ = os.Remove(f)
 			continue
 		}
@@ -288,7 +287,8 @@ func (r *autoReporter) flush(ctx context.Context) error {
 		switch {
 		case status == http.StatusUnauthorized:
 			return errors.New("подпись отчёта отклонена: проверьте время или перепривяжите Telegram в настройках")
-		case err != nil, status == http.StatusTooManyRequests, status == http.StatusRequestTimeout, status >= 500:
+		case err != nil, status < 200, status >= 300 && status < 400, status == http.StatusTooManyRequests,
+			status == http.StatusRequestTimeout, status >= 500:
 			return errReportRetry
 		case status >= 400:
 			// Сервер отверг отчёт как некорректный: повтор не поможет.
@@ -311,12 +311,10 @@ func (r *autoReporter) post(ctx context.Context, body []byte) (int, error) {
 	r.linkMu.Lock()
 	token := r.link.Token
 	r.linkMu.Unlock()
-	client := r.client
 	if token != "" {
 		req.Header.Set("X-Evasion-Signature", reportSignature(token, r.now(), body))
-		client = noRedirect(client)
 	}
-	resp, err := client.Do(req)
+	resp, err := noRedirect(r.client).Do(req)
 	if err != nil {
 		return 0, err
 	}

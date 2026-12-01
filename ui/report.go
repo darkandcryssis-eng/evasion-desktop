@@ -267,6 +267,7 @@ func safeEngineReport(st EngineState) *reportEngine {
 // safeConflicts оставляет только известные имена: имя чужой службы с подходящим
 // бинарником произвольно и в отчёт не попадает.
 func safeConflicts(c conflictReport) *reportConflicts {
+	knownServiceNames := []string{"zapret", "zapret2", "winws", "winws1", "winws2", "goodbyedpi"}
 	known := func(names []string) []string {
 		out := []string{}
 		for _, name := range names {
@@ -277,7 +278,7 @@ func safeConflicts(c conflictReport) *reportConflicts {
 			switch {
 			case strings.Contains(name, "WinDivert"):
 				out = append(out, "windivert-stale")
-			case isConflictProcess(name) || slices.ContainsFunc(conflictServices, func(k string) bool { return strings.EqualFold(k, name) }):
+			case isConflictProcess(name) || slices.ContainsFunc(knownServiceNames, func(k string) bool { return strings.EqualFold(k, name) }):
 				out = append(out, kind+strings.ToLower(name))
 			default:
 				out = append(out, kind+"other")

@@ -25,6 +25,7 @@ var freshStateKeep = map[string]bool{
 	"warp-reserve-obfs.json":  true,
 	"system.json":             true,
 	"engine.lock":             true,
+	"engine.lock.guard":       true,
 }
 
 // freshRuntimeKeep — что остаётся в runtime\: WinDivert (драйвер может быть

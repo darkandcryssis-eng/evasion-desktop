@@ -318,7 +318,7 @@ groups|all`.
 <summary><b>Сборка из исходников</b></summary>
 <br>
 
-Нужны Go 1.27, Node.js и [Wails v2](https://wails.io). На Windows:
+Нужны Go 1.27, Node.js 20.19+ (ветка 20) или 22.12+ и [Wails v2](https://wails.io). На Windows:
 
 ```
 ui\build-and-run.bat

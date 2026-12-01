@@ -79,7 +79,7 @@ WinDivert. При первом запуске оболочка распаков�
 
 ## Сборка единого EXE
 
-В **cmd.exe** на Windows (нужны Go 1.27 и Node.js):
+В **cmd.exe** на Windows (нужны Go 1.27 и Node.js 20.19+ (ветка 20) или 22.12+):
 
 ```bat
 cd ui
