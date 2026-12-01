@@ -92,6 +92,11 @@ func cleanDataAfterUpdate(dir, version, exe string) bool {
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
 		exeDir = resolved
 	}
+	if exe != "" {
+		if resolved, err := filepath.EvalSymlinks(filepath.Dir(exe)); err == nil {
+			exe = filepath.Join(resolved, filepath.Base(exe))
+		}
+	}
 	if entries, err := os.ReadDir(filepath.Join(dir, "state")); err == nil {
 		for _, e := range entries {
 			if !freshStateKeep[e.Name()] {
