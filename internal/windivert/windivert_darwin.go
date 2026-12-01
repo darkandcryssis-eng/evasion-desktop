@@ -497,10 +497,18 @@ func (hb *hub) remove(h *Handle) error {
 }
 
 func (hb *hub) close() {
+	hb.mu.Lock()
+	defer hb.mu.Unlock()
 	close(hb.stop)
 	releasePF()
 	_ = hb.utun.Close()
-	if l := hb.link.Swap(nil); l != nil {
+	hb.replaceLink(nil)
+}
+
+func (hb *hub) replaceLink(next *link) {
+	hb.sendMu.Lock()
+	defer hb.sendMu.Unlock()
+	if l := hb.link.Swap(next); l != nil {
 		_ = unix.Close(l.bpf)
 	}
 }
@@ -550,6 +558,8 @@ func ipChecksum(h []byte) uint16 {
 }
 
 func (hb *hub) send(pkt []byte) error {
+	hb.sendMu.Lock()
+	defer hb.sendMu.Unlock()
 	l := hb.link.Load()
 	if l == nil {
 		return ErrNoEthernet
@@ -569,9 +579,7 @@ func (hb *hub) send(pkt []byte) error {
 		ip[10], ip[11] = 0, 0
 		binary.BigEndian.PutUint16(ip[10:], ipChecksum(ip[:ihl]))
 	}
-	hb.sendMu.Lock()
 	_, err := unix.Write(l.bpf, frame)
-	hb.sendMu.Unlock()
 	return err
 }
 
@@ -606,17 +614,9 @@ func (hb *hub) watchRoute() {
 			return
 		default:
 		}
-		var old *link
-		if next != nil {
-			old = hb.link.Swap(next)
-		} else {
-			// Сети нет или она не Ethernet: правила снимаются, трафик идёт мимо.
-			old = hb.link.Swap(nil)
-		}
+		// Сети нет или она не Ethernet: правила снимаются, трафик идёт мимо.
+		hb.replaceLink(next)
 		_ = hb.reload()
 		hb.mu.Unlock()
-		if old != nil {
-			_ = unix.Close(old.bpf)
-		}
 	}
 }
