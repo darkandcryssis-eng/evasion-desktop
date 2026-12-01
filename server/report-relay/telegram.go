@@ -26,11 +26,12 @@ type telegram struct {
 func (t *telegram) enabled() bool { return t != nil && t.token != "" && t.chat != "" }
 
 type tgReply struct {
-	OK          bool   `json:"ok"`
-	Description string `json:"description"`
+	OK          bool            `json:"ok"`
+	Description string          `json:"description"`
+	Result      json.RawMessage `json:"result"`
 }
 
-func (t *telegram) call(ctx context.Context, method, contentType string, body io.Reader) error {
+func (t *telegram) call(ctx context.Context, method, contentType string, body io.Reader, result any) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	base := t.base
@@ -48,11 +49,14 @@ func (t *telegram) call(ctx context.Context, method, contentType string, body io
 		return errors.New("telegram: нет связи с api.telegram.org")
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
 	var out tgReply
 	_ = json.Unmarshal(data, &out)
 	if resp.StatusCode/100 != 2 || !out.OK {
-		return fmt.Errorf("telegram: HTTP %d: %s", resp.StatusCode, out.Description)
+		return fmt.Errorf("telegram: %s HTTP %d", method, resp.StatusCode)
+	}
+	if result != nil {
+		return json.Unmarshal(out.Result, result)
 	}
 	return nil
 }
@@ -62,12 +66,27 @@ func (t *telegram) sendMessage(ctx context.Context, text string) error {
 	if !t.enabled() {
 		return nil
 	}
-	b, _ := json.Marshal(map[string]any{"chat_id": t.chat, "text": text, "parse_mode": "HTML", "disable_web_page_preview": true})
-	return t.call(ctx, "sendMessage", "application/json", bytes.NewReader(b))
+	return t.sendTo(ctx, t.chat, text)
+}
+
+func (t *telegram) jsonCall(ctx context.Context, method string, payload, result any) error {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return t.call(ctx, method, "application/json", bytes.NewReader(b), result)
+}
+
+func (t *telegram) sendTo(ctx context.Context, chat string, text string) error {
+	return t.jsonCall(ctx, "sendMessage", map[string]any{"chat_id": chat, "text": text, "parse_mode": "HTML", "link_preview_options": map[string]bool{"is_disabled": true}}, nil)
 }
 
 // sendDocument отправляет файл с подписью (HTML, до 1024 символов).
 func (t *telegram) sendDocument(ctx context.Context, caption, name string, content []byte) error {
+	return t.document(ctx, caption, name, content, nil)
+}
+
+func (t *telegram) document(ctx context.Context, caption, name string, content []byte, result any) error {
 	if !t.enabled() {
 		return nil
 	}
@@ -86,7 +105,7 @@ func (t *telegram) sendDocument(ctx context.Context, caption, name string, conte
 	if err := w.Close(); err != nil {
 		return err
 	}
-	return t.call(ctx, "sendDocument", w.FormDataContentType(), &buf)
+	return t.call(ctx, "sendDocument", w.FormDataContentType(), &buf, result)
 }
 
 func truncateRunes(s string, limit int) string {
@@ -114,6 +133,21 @@ func tgCaption(rep *Report, fp string, e *entry, link string) string {
 		b.WriteString(html.EscapeString(truncateRunes(rep.Summary, 400)) + "\n")
 	}
 	fmt.Fprintf(&b, "\nВерсия <code>%s</code> · %s · установка <code>%s</code>\n", html.EscapeString(rep.Version), html.EscapeString(rep.Platform), html.EscapeString(rep.Install))
+	var identity []string
+	if rep.sender.ID != 0 {
+		identity = append(identity, rep.sender.label())
+	}
+	for _, part := range []string{rep.geo.provider(), rep.geo.City} {
+		if part != "" {
+			identity = append(identity, truncateRunes(part, 80))
+		}
+	}
+	if rep.sender.ID != 0 {
+		identity = append(identity, "v"+rep.Version)
+	}
+	if len(identity) > 0 {
+		b.WriteString(html.EscapeString(strings.Join(identity, " · ")) + "\n")
+	}
 	if e != nil && e.Count > 1 {
 		fmt.Fprintf(&b, "Повторов: %d · установок: %d\n", e.Count, len(e.Installs))
 	}
@@ -122,12 +156,6 @@ func tgCaption(rep *Report, fp string, e *entry, link string) string {
 	}
 	fmt.Fprintf(&b, "#%s #fp_%s", rep.Kind, fp)
 	return b.String()
-}
-
-// tgRepeat — сводка о повторах уже известной ошибки.
-func tgRepeat(rep *Report, fp string, e *entry) string {
-	return fmt.Sprintf("🔁 <b>%s</b> повторилась\nВсего: %d · установок: %d · версии: %s\n#fp_%s",
-		html.EscapeString(kinds[rep.Kind]), e.Count, len(e.Installs), html.EscapeString(strings.Join(e.Versions, ", ")), fp)
 }
 
 // reportFile — отчёт целиком в Markdown: его удобно переслать нейросети.

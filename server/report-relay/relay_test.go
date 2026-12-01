@@ -89,6 +89,7 @@ func testRelay(t *testing.T) (*relay, *fakeGitHub, http.Handler) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = r.db.Close() })
 	return r, f, r.routes()
 }
 
@@ -146,6 +147,21 @@ func TestNewErrorCreatesIssueAndRepeatComments(t *testing.T) {
 	}
 }
 
+func TestGitHubOnlySeparatesDifferentCrashes(t *testing.T) {
+	_, f, h := testRelay(t)
+	body := report("engine_crash", "crash", "aaaaaaaaaaaaaaaa")
+	different := strings.Replace(body, "index out of range", "nil pointer dereference", 1)
+	different = strings.Replace(different, "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", 1)
+	for _, payload := range []string{body, different} {
+		if w := post(h, payload); w.Code != http.StatusAccepted {
+			t.Fatalf("report: %d %s", w.Code, w.Body)
+		}
+	}
+	if len(f.issues) != 2 {
+		t.Fatalf("different crashes produced %d issues; want 2", len(f.issues))
+	}
+}
+
 func TestClosedIssueGetsNewOne(t *testing.T) {
 	_, f, h := testRelay(t)
 	post(h, report("app_crash", "", "aaaaaaaaaaaaaaaa"))
@@ -180,7 +196,8 @@ func TestUpstreamFailureAsksClientToRetry(t *testing.T) {
 	if w := post(h, report("engine_crash", "", "aaaaaaaaaaaaaaaa")); w.Code != http.StatusBadGateway {
 		t.Fatalf("ожидался 502, получено %d", w.Code)
 	}
-	if len(r.state) != 0 {
+	var count int
+	if err := r.db.QueryRow("SELECT count(*) FROM report_groups").Scan(&count); err != nil || count != 0 {
 		t.Fatal("неудачная отправка не должна попадать в состояние")
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -34,6 +35,9 @@ func newFakeTelegram(t *testing.T) (*fakeTelegram, *telegram) {
 			return
 		}
 		switch {
+		case strings.HasSuffix(r.URL.Path, "/bottok/getChat"):
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"id":42,"type":"private"}}`))
+			return
 		case strings.HasSuffix(r.URL.Path, "/bottok/sendMessage"):
 			var in struct{ Text, ChatID string }
 			b, _ := io.ReadAll(r.Body)
@@ -65,7 +69,7 @@ func newFakeTelegram(t *testing.T) (*fakeTelegram, *telegram) {
 		default:
 			t.Errorf("unexpected %s", r.URL.Path)
 		}
-		_, _ = w.Write([]byte(`{"ok":true}`))
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":123,"chat":{"id":42}}}`))
 	}))
 	t.Cleanup(srv.Close)
 	return f, &telegram{base: srv.URL, token: "tok", chat: "42", client: srv.Client()}
@@ -120,18 +124,29 @@ func TestTelegramOnlyDelivery(t *testing.T) {
 	if d.name == ft.docs[0].name || !strings.Contains(d.caption, "bbbbbbbbbbbbbbbb") || !strings.Contains(d.caption, "установок: 2") {
 		t.Fatalf("new install doc: %q %q", d.name, d.caption)
 	}
-	// Через час повтор с известной установки — сводка о повторах.
+	// Через час повтор с известной установки не отправляет сообщение сразу.
 	now = now.Add(time.Hour)
 	post(h, reportWithLogs("bypass_broken", "Не работает дольше 8 мин: Discord · API", "aaaaaaaaaaaaaaaa"))
-	if len(ft.docs) != 2 || len(ft.messages) != 1 || !strings.Contains(ft.messages[0], "Всего: 4") || !strings.Contains(ft.messages[0], "установок: 2") {
-		t.Fatalf("summary: docs=%d %v", len(ft.docs), ft.messages)
+	if len(ft.docs) != 2 || len(ft.messages) != 0 {
+		t.Fatalf("hourly duplicate: docs=%d %v", len(ft.docs), ft.messages)
 	}
 	// Файлов от новых установок — не больше tgFilesPerDay в день.
 	for i := 0; i < tgFilesPerDay+5; i++ {
-		post(h, reportWithLogs("bypass_broken", "Не работает дольше 8 мин: Discord · API", fmt.Sprintf("%016x", 0x1000+i)))
+		now = now.Add(5 * time.Minute)
+		if w := post(h, reportWithLogs("bypass_broken", "Не работает дольше 8 мин: Discord · API", fmt.Sprintf("%016x", 0x1000+i))); w.Code != http.StatusAccepted {
+			t.Fatalf("daily cap report: %d %s", w.Code, w.Body)
+		}
 	}
 	if len(ft.docs) != 2+tgFilesPerDay-1 {
 		t.Fatalf("daily cap: docs=%d", len(ft.docs))
+	}
+	for i := 0; i < 2; i++ {
+		if err := r.sendDigests(context.Background(), now.Add(24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(ft.messages) != 1 || !strings.Contains(ft.messages[0], "Сводка повторов за 2026-11-28") || !strings.Contains(ft.messages[0], "×8 · установок: 7") {
+		t.Fatalf("daily digest: %v", ft.messages)
 	}
 }
 
@@ -171,8 +186,9 @@ func TestManualReportsAreNeverMerged(t *testing.T) {
 	if w := post(h, manual("aaaaaaaaaaaaaaaa", "2026-11-28T10:02:00Z")); w.Code != http.StatusAccepted || len(ft.docs) != 3 {
 		t.Fatalf("later send: status %d docs %d", w.Code, len(ft.docs))
 	}
-	if len(r.state) != 0 {
-		t.Fatalf("manual reports must not be stored in state: %d", len(r.state))
+	var groups, reports int
+	if err := r.db.QueryRow("SELECT (SELECT count(*) FROM report_groups), (SELECT count(*) FROM reports)").Scan(&groups, &reports); err != nil || groups != 0 || reports != 3 {
+		t.Fatalf("manual reports must remain distinct: groups=%d reports=%d error=%v", groups, reports, err)
 	}
 }
 
