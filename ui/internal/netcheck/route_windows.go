@@ -14,13 +14,17 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-const warpProxy = "127.0.0.1:17657"
+const (
+	warpProxy                  = "127.0.0.1:17657"
+	winHTTPAutoDetectionFailed = windows.Errno(12180)
+)
 
 var (
 	winHTTP            = windows.NewLazySystemDLL("winhttp.dll")
 	winHTTPOpen        = winHTTP.NewProc("WinHttpOpen")
 	winHTTPSetTimeouts = winHTTP.NewProc("WinHttpSetTimeouts")
 	winHTTPGetProxy    = winHTTP.NewProc("WinHttpGetProxyForUrl")
+	winHTTPGetIEConfig = winHTTP.NewProc("WinHttpGetIEProxyConfigForCurrentUser")
 	winHTTPClose       = winHTTP.NewProc("WinHttpCloseHandle")
 	globalFree         = windows.NewLazySystemDLL("kernel32.dll").NewProc("GlobalFree")
 	errUnknownRoute    = errors.New("browser route unavailable")
@@ -50,7 +54,11 @@ func browserRoute(ctx context.Context, target string) (string, error) {
 		}
 	}
 	if pacURL == "" {
-		return "", nil
+		autoDetect, err := currentUserAutoDetect()
+		if err != nil {
+			return "", err
+		}
+		return defaultBrowserRoute(ctx, target, autoDetect, resolvePAC)
 	}
 	pac, err := url.Parse(pacURL)
 	if err != nil || pac.Scheme != "http" || pac.User != nil || pac.Path != "/proxy.pac" ||
@@ -58,6 +66,34 @@ func browserRoute(ctx context.Context, target string) (string, error) {
 		return "", errUnknownRoute
 	}
 	return resolvePAC(ctx, pacURL, target)
+}
+
+func currentUserAutoDetect() (bool, error) {
+	var config struct {
+		autoDetect            uint32
+		pacURL, proxy, bypass *uint16
+	}
+	ok, _, err := winHTTPGetIEConfig.Call(uintptr(unsafe.Pointer(&config)))
+	for _, value := range []*uint16{config.pacURL, config.proxy, config.bypass} {
+		if value != nil {
+			globalFree.Call(uintptr(unsafe.Pointer(value)))
+		}
+	}
+	if ok == 0 {
+		return false, err
+	}
+	return config.autoDetect != 0, nil
+}
+
+func defaultBrowserRoute(ctx context.Context, target string, autoDetect bool, resolve func(context.Context, string, string) (string, error)) (string, error) {
+	if !autoDetect {
+		return "", nil
+	}
+	proxy, err := resolve(ctx, "", target)
+	if errors.Is(err, winHTTPAutoDetectionFailed) {
+		return "", nil
+	}
+	return proxy, err
 }
 
 func resolvePAC(ctx context.Context, pacURL, target string) (string, error) {
@@ -81,10 +117,6 @@ func resolvePAC(ctx context.Context, pacURL, target string) (string, error) {
 }
 
 func winHTTPProxyForURL(pacURL, target string) (string, error) {
-	pac, err := windows.UTF16PtrFromString(pacURL)
-	if err != nil {
-		return "", err
-	}
 	u, err := windows.UTF16PtrFromString(target)
 	if err != nil {
 		return "", err
@@ -92,7 +124,10 @@ func winHTTPProxyForURL(pacURL, target string) (string, error) {
 	const (
 		noProxy      = 1
 		namedProxy   = 3
+		autoDetect   = 1
 		configPACURL = 2
+		detectDHCP   = 1
+		detectDNS    = 2
 	)
 	session, _, err := winHTTPOpen.Call(0, noProxy, 0, 0, 0)
 	if session == 0 {
@@ -107,7 +142,14 @@ func winHTTPProxyForURL(pacURL, target string) (string, error) {
 		configURL              *uint16
 		reserved               uintptr
 		reservedFlags, logon   uint32
-	}{flags: configPACURL, configURL: pac}
+	}{flags: autoDetect, autoDetectFlags: detectDHCP | detectDNS}
+	if pacURL != "" {
+		pac, err := windows.UTF16PtrFromString(pacURL)
+		if err != nil {
+			return "", err
+		}
+		options.flags, options.autoDetectFlags, options.configURL = configPACURL, 0, pac
+	}
 	var info struct {
 		accessType uint32
 		proxy      *uint16

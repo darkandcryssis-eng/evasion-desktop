@@ -3,6 +3,8 @@
 package netcheck
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25,5 +27,36 @@ func TestWindowsEvaluatesPACForInstagram(t *testing.T) {
 		if got != want || err != nil {
 			t.Fatalf("PAC result for %s: got %q, %v; want %q", target, got, err, want)
 		}
+	}
+}
+
+func TestWindowsAutodetectDoesNotAssumeDirect(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		autoDetect bool
+		proxy      string
+		err        error
+		wantErr    error
+	}{
+		{name: "disabled"},
+		{name: "no WPAD server", autoDetect: true, err: winHTTPAutoDetectionFailed},
+		{name: "WPAD timeout", autoDetect: true, err: context.DeadlineExceeded, wantErr: context.DeadlineExceeded},
+		{name: "WPAD Evasion proxy", autoDetect: true, proxy: warpProxy},
+		{name: "unsupported WPAD proxy", autoDetect: true, err: errUnknownRoute, wantErr: errUnknownRoute},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const target = "https://www.instagram.com/"
+			called := false
+			got, err := defaultBrowserRoute(context.Background(), target, tt.autoDetect, func(_ context.Context, pac, url string) (string, error) {
+				called = true
+				if pac != "" || url != target {
+					t.Fatalf("unexpected WPAD input: %q, %q", pac, url)
+				}
+				return tt.proxy, tt.err
+			})
+			if called != tt.autoDetect || got != tt.proxy || !errors.Is(err, tt.wantErr) {
+				t.Fatalf("WPAD result: called=%v, route=%q, error=%v", called, got, err)
+			}
+		})
 	}
 }
