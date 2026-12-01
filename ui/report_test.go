@@ -112,13 +112,13 @@ func TestReportPreservesMediaDeliveryWithoutRouteAddresses(t *testing.T) {
 }
 
 func TestReportIncludesOnlySafeInstagramRoute(t *testing.T) {
-	for _, route := range []string{netcheck.RouteWARP, "127.0.0.1:17657"} {
+	for _, route := range []string{netcheck.RouteEvasionProxy, "127.0.0.1:17657"} {
 		r := buildSafeReport("running", TelegramState{}, []ServiceDiagnostic{serviceView(netcheck.Result{
 			ID: netcheck.InstagramWeb.ID, Route: route, Status: "fail",
 			Steps: []netcheck.Step{{ID: "proxy", Status: "fail", Code: "proxy_timeout"}},
 		})}, nil)
 		want := netcheck.RouteUnknown
-		if route == netcheck.RouteWARP {
+		if route == netcheck.RouteEvasionProxy {
 			want = route
 		}
 		if got := r.Services[0]; got.Route != want || got.Steps[0].Stage != "proxy" || got.Steps[0].Code != "proxy_timeout" {

@@ -134,7 +134,7 @@ func check(parent context.Context, endpoint Endpoint, network probeNetwork) Resu
 		}
 		result.Route = RouteDirect
 		if proxy != "" {
-			result.Route = RouteWARP
+			result.Route = RouteEvasionProxy
 			// PAC: PROXY ...; DIRECT. Like the browser, retry directly if
 			// the local proxy cannot be reached, not if the origin fails TLS.
 			dialCtx, cancelDial := context.WithTimeout(ctx, 3*time.Second)

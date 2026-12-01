@@ -177,7 +177,7 @@ func buildSafeReport(phase string, telegram TelegramState, services []ServiceDia
 		}
 		v := reportService{Service: id, Status: allowed(s.Status, "ok", "fail"), CheckedAt: reportTime(s.CheckedAt), Steps: []reportStep{}}
 		if id == netcheck.InstagramWeb.ID && s.Route != "" {
-			v.Route = allowed(s.Route, netcheck.RouteDirect, netcheck.RouteWARP, netcheck.RouteDirectFallback, netcheck.RouteUnknown)
+			v.Route = allowed(s.Route, netcheck.RouteDirect, netcheck.RouteEvasionProxy, netcheck.RouteDirectFallback, netcheck.RouteUnknown)
 		}
 		for _, step := range s.Steps {
 			v.Steps = append(v.Steps, reportStep{Stage: allowed(step.ID, "dns", "tcp", "tls", "https", "gateway", "mtproto", "route", "proxy"), Status: allowed(step.Status, "ok", "fail"), Code: reportCode(step.Code), MS: max(0, step.MS)})

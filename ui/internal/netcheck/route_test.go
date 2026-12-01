@@ -19,7 +19,7 @@ func TestInstagramProbeUsesBrowserRoute(t *testing.T) {
 		proxyDialFails, routeFails   bool
 	}{
 		{name: "PAC DIRECT", route: RouteDirect, lastStep: "tcp_error"},
-		{name: "PAC PROXY", proxy: "proxy", route: RouteWARP, lastStep: "https_ok"},
+		{name: "PAC PROXY", proxy: "proxy", route: RouteEvasionProxy, lastStep: "https_ok"},
 		{name: "proxy unreachable", proxy: "proxy", route: RouteDirectFallback, proxyDialFails: true, lastStep: "tcp_error"},
 		{name: "PAC unavailable", route: RouteUnknown, routeFails: true, lastStep: "route_error"},
 	} {
@@ -41,7 +41,7 @@ func TestInstagramProbeUsesBrowserRoute(t *testing.T) {
 					return tt.proxy, nil
 				},
 				lookup: func(context.Context, string) ([]net.IPAddr, error) {
-					if tt.route == RouteWARP || tt.routeFails {
+					if tt.route == RouteEvasionProxy || tt.routeFails {
 						t.Error("probe attempted local DNS on a non-direct route")
 					}
 					return nil, nil

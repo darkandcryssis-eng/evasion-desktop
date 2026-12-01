@@ -12,7 +12,7 @@ import (
 
 const (
 	RouteDirect         = "direct"
-	RouteWARP           = "warp"
+	RouteEvasionProxy   = "evasion_proxy"
 	RouteDirectFallback = "direct_fallback"
 	RouteUnknown        = "unknown"
 )

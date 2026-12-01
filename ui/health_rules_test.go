@@ -71,8 +71,8 @@ func TestInstagramHealthRequiresKnownRoute(t *testing.T) {
 	if got := healthCheckFailed(failed); got != "" {
 		t.Fatalf("route selection failure counted as a bypass failure: %s", got)
 	}
-	failed.Route, failed.Steps[0] = netcheck.RouteWARP, netcheck.Step{ID: "tls", Code: "tls_timeout"}
-	if got := healthCheckFailed(failed); !strings.Contains(got, "tls_timeout") || !strings.Contains(got, netcheck.RouteWARP) {
+	failed.Route, failed.Steps[0] = netcheck.RouteEvasionProxy, netcheck.Step{ID: "tls", Code: "tls_timeout"}
+	if got := healthCheckFailed(failed); !strings.Contains(got, "tls_timeout") || !strings.Contains(got, netcheck.RouteEvasionProxy) {
 		t.Fatalf("routed failure lost stage or route: %s", got)
 	}
 }
