@@ -103,6 +103,8 @@ type EngineState struct {
 	Restarts      int    `json:"restarts"`
 	Guard         string `json:"guard"`
 	telegramCalls *reportTelegramCalls
+
+	discordProxyStats *reportDiscordProxy
 }
 
 // engineManager владеет единственным подпроцессом evasion.exe.
@@ -126,6 +128,8 @@ type engineManager struct {
 	logs          []LogLine
 	ready         chan struct{}
 	stopAsked     bool
+
+	discordProxyStats *reportDiscordProxy
 	// Сторож (supervisor.go).
 	crashedAt time.Time
 	revived   bool
@@ -246,6 +250,7 @@ func (m *engineManager) start(l layout, opts StartOptions, gameFlags ...string) 
 	m.strategies = map[string]string{}
 	m.hello = nil
 	m.telegramCalls = nil
+	m.discordProxyStats = nil
 	m.logs = nil
 	m.stopAsked = false
 	m.crashedAt = time.Time{}
@@ -419,6 +424,10 @@ func (m *engineManager) consumeLogLine(text string) {
 		m.telegramCalls = readCallDiagnostics(line.At, rec)
 		return
 	}
+	if line.Msg == "discord_proxy_diagnostics" && rec != nil {
+		m.discordProxyStats = readDiscordProxyStats(line.At, rec["hosts"])
+		return
+	}
 	m.logs = append(m.logs, line)
 	if len(m.logs) > logRingSize {
 		m.logs = m.logs[len(m.logs)-logRingSize:]
@@ -502,15 +511,16 @@ func (m *engineManager) snapshot() EngineState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	st := EngineState{
-		Phase:    m.phase,
-		Options:  m.opts,
-		Error:    m.lastErr,
-		Filter:   m.filter,
-		QuicMode: m.quicMode,
-		Discord:  m.discord,
-		Logs:     append([]LogLine(nil), m.logs...),
-		Restarts: m.restarts,
-		Guard:    m.guard,
+		Phase:             m.phase,
+		Options:           m.opts,
+		Error:             m.lastErr,
+		Filter:            m.filter,
+		QuicMode:          m.quicMode,
+		Discord:           m.discord,
+		Logs:              append([]LogLine(nil), m.logs...),
+		Restarts:          m.restarts,
+		Guard:             m.guard,
+		discordProxyStats: m.discordProxyStats,
 	}
 	if m.cmd != nil && m.cmd.Process != nil {
 		st.PID = m.cmd.Process.Pid

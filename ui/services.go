@@ -12,12 +12,13 @@ import (
 )
 
 type ServiceStep struct {
-	ID     string `json:"id"`
-	Status string `json:"status"`
-	MS     int64  `json:"ms"`
-	Code   string `json:"code"`
-	Detail string `json:"detail"`
-	Advice string `json:"advice"`
+	ID         string `json:"id"`
+	Status     string `json:"status"`
+	MS         int64  `json:"ms"`
+	Code       string `json:"code"`
+	Detail     string `json:"detail"`
+	Advice     string `json:"advice"`
+	HTTPStatus int    `json:"httpStatus,omitempty"`
 }
 type ServiceDiagnostic struct {
 	ID        string        `json:"id"`
@@ -63,7 +64,7 @@ func routeViews(routes []tgproxy.RouteStatus) []TelegramRoute {
 func serviceView(r netcheck.Result) ServiceDiagnostic {
 	out := ServiceDiagnostic{ID: r.ID, Name: r.Name, Status: r.Status, Summary: r.Summary, Advice: r.Advice, CheckedAt: r.CheckedAt, Route: r.Route, Steps: []ServiceStep{}}
 	for _, s := range r.Steps {
-		out.Steps = append(out.Steps, ServiceStep{ID: s.ID, Status: s.Status, MS: s.MS, Code: s.Code, Detail: s.Detail, Advice: s.Advice})
+		out.Steps = append(out.Steps, ServiceStep{ID: s.ID, Status: s.Status, MS: s.MS, Code: s.Code, Detail: s.Detail, Advice: s.Advice, HTTPStatus: s.HTTPStatus})
 	}
 	return out
 }
@@ -125,16 +126,46 @@ func (a *App) GetServiceDiagnostics() []ServiceDiagnostic {
 	return append([]ServiceDiagnostic{}, a.serviceResults...)
 }
 
+const discordClientDiagnostic = "discord-api-client"
+
+func (a *App) reportServiceDiagnostics() []ServiceDiagnostic {
+	a.reportMu.Lock()
+	defer a.reportMu.Unlock()
+	results := append([]ServiceDiagnostic{}, a.serviceResults...)
+	if a.discordClientResult.ID != "" {
+		results = append(results, a.discordClientResult)
+	}
+	return results
+}
+
 func (a *App) RunServiceDiagnostics() ([]ServiceDiagnostic, error) {
 	if !a.serviceMu.TryLock() {
 		return nil, errors.New("проверка уже выполняется")
 	}
 	defer a.serviceMu.Unlock()
+	return a.runServiceDiagnostics(), nil
+}
+
+func (a *App) refreshReportDiagnostics() {
+	a.serviceMu.Lock()
+	defer a.serviceMu.Unlock()
+	a.runServiceDiagnostics()
+}
+
+func (a *App) runServiceDiagnostics() []ServiceDiagnostic {
 	ctx, cancel := a.serviceContext()
 	defer cancel()
 	endpoints := []netcheck.Endpoint{netcheck.TelegramWeb, netcheck.DiscordAPI, netcheck.DiscordGateway, netcheck.InstagramWeb}
 	results := make([]ServiceDiagnostic, len(endpoints)+1)
 	var wg sync.WaitGroup
+	var discordClient ServiceDiagnostic
+	proxy, _ := a.engine.discordProxyAddress()
+	wg.Go(func() {
+		discordClient = serviceView(netcheck.CheckDiscordClient(ctx, func(ctx context.Context, target string) (netcheck.ProxyRoute, error) {
+			return discordClientRoute(ctx, proxy, target)
+		}))
+		discordClient.ID = discordClientDiagnostic
+	})
 	for i, endpoint := range endpoints {
 		wg.Add(1)
 		go func(i int, endpoint netcheck.Endpoint) {
@@ -158,6 +189,7 @@ func (a *App) RunServiceDiagnostics() ([]ServiceDiagnostic, error) {
 	wg.Wait()
 	a.reportMu.Lock()
 	a.serviceResults = results
+	a.discordClientResult = discordClient
 	a.reportMu.Unlock()
-	return results, nil
+	return results
 }

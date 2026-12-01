@@ -69,6 +69,16 @@ func browserRoute(ctx context.Context, target string) (string, error) {
 }
 
 func currentUserAutoDetect() (bool, error) {
+	config, err := currentUserProxyConfig()
+	return config.autoDetect, err
+}
+
+type windowsProxyConfig struct {
+	autoDetect          bool
+	pac, manual, bypass string
+}
+
+func currentUserProxyConfig() (windowsProxyConfig, error) {
 	var config struct {
 		autoDetect            uint32
 		pacURL, proxy, bypass *uint16
@@ -76,13 +86,13 @@ func currentUserAutoDetect() (bool, error) {
 	ok, _, err := winHTTPGetIEConfig.Call(uintptr(unsafe.Pointer(&config)))
 	for _, value := range []*uint16{config.pacURL, config.proxy, config.bypass} {
 		if value != nil {
-			globalFree.Call(uintptr(unsafe.Pointer(value)))
+			defer globalFree.Call(uintptr(unsafe.Pointer(value)))
 		}
 	}
 	if ok == 0 {
-		return false, err
+		return windowsProxyConfig{}, err
 	}
-	return config.autoDetect != 0, nil
+	return windowsProxyConfig{config.autoDetect != 0, windows.UTF16PtrToString(config.pacURL), windows.UTF16PtrToString(config.proxy), windows.UTF16PtrToString(config.bypass)}, nil
 }
 
 func defaultBrowserRoute(ctx context.Context, target string, autoDetect bool, resolve func(context.Context, string, string) (string, error)) (string, error) {
@@ -97,6 +107,10 @@ func defaultBrowserRoute(ctx context.Context, target string, autoDetect bool, re
 }
 
 func resolvePAC(ctx context.Context, pacURL, target string) (string, error) {
+	return resolveWindowsPAC(ctx, pacURL, target, winHTTPProxyForURL)
+}
+
+func resolveWindowsPAC(ctx context.Context, pacURL, target string, resolve func(string, string) (string, error)) (string, error) {
 	type result struct {
 		proxy string
 		err   error
@@ -105,7 +119,7 @@ func resolvePAC(ctx context.Context, pacURL, target string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	go func() {
-		proxy, err := winHTTPProxyForURL(pacURL, target)
+		proxy, err := resolve(pacURL, target)
 		ready <- result{proxy, err}
 	}()
 	select {
@@ -117,6 +131,18 @@ func resolvePAC(ctx context.Context, pacURL, target string) (string, error) {
 }
 
 func winHTTPProxyForURL(pacURL, target string) (string, error) {
+	raw, err := winHTTPRawProxyForURL(pacURL, target)
+	if err != nil || raw == "" {
+		return raw, err
+	}
+	first, _, _ := strings.Cut(raw, ";")
+	if strings.TrimSpace(first) == warpProxy {
+		return warpProxy, nil
+	}
+	return "", errUnknownRoute
+}
+
+func winHTTPRawProxyForURL(pacURL, target string) (string, error) {
 	u, err := windows.UTF16PtrFromString(target)
 	if err != nil {
 		return "", err
@@ -168,11 +194,8 @@ func winHTTPProxyForURL(pacURL, target string) (string, error) {
 	if info.accessType == noProxy {
 		return "", nil
 	}
-	if info.accessType == namedProxy {
-		first, _, _ := strings.Cut(windows.UTF16PtrToString(info.proxy), ";")
-		if strings.TrimSpace(first) == warpProxy {
-			return warpProxy, nil
-		}
+	if info.accessType == namedProxy && info.proxy != nil {
+		return windows.UTF16PtrToString(info.proxy), nil
 	}
 	return "", errUnknownRoute
 }

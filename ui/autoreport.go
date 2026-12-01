@@ -496,6 +496,7 @@ func (a *App) SendErrorReport() error {
 	if a.reports == nil || a.reports.endpoint == "" {
 		return errors.New("в этой сборке отправка отчётов не настроена")
 	}
+	a.refreshReportDiagnostics()
 	report := a.collectSafeReport()
 	st := a.engine.snapshot()
 	if _, err := a.reports.enqueue(autoReportPayload{Kind: reportKindManual, Summary: st.Error, Report: &report, logLines: a.reportLogLines()}, false); err != nil {

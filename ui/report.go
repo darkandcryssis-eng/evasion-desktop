@@ -21,10 +21,11 @@ import (
 var appBuild string
 
 type reportStep struct {
-	Stage  string `json:"stage"`
-	Status string `json:"status"`
-	Code   string `json:"code"`
-	MS     int64  `json:"ms"`
+	Stage      string `json:"stage"`
+	Status     string `json:"status"`
+	Code       string `json:"code"`
+	MS         int64  `json:"ms"`
+	HTTPStatus int    `json:"httpStatus,omitempty"`
 }
 type reportService struct {
 	Service   string       `json:"service"`
@@ -110,6 +111,40 @@ type reportConflicts struct {
 	Stopped []string `json:"stopped"`
 	Failed  []string `json:"failed"`
 }
+type reportDiscordProxy struct {
+	At    string                   `json:"at"`
+	Hosts []reportDiscordProxyHost `json:"hosts"`
+}
+
+type reportDiscordProxyHost struct {
+	Host        string `json:"host"`
+	Connections int64  `json:"connections"`
+	Replied     int64  `json:"replied"`
+	Unreplied   int64  `json:"unreplied"`
+}
+
+func readDiscordProxyStats(at string, raw any) *reportDiscordProxy {
+	stats := &reportDiscordProxy{At: reportTime(at)}
+	rows, _ := raw.([]any)
+	for _, host := range []string{"discord.com", "gateway.discord.gg"} {
+		for _, row := range rows {
+			values, _ := row.(map[string]any)
+			if name, _ := values["host"].(string); name != host {
+				continue
+			}
+			connections := max(0, num(values["connections"]))
+			replied := min(connections, max(0, num(values["replied"])))
+			unreplied := min(connections-replied, max(0, num(values["unreplied"])))
+			stats.Hosts = append(stats.Hosts, reportDiscordProxyHost{host, connections, replied, unreplied})
+			break
+		}
+	}
+	if len(stats.Hosts) == 0 {
+		return nil
+	}
+	return stats
+}
+
 type safeReport struct {
 	Version         string               `json:"version,omitempty"`
 	Build           string               `json:"build,omitempty"`
@@ -128,6 +163,7 @@ type safeReport struct {
 	Routes          []reportRoute        `json:"routes"`
 	Telegram        reportTraffic        `json:"telegram"`
 	TelegramCalls   *reportTelegramCalls `json:"telegramCalls,omitempty"`
+	DiscordProxy    *reportDiscordProxy  `json:"discordProxy,omitempty"`
 }
 
 func allowed(value string, values ...string) string {
@@ -156,7 +192,8 @@ func reportCode(value string) string {
 			}
 		}
 	}
-	if value == "tls_certificate" || value == "cancelled" || value == "mtproto_unavailable" {
+	if value == "tls_certificate" || value == "cancelled" || value == "mtproto_unavailable" || value == "proxy_eof" ||
+		value == "discord_not_running" || value == "discord_unsupported" {
 		return value
 	}
 	if len(value) == 8 && value[:5] == "http_" {
@@ -171,7 +208,7 @@ func reportCode(value string) string {
 func buildSafeReport(phase string, telegram TelegramState, services []ServiceDiagnostic, routes []TelegramRoute, drivers ...driverDiagnostic) safeReport {
 	r := safeReport{Schema: 1, GeneratedAt: time.Now().UTC().Format(time.RFC3339Nano), Platform: runtime.GOOS + "/" + runtime.GOARCH, EnginePhase: allowed(phase, "stopped", "starting", "running", "stopping", "failed"), Services: []reportService{}, Routes: []reportRoute{}, Telegram: reportTraffic{Running: telegram.Running, Active: telegram.Active, Connections: telegram.Connections, BytesUp: telegram.BytesUp, BytesDown: telegram.BytesDown, Failures: telegram.Failures, Switches: telegram.Switches, Rejected: telegram.Rejected, Speeds: []SpeedSample{}}}
 	for _, s := range services {
-		id := allowed(s.ID, "telegram", "telegram-web", "discord-api", "discord-gateway", "instagram-web")
+		id := allowed(s.ID, "telegram", "telegram-web", "discord-api", "discord-gateway", "instagram-web", discordClientDiagnostic)
 		if id == "unknown" {
 			continue
 		}
@@ -179,8 +216,18 @@ func buildSafeReport(phase string, telegram TelegramState, services []ServiceDia
 		if id == netcheck.InstagramWeb.ID && s.Route != "" {
 			v.Route = allowed(s.Route, netcheck.RouteDirect, netcheck.RouteEvasionProxy, netcheck.RouteDirectFallback, netcheck.RouteUnknown)
 		}
+		switch id {
+		case netcheck.DiscordAPI.ID:
+			v.Route = netcheck.RouteDirect
+		case discordClientDiagnostic:
+			v.Route = allowed(s.Route, netcheck.RouteDirect, netcheck.RouteEvasionProxy, netcheck.RouteSystemProxy, netcheck.RouteUnknown)
+		}
 		for _, step := range s.Steps {
-			v.Steps = append(v.Steps, reportStep{Stage: allowed(step.ID, "dns", "tcp", "tls", "https", "gateway", "mtproto", "route", "proxy"), Status: allowed(step.Status, "ok", "fail"), Code: reportCode(step.Code), MS: max(0, step.MS)})
+			stage := allowed(step.ID, "dns", "tcp", "tls", "https", "gateway", "mtproto", "route", "proxy")
+			v.Steps = append(v.Steps, reportStep{Stage: stage, Status: allowed(step.Status, "ok", "fail"), Code: reportCode(step.Code), MS: max(0, step.MS)})
+			if (id == netcheck.DiscordAPI.ID || id == discordClientDiagnostic) && (stage == "https" || stage == "proxy") && step.HTTPStatus >= 100 && step.HTTPStatus <= 599 {
+				v.Steps[len(v.Steps)-1].HTTPStatus = step.HTTPStatus
+			}
 		}
 		r.Services = append(r.Services, v)
 	}
@@ -329,12 +376,7 @@ func (a *App) ExportDiagnosticReport() (string, error) {
 	if filepath.Ext(path) == "" {
 		path += ".json"
 	}
-	engine := a.engine.snapshot()
-	// Без проверки связи в отчёте нет данных о Discord: при работающем обходе
-	// запускаем её сами.
-	if engine.Phase == phaseRunning && len(a.GetServiceDiagnostics()) == 0 {
-		_, _ = a.RunServiceDiagnostics()
-	}
+	a.refreshReportDiagnostics()
 	report := a.collectSafeReport()
 	if err := writeReport(path, report); err != nil {
 		return "", fmt.Errorf("не удалось сохранить отчёт: %w", err)
@@ -346,12 +388,13 @@ func (a *App) ExportDiagnosticReport() (string, error) {
 // не проверяя заново. Его же получают разработчики при автоотправке.
 func (a *App) collectSafeReport() safeReport {
 	engine := a.engine.snapshot()
-	report := buildSafeReport(string(engine.Phase), a.GetTelegramState(), a.GetServiceDiagnostics(), a.GetTelegramRoutes(), a.driverDiagnostic())
+	report := buildSafeReport(string(engine.Phase), a.GetTelegramState(), a.reportServiceDiagnostics(), a.GetTelegramRoutes(), a.driverDiagnostic())
 	report.Version = safeVersion(appVersion)
 	report.Build = currentBuild()
 	report.Elevated, _ = isElevated()
 	report.Engine = safeEngineReport(engine)
 	report.TelegramCalls = engine.telegramCalls
+	report.DiscordProxy = engine.discordProxyStats
 	a.settingsMu.Lock()
 	report.PreviousUnclean = a.previousUnclean
 	report.Conflicts = safeConflicts(a.conflicts)
