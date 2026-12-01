@@ -17,6 +17,7 @@ const (
 	updateReadyFlag      = "--update-ready="
 	updateRolledBackFlag = "--update-rolled-back"
 	updateDirPrefix      = ".evasion-update-"
+	updateVerifiedSuffix = ".verified"
 	updateWindowTimeout  = 60 * time.Second
 )
 
@@ -145,7 +146,18 @@ func watchUpdatedCopy(old string, args []string) error {
 }
 
 func finishWatchedUpdate(old, exe string, args []string, failure error, launch func(string, ...string) error) error {
-	if failure == nil || errors.Is(failure, errUpdateUnconfirmed) {
+	if failure == nil {
+		if err := os.Remove(old); err != nil && !errors.Is(err, os.ErrNotExist) {
+			// Windows can keep this watcher's executable locked until exit.
+			marker, err := os.OpenFile(old+updateVerifiedSuffix, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			if err != nil {
+				return err
+			}
+			return marker.Close()
+		}
+		return nil
+	}
+	if errors.Is(failure, errUpdateUnconfirmed) {
 		return failure
 	}
 	if err := os.Rename(old, exe); err != nil {
@@ -153,6 +165,20 @@ func finishWatchedUpdate(old, exe string, args []string, failure error, launch f
 	}
 	args = append([]string{updateRolledBackFlag}, args...)
 	return errors.Join(failure, launch(exe, args...))
+}
+
+func cleanVerifiedUpdateBackup(exe string) {
+	if exe == "" {
+		return
+	}
+	old := exe + ".old"
+	marker := old + updateVerifiedSuffix
+	if info, err := os.Lstat(marker); err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	if err := os.Remove(old); err == nil || errors.Is(err, os.ErrNotExist) {
+		_ = os.Remove(marker)
+	}
 }
 
 func (a *App) ConfirmUpdateWindowReady() {

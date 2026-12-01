@@ -72,6 +72,10 @@ func TestUpdateInstallReplacesExecutable(t *testing.T) {
 	if err := os.WriteFile(exe, []byte("old build"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	marker := exe + ".old" + updateVerifiedSuffix
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	var launched []string
 	u := testUpdater(t, srv, exe, &launched)
 
@@ -87,6 +91,9 @@ func TestUpdateInstallReplacesExecutable(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(exe + ".old"); string(b) != "old build" {
 		t.Fatalf("old = %q", b)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("new backup inherited a previous verification marker: %v", err)
 	}
 	if len(launched) != 5 || launched[0] != exe+".old" || launched[1] != updateWatchFlag ||
 		!strings.HasPrefix(launched[2], updatedFromFlag) || updateReadyDir(exe, launched[3:], "0.1.2") == "" || launched[4] != resumeFlag+"x" {
@@ -249,6 +256,34 @@ func TestUpdateFallbackKeepsBackupWhenExitWasForwarded(t *testing.T) {
 	for path, want := range map[string]string{exe: "new build", old: "old build"} {
 		if b, err := os.ReadFile(path); err != nil || string(b) != want {
 			t.Errorf("%s = %q (%v), want %q", path, b, err, want)
+		}
+	}
+}
+
+func TestVerifiedUpdateBackupIsRemovedWhenUnlocked(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "Evasion.exe")
+	old := exe + ".old"
+	if err := os.Mkdir(old, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(old, "busy")
+	if err := os.WriteFile(locked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cleanVerifiedUpdateBackup(exe)
+	if _, err := os.Stat(old); err != nil {
+		t.Fatalf("unverified backup removed: %v", err)
+	}
+	if err := finishWatchedUpdate(old, exe, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(locked); err != nil {
+		t.Fatal(err)
+	}
+	cleanVerifiedUpdateBackup(exe)
+	for _, p := range []string{old, old + updateVerifiedSuffix} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s remains: %v", p, err)
 		}
 	}
 }

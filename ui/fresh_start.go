@@ -73,6 +73,7 @@ func cleanStartupData(dir, version, exe string, args []string) bool {
 			}
 		}
 	}
+	cleanVerifiedUpdateBackup(exe)
 	return cleanDataAfterUpdate(dir, version, exe)
 }
 
@@ -126,5 +127,5 @@ func isInstalledExecutable(dir, name, exe string) bool {
 	if runtime.GOOS == "windows" {
 		p, exe = strings.ToLower(p), strings.ToLower(exe)
 	}
-	return p == exe || p == exe+".old" || p == exe+".new"
+	return p == exe || p == exe+".old" || p == exe+".new" || p == exe+".old"+updateVerifiedSuffix
 }

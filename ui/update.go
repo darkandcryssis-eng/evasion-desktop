@@ -386,6 +386,9 @@ func (u *updater) replace(ctx context.Context, tag string, relaunchArgs []string
 	if err := u.download(ctx, tag, fresh); err != nil {
 		return fmt.Errorf("не удалось скачать обновление: %w", err)
 	}
+	if err := os.Remove(old + updateVerifiedSuffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	if err := os.Remove(old); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
