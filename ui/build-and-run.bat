@@ -20,8 +20,8 @@ set "WINDIVERT_VER=2.2.2"
 set "WINDIVERT_DLL_SHA=c1e060ee19444a259b2162f8af0f3fe8c4428a1c6f694dce20de194ac8d7d9a2"
 set "WINDIVERT_SYS_SHA=8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2"
 
-REM --- Версия тулчейна Go: подсказка, какую тащить, если локальной нет ---
-set "GOTOOLCHAIN=go1.27.2"
+REM --- Go сам выберет тулчейн по go.mod ---
+set "GOTOOLCHAIN=auto"
 
 where go >nul 2>&1 || (echo [ошибка] Go не найден в PATH. Установите https://go.dev/dl/ & pause & exit /b 1)
 where node >nul 2>&1 || (echo [ошибка] Node.js не найден в PATH. Установите https://nodejs.org/ & pause & exit /b 1)

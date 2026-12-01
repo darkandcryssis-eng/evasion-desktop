@@ -39,10 +39,8 @@ if not exist "examples\config.json" (
 
 REM --- Сборка evasion.exe ---
 REM  Всегда собираем свежий бинарник, если найден go: после git pull легко
-REM  остаться на устаревшей версии. Версия тулчейна задаётся в go.mod
-REM  (toolchain go1.27.2) — переменная ниже только подсказывает, какую именно
-REM  тащить, если локального нет.
-set "GOTOOLCHAIN=go1.27.2"
+REM  остаться на устаревшей версии. Go сам выберет тулчейн по go.mod.
+set "GOTOOLCHAIN=auto"
 where go >nul 2>&1
 if %errorlevel% equ 0 goto :do_build
 echo [movok] go не найден в PATH — беру существующий evasion.exe.

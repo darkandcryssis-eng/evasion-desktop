@@ -24,7 +24,7 @@ rem когда главная страница лечится по TCP, а ме�
 set "QUIC=%~2"
 set "QUICARG="
 if not "%QUIC%"=="" set "QUICARG=--quic %QUIC%"
-set "GOTOOLCHAIN=go1.27.2"
+set "GOTOOLCHAIN=auto"
 
 echo === Сборка evasion.exe ===
 go build -o evasion.exe .\cmd\evasion

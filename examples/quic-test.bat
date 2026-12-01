@@ -18,7 +18,7 @@ pushd "%~dp0.."
 
 set "MODE=%~1"
 if "%MODE%"=="" set "MODE=desync"
-set "GOTOOLCHAIN=go1.27.2"
+set "GOTOOLCHAIN=auto"
 
 echo === Сборка evasion.exe ===
 go build -o evasion.exe .\cmd\evasion

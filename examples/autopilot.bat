@@ -22,7 +22,7 @@ rem  В другом окне в любой момент:  evasion.exe status
 rem ============================================================
 setlocal
 pushd "%~dp0.."
-set "GOTOOLCHAIN=go1.27.2"
+set "GOTOOLCHAIN=auto"
 
 echo === Сборка evasion.exe ===
 go build -o evasion.exe .\cmd\evasion

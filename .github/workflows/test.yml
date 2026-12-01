@@ -73,6 +73,52 @@ jobs:
           npm test
           npm run build
 
+  windows-cross-build:
+    runs-on: ubuntu-latest
+    env:
+      WINDIVERT_VER: 2.2.2
+      WINDIVERT_DLL_SHA: c1e060ee19444a259b2162f8af0f3fe8c4428a1c6f694dce20de194ac8d7d9a2
+      WINDIVERT_SYS_SHA: 8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ui/go.mod
+          cache-dependency-path: |
+            go.sum
+            ui/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Prepare Windows payload
+        run: |
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o ui/payload/evasion.exe ./cmd/evasion
+          cp examples/config.json ui/payload/config.json
+
+          name="WinDivert-$WINDIVERT_VER-A"
+          curl -fsSL -o "$RUNNER_TEMP/wd.zip" "https://github.com/basil00/WinDivert/releases/download/v$WINDIVERT_VER/$name.zip"
+          unzip -q "$RUNNER_TEMP/wd.zip" -d "$RUNNER_TEMP"
+          src="$RUNNER_TEMP/$name"
+          echo "$WINDIVERT_DLL_SHA *$src/x64/WinDivert.dll" | sha256sum -c -
+          echo "$WINDIVERT_SYS_SHA *$src/x64/WinDivert64.sys" | sha256sum -c -
+          cp "$src/x64/WinDivert.dll" "$src/x64/WinDivert64.sys" ui/payload/
+          cp "$src/LICENSE" ui/payload/WinDivert-LICENSE.txt
+
+      - name: Build Windows x64 executable
+        working-directory: ui
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          wails_version=$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2)
+          go install "github.com/wailsapp/wails/v2/cmd/wails@$wails_version"
+          mkdir -p frontend/dist && echo '<!doctype html>' > frontend/dist/index.html
+          cp assets/tray.ico build/windows/icon.ico
+          wails build -platform windows/amd64 -m -nosyncgomod -trimpath
+          file build/bin/Evasion.exe | grep -E 'PE32\+.*x86-64'
+
   report-relay:
     runs-on: ubuntu-latest
     steps:
