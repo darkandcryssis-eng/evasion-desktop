@@ -10,7 +10,10 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/albion"
@@ -47,11 +50,18 @@ func albionWatchCommand(ctx context.Context, args []string) error {
 		case <-time.After(time.Second):
 		}
 	}
-	o := gamefilter.Options{Mode: "auto", Protocol: "both", Executables: images}
-	if err := o.Validate(); err != nil {
+	var owners atomic.Pointer[gamefilter.Owners]
+	selectClients := func(list []string) error {
+		o := gamefilter.Options{Mode: "auto", Protocol: "both", Executables: list}
+		if err := o.Validate(); err != nil {
+			return err
+		}
+		owners.Store(gamefilter.NewOwners(o))
+		return nil
+	}
+	if err := selectClients(images); err != nil {
 		return err
 	}
-	owners := gamefilter.NewOwners(o)
 
 	handle, err := windivert.Observe(albionWatchFilter)
 	if err != nil {
@@ -64,7 +74,29 @@ func albionWatchCommand(ctx context.Context, args []string) error {
 	defer cancel()
 	defer context.AfterFunc(watchCtx, closeHandle)()
 
-	watcher := albion.NewWatcher(owners.Owns, albionRegionAddrs(ctx))
+	// Загрузчик BattlEye стартует раньше самой игры, поэтому список процессов
+	// клиента пополняется всё время наблюдения.
+	var clientsMu sync.Mutex
+	if len(exes) == 0 {
+		go func() {
+			for {
+				select {
+				case <-watchCtx.Done():
+					return
+				case <-time.After(500 * time.Millisecond):
+				}
+				clientsMu.Lock()
+				merged := mergeImages(images, gamefilter.RunningImages(albion.ClientExecutables()...))
+				if len(merged) > len(images) && selectClients(merged) == nil {
+					fmt.Fprintln(os.Stderr, "Найден процесс клиента:", merged[len(merged)-1])
+					images = merged
+				}
+				clientsMu.Unlock()
+			}
+		}()
+	}
+	owns := func(protocol string, port uint16) bool { return owners.Load().Owns(protocol, port) }
+	watcher := albion.NewWatcher(owns, albionRegionAddrs(ctx))
 	fmt.Fprintf(os.Stderr, "Клиент найден, наблюдаю %s. Ctrl-C — закончить и показать итог.\n", *duration)
 	for {
 		pkt, err := handle.Recv()
@@ -79,6 +111,8 @@ func albionWatchCommand(ctx context.Context, args []string) error {
 	}
 
 	flows := watcher.Flows()
+	clientsMu.Lock()
+	defer clientsMu.Unlock()
 	if *jsonOut {
 		return json.NewEncoder(os.Stdout).Encode(struct {
 			At      string        `json:"at"`
@@ -88,6 +122,16 @@ func albionWatchCommand(ctx context.Context, args []string) error {
 	}
 	printAlbionWatch(os.Stdout, flows)
 	return nil
+}
+
+func mergeImages(known, found []string) []string {
+	out := append([]string{}, known...)
+	for _, image := range found {
+		if !slices.ContainsFunc(out, func(k string) bool { return strings.EqualFold(k, image) }) {
+			out = append(out, image)
+		}
+	}
+	return out
 }
 
 // albionRegionAddrs сопоставляет адреса серверов входа с регионами.
