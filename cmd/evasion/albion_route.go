@@ -68,7 +68,7 @@ func albionRouteCommand(ctx context.Context, args []string) error {
 // runAlbionRoute ждёт клиент Albion и ведёт его маршрут, пока жив ctx. Его же
 // запускает основной обход: игроку не нужна отдельная команда.
 func runAlbionRoute(ctx context.Context, dir string, exes []string, logger *slog.Logger) error {
-	lock, err := enginelock.Acquire(enginelock.Options{Path: filepath.Join(dir, albionRouteLock), Filter: "albion-route"})
+	lock, err := acquireStateLock(dir, albionRouteLock, "albion-route", 0)
 	if err != nil {
 		return err
 	}

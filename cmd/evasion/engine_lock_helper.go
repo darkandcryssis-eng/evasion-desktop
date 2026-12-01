@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strconv"
 
@@ -18,13 +17,8 @@ import (
 // Возвращает *enginelock.Lock, который вызывающий обязан Release через defer.
 // На конфликте — ошибка с указанием, какой PID уже держит фильтр, и подсказкой
 // про `evasion cleanup`.
-func acquireEngineLock(filter string) (*enginelock.Lock, error) {
-	path := filepath.Join(defaultStateDir, "engine.lock")
-	lock, err := enginelock.Acquire(enginelock.Options{
-		Path:    path,
-		Filter:  filter,
-		SelfPID: enginePID(),
-	})
+func acquireEngineLock(filter string) (stateLocks, error) {
+	lock, err := acquireStateLock(defaultStateDir, "engine.lock", filter, enginePID())
 	if err != nil {
 		if errors.Is(err, enginelock.ErrConflict) {
 			return nil, fmt.Errorf(
