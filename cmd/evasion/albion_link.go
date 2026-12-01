@@ -9,7 +9,10 @@ import (
 )
 
 const (
-	albionReplayWindow = 3 * time.Second // сколько живёт пакет без ответа в буфере
+	// albionReplayWindow — сколько живёт пакет без ответа в буфере. Больше
+	// времени обнаружения срыва (около 4,5 с) и быстрого подъёма туннеля:
+	// иначе пакет, с которого началось молчание, до нового туннеля не дожил бы.
+	albionReplayWindow = 10 * time.Second
 	albionReplayLimit  = 96              // пакетов без ответа на один поток
 	albionInboundQueue = 512
 )
