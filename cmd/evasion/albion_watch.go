@@ -50,13 +50,17 @@ func albionWatchCommand(ctx context.Context, args []string) error {
 		case <-time.After(time.Second):
 		}
 	}
-	var owners atomic.Pointer[gamefilter.Owners]
+	// Каждая находка получает свой Owners и остаётся до конца наблюдения:
+	// он помнит потомков лаунчера, который уже завершился.
+	var owners atomic.Pointer[[]*gamefilter.Owners]
+	owners.Store(&[]*gamefilter.Owners{})
 	selectClients := func(list []string) error {
 		o := gamefilter.Options{Mode: "auto", Protocol: "both", Executables: list}
 		if err := o.Validate(); err != nil {
 			return err
 		}
-		owners.Store(gamefilter.NewOwners(o))
+		next := append(append([]*gamefilter.Owners{}, *owners.Load()...), gamefilter.NewOwners(o))
+		owners.Store(&next)
 		return nil
 	}
 	if err := selectClients(images); err != nil {
@@ -87,7 +91,7 @@ func albionWatchCommand(ctx context.Context, args []string) error {
 				}
 				clientsMu.Lock()
 				merged := mergeImages(images, gamefilter.RunningImages(albion.ClientExecutables()...))
-				if len(merged) > len(images) && selectClients(merged) == nil {
+				if len(merged) > len(images) && selectClients(merged[len(images):]) == nil {
 					fmt.Fprintln(os.Stderr, "Найден процесс клиента:", merged[len(merged)-1])
 					images = merged
 				}
@@ -95,7 +99,9 @@ func albionWatchCommand(ctx context.Context, args []string) error {
 			}
 		}()
 	}
-	owns := func(protocol string, port uint16) bool { return owners.Load().Owns(protocol, port) }
+	owns := func(protocol string, port uint16) bool {
+		return slices.ContainsFunc(*owners.Load(), func(o *gamefilter.Owners) bool { return o.Owns(protocol, port) })
+	}
 	watcher := albion.NewWatcher(owns, albionRegionAddrs(ctx))
 	fmt.Fprintf(os.Stderr, "Клиент найден, наблюдаю %s. Ctrl-C — закончить и показать итог.\n", *duration)
 	for {
