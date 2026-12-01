@@ -264,7 +264,7 @@ export class Boundary extends Component<{ children: ReactNode; resetKey?: string
       <div className="page-body">
         <section className="glass card">
           <header className="card-head"><span className="kicker">Раздел не загрузился</span></header>
-          <p className="lead">Что-то пошло не так при отрисовке.</p>
+          <p className="lead">Не удалось открыть раздел</p>
           <p className="note note--warn"><span className="mono">{this.state.error}</span></p>
           <div className="inline"><button type="button" className="btn btn--solid" onClick={() => this.setState({ error: "" })}><span>Повторить</span></button></div>
         </section>

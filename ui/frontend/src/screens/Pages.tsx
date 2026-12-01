@@ -22,15 +22,10 @@ const isMac = navigator.userAgent.includes("Mac");
 /* ═════════════ Сервисы ═════════════ */
 const RU_ZONES = [".ru", ".рф", ".su", ".москва", "yandex", "vk", "mail.ru", "sber", "gosuslugi", "tbank", "ozon", "wildberries", "avito", "rutube", "kinopoisk"];
 
-const plural = (n: number, one: string, few: string, many: string) => {
-  const d = n % 10, h = n % 100;
-  return `${n} ${d === 1 && h !== 11 ? one : d >= 2 && d <= 4 && (h < 12 || h > 14) ? few : many}`;
-};
-
 // Группы конфига собираются в сервисы: у Discord их пять, у остальных по одной.
 type ServiceKey = "discord" | "youtube" | "instagram" | "telegram" | "other";
 type Service = { id: string; kind: ServiceKey; name: string; note: string; groups: TargetGroup[] };
-const discordParts: Record<string, string> = { discord_web: "Сайт и приложение", discord_gateway: "Шлюз", discord_voice: "Голос", discord_cdn: "Файлы", discord_updates: "Обновления" };
+const discordParts: Record<string, string> = { discord_web: "Сайт и приложение", discord_gateway: "Соединение", discord_voice: "Звонки", discord_cdn: "Файлы", discord_updates: "Обновления" };
 const serviceKinds: { kind: ServiceKey; test: RegExp; name: string; note: string }[] = [
   { kind: "discord", test: /^discord/, name: "Discord", note: "" },
   { kind: "youtube", test: /^(video|youtube)/, name: "YouTube", note: "Видео, превью, комментарии" },
@@ -81,7 +76,7 @@ function PartGlyph({ name }: { name: string }) {
 
 // Все группы списка идут через обход, пока он включён: точка показывает именно это.
 // Стратегию движок сообщает не в каждом режиме, поэтому она только в подсказке.
-const groupTip = (g: TargetGroup, on: boolean) => (!on ? "Обход выключен" : g.active ? `Обход включён · стратегия ${g.active}` : "Обход включён");
+const groupTip = (g: TargetGroup, on: boolean) => `${!on ? "Обход выключен" : g.active ? `Обход включён · стратегия ${g.active}` : "Обход включён"}\n${g.domains.join(", ")}`;
 
 // Записи списка IP для плитки: без комментариев, в том виде, как их ввели.
 const ipEntries = (text: string) => text.split("\n").map((l) => l.replace(/#.*/, "")).flatMap((l) => l.split(/[,;\s]+/)).filter(Boolean);
@@ -103,7 +98,7 @@ export function ServicesScreen({ state, onOpen }: { state: AppState | null; onOp
   const entries = ipEntries(ips?.text ?? "");
   return (
     <div className="page-body svc">
-      <PageHead kicker="Прямое подключение" title="Сервисы" />
+      <PageHead title="Сервисы" />
       {targets.error && <Note tone="warn" icon="alert">{targets.error}</Note>}
       {editing ? <CustomIPEditor running={running} initial={ips} onClose={(v) => { if (v) setIPs(v); setEditing(false); }} /> : (
         <div className="svcgrid">
@@ -111,14 +106,13 @@ export function ServicesScreen({ state, onOpen }: { state: AppState | null; onOp
             <article className="svccard svccard--big">
               <header className="svccard__head">
                 <ServiceMark kind="discord" big />
-                <div><strong>Discord</strong><small>{plural(discord.groups.length, "группа", "группы", "групп")}</small></div>
+                <div><strong>Discord</strong></div>
               </header>
               <ul className="svcparts">
                 {discord.groups.map((g) => (
                   <li key={g.name} data-tip={groupTip(g, live)}>
                     <PartGlyph name={g.name} />
                     <span>{discordParts[g.name] ?? g.name}</span>
-                    <small className="mono">{g.domains[0]}</small>
                     <i className={live ? "svc-dot svc-dot--on" : "svc-dot"} />
                   </li>
                 ))}
@@ -130,14 +124,14 @@ export function ServicesScreen({ state, onOpen }: { state: AppState | null; onOp
             return (
               <article className="svccard" key={x.id} data-tip={!live ? "Обход выключен" : strategy ? `Обход включён · стратегия ${strategy}` : "Обход включён"}>
                 <div className="svccard__top"><ServiceMark kind={x.kind} /><i className={live ? "svc-dot svc-dot--on" : "svc-dot"} /></div>
-                <div className="svccard__name"><strong>{x.name}</strong><small>{x.note}</small></div>
+                <div className="svccard__name"><strong>{x.name}</strong>{x.kind === "other" && <small>{x.note}</small>}</div>
               </article>
             );
           })}
           {!hasTelegram && (
             <button type="button" className="svccard" onClick={() => onOpen?.("telegram")} data-tip={telegram?.running ? "Встроенный прокси включён" : "Встроенный прокси выключен"}>
               <div className="svccard__top"><ServiceMark kind="telegram" /><i className={telegram?.phase === "online" ? "svc-dot svc-dot--on" : "svc-dot"} /></div>
-              <div className="svccard__name"><strong>Telegram</strong><small>Сообщения, медиа, звонки</small></div>
+              <div className="svccard__name"><strong>Telegram</strong></div>
             </button>
           )}
           <article className="svccard svccard--lumen">
@@ -146,16 +140,16 @@ export function ServicesScreen({ state, onOpen }: { state: AppState | null; onOp
             <div className="svccard__name">
               {entries.length > 0 && <div className="ipchips">{entries.slice(0, 3).map((e) => <span key={e} className="mono">{e}</span>)}{entries.length > 3 && <span>+{entries.length - 3}</span>}</div>}
               <div className="svccard__foot">
-                <small>{ipError || (entries.length ? "Игры и программы · TCP и UDP" : "Для игр и сервисов, которые блокируют по адресу")}</small>
+                <small>{ipError || "Для игр и приложений"}</small>
                 <button type="button" className="lumen-btn" disabled={!ips} onClick={() => setEditing(true)}>{entries.length ? "Изменить" : "Добавить"}</button>
               </div>
             </div>
           </article>
         </div>
       )}
-      <div className="svc-guard">
+      <div className="svc-guard" data-tip={`Банки, Госуслуги, Яндекс, VK и зоны ${RU_ZONES.slice(0, 3).join(", ")} исключены заранее${removed.length ? `. Из config.json убрано: ${removed.join(", ")}` : ""}`}>
         <Icon name="shield" size={15} />
-        <span><b>Российские сервисы не затрагиваются</b> — банки, Госуслуги, Яндекс, VK и зоны {RU_ZONES.slice(0, 3).join(", ")} исключены заранее{removed.length > 0 && <>. Из вашего config.json убрано: {removed.join(", ")}</>}</span>
+        <span>Российские сервисы — без обхода</span>
       </div>
     </div>
   );
@@ -179,10 +173,10 @@ function CustomIPEditor({ running, initial, onClose }: { running: boolean; initi
   return (
     <Glass className="card ipeditor">
       <header className="card-head"><span className="kicker">Свои IP-адреса</span>{initial?.count ? <Badge tone="accent">Записей: {initial.count}</Badge> : null}</header>
-      <p className="ipeditor__hint">По одному адресу или подсети на строку: <span className="mono">203.0.113.7</span> или <span className="mono">203.0.113.0/24</span>. Обход работает для всего, что идёт к этим адресам, — сайтов, игр и программ, по TCP и UDP на любых портах.</p>
+      <p className="ipeditor__hint">По одному IP-адресу или подсети на строку: <span className="mono">203.0.113.7</span> или <span className="mono">203.0.113.0/24</span></p>
       <textarea className="field field--area mono" aria-label="Свои IP-адреса и подсети" spellCheck={false} rows={9} value={text} disabled={busy} autoFocus
         placeholder={"# комментарий\n203.0.113.7\n203.0.113.0/24\n2001:db8::/48"} onChange={(e) => { setText(e.target.value); setError(""); }} />
-      {error ? <Note tone="warn" icon="alert">{error}</Note> : running && <Note icon="info">Новый список начнёт действовать после переподключения.</Note>}
+      {error ? <Note tone="warn" icon="alert">{error}</Note> : running && <Note icon="info">Переподключитесь, чтобы применить список</Note>}
       <div className="inline">
         <Button kind="solid" disabled={busy || text === (initial?.text ?? "")} onClick={() => void save()}>{busy ? "Сохраняем…" : "Сохранить"}</Button>
         <Button kind="ghost" disabled={busy} onClick={() => onClose()}>Отмена</Button>
@@ -194,7 +188,7 @@ function CustomIPEditor({ running, initial, onClose }: { running: boolean; initi
 /* ═════════════ Игры ═════════════ */
 const gameDefaults: GameFilterSettings = { adaptive: true, mode: "auto", protocol: "both", executables: [], onDemand: true };
 const gameModes = [
-  { id: "auto", label: "Авто", hint: "Evasion сам усиливает обработку, если игра не отвечает" },
+  { id: "auto", label: "Авто", hint: "Усиливать обход, если игра не отвечает" },
   { id: "gentle", label: "Мягко", hint: "Минимальное вмешательство" },
   { id: "balanced", label: "Средне", hint: "Перекрытие первого пакета" },
   { id: "strong", label: "Сильно", hint: "Ложный пакет + перекрытие" },
@@ -237,34 +231,34 @@ export function GamesScreen({ onNavigate }: { onNavigate: (p: Page) => void }) {
 
   return (
     <div className="page-body">
-      <PageHead kicker="Отдельные правила" title="Игры" note="Добавьте игру, чтобы включать обход только для неё, пока она запущена."
+      <PageHead title="Игры" note="Обход только для выбранных игр"
         action={<Badge tone={active ? "success" : armed ? "accent" : "neutral"} pulse={on}>{status}</Badge>} />
       <Glass className="launch" aria-busy={busy}>
         <div className={`launch__pulse${on ? " launch__pulse--on" : ""}`} aria-hidden="true"><i /><i /><i /><Icon name="game" size={20} /></div>
-        <div className="launch__text"><strong>{on ? (active ? "Игровой обход работает" : "Готов — включится вместе с игрой") : "Игровой обход выключен"}</strong>
-          <small>{settings.onDemand ? "Фильтр поднимается при запуске выбранной игры и снимается после выхода" : "Фильтр работает постоянно, пока включён"}</small></div>
+        <div className="launch__text"><strong>{on ? (active ? "Обход включён" : "Ждём запуска игры") : "Обход выключен"}</strong>
+          <small>{settings.onDemand ? "Включается с игрой, выключается после выхода" : "Работает до выключения"}</small></div>
         <Button kind={on ? "soft" : "solid"} icon="power" disabled={!view || busy || (!on && !anyGame)} onClick={() => void toggle()}>{busy ? "Подождите…" : on ? "Выключить" : "Включить"}</Button>
       </Glass>
-      {shown && <Note tone="warn" icon="alert">{shown}{shown.toLowerCase().includes("windivert") && <> <button type="button" className="link" onClick={() => onNavigate("diagnostics")}>Диагностика драйвера</button></>}</Note>}
+      {shown && <Note tone="warn" icon="alert">{shown}{shown.toLowerCase().includes("windivert") && <> <button type="button" className="link" onClick={() => onNavigate("diagnostics")}>Проверить драйвер</button></>}</Note>}
 
       <Glass className="card">
-        <header className="card-head"><span className="kicker">Какие игры обрабатывать</span></header>
-        {!anyGame && <Note icon="info">Игр пока нет. Добавьте .exe игры или её лаунчера — игры, запущенные из лаунчера, обрабатываются вместе с ним.</Note>}
+        <header className="card-head"><span className="kicker">Выбранные игры</span></header>
+        {!anyGame && <Note icon="info">Добавьте .exe игры или лаунчера. Обход затронет и запущенные из него игры.</Note>}
         {settings.executables.map((path) => (
           <Row key={path} title={fileName(path)} note={<span className="path">{path}</span>}><Button kind="ghost" icon="trash" aria-label={`Убрать ${fileName(path)}`} disabled={busy} onClick={() => void persist({ executables: settings.executables.filter((p) => p !== path) }, on)} /></Row>
         ))}
-        <div className="card__foot"><Button icon="plus" disabled={!view || busy || settings.executables.length >= 16} onClick={() => void add()}>Добавить игру (.exe)</Button><small>Браузеры, лаунчеры магазинов и системные программы добавить нельзя.</small></div>
+        <div className="card__foot"><Button icon="plus" disabled={!view || busy || settings.executables.length >= 16} onClick={() => void add()}>Добавить игру</Button><small>Без браузеров, магазинов и системных программ</small></div>
       </Glass>
 
       <Glass className="card">
-        <header className="card-head"><span className="kicker">Как обрабатывать</span></header>
-        <Row title="Включать только вместе с игрой" note="Пока выбранная игра не запущена, перехват не стоит вовсе — нулевое влияние на другие игры и пинг."><Toggle label="Включать только вместе с игрой" checked={!!settings.onDemand} disabled={!view || busy} onChange={(v) => void persist({ onDemand: v }, on)} /></Row>
-        <Row title="Сила обработки" note={gameModes.find((m) => m.id === settings.mode)?.hint}><Segmented label="Сила обработки" value={settings.mode} options={gameModes} disabled={!view || busy} onChange={(mode) => void persist({ mode }, on)} /></Row>
+        <header className="card-head"><span className="kicker">Параметры обхода</span></header>
+        <Row title="Только пока игра запущена" note="После выхода обход выключается"><Toggle label="Только пока игра запущена" checked={!!settings.onDemand} disabled={!view || busy} onChange={(v) => void persist({ onDemand: v }, on)} /></Row>
+        <Row title="Сила обхода" note={gameModes.find((m) => m.id === settings.mode)?.hint}><Segmented label="Сила обхода" value={settings.mode} options={gameModes} disabled={!view || busy} onChange={(mode) => void persist({ mode }, on)} /></Row>
         <Row title="Тип соединения"><Segmented label="Игровые протоколы" value={settings.protocol} options={protocols} disabled={!view || busy} onChange={(protocol) => void persist({ protocol }, on)} /></Row>
       </Glass>
 
       <Glass className="card">
-        <header className="card-head"><span className="kicker">Что происходит</span></header>
+        <header className="card-head"><span className="kicker">Соединения</span></header>
         {active && note && <Note icon="info">{note}</Note>}
         <div className="hello">
           <div><strong><Ticker value={view?.stats.connections ?? 0} /></strong><span>{view?.stats.tunnel ? "через маршрут" : "соединений"}</span></div>
@@ -273,12 +267,12 @@ export function GamesScreen({ onNavigate }: { onNavigate: (p: Page) => void }) {
           <div className={(view?.stats.errors ?? 0) > 0 ? "hello--warn" : ""}><strong><Ticker value={view?.stats.errors ?? 0} /></strong><span>ошибок</span></div>
         </div>
         {view?.stats.tunnel && <Note>Получено {traffic(view.stats.tunnelReceived ?? 0)} · отправлено {traffic(view.stats.tunnelSent ?? 0)}</Note>}
-        <Note>{view?.stats.tunnel ? "Через сервер идут только выбранные игры и лаунчеры." : "Обработка идёт напрямую, без VPN: внешний IP не меняется. Вход в игру проверяется в самой игре."}</Note>
+        <Note>{view?.stats.tunnel ? "Через сервер идут только выбранные игры" : "Без VPN и смены IP. Проверьте вход в самой игре."}</Note>
       </Glass>
 
-      <Disclosure icon="route" title="Запасной маршрут (необязателен)" note={view?.route?.configured ? `Подключён · серверов: ${view.route.nodes}` : "Только если прямой обход игре не помогает"}>
-        <Note>Игровой обход работает без VPN. Маршрут нужен лишь для сетей, где адрес игры закрыт целиком и прямая обработка бессильна: добавьте свою подписку VLESS/Reality — через неё пойдут только выбранные игры. Профиль хранится на этом компьютере.</Note>
-        {view?.route?.configured && <Row title="Сервер выбирается автоматически" note={`Серверов в профиле: ${view.route.nodes}`}><Button kind="ghost" disabled={busy} onClick={() => void act(async () => { await api.removeGameRoute(); if (on) await api.applyGameFilter(loadOptions()); })}>Убрать маршрут</Button></Row>}
+      <Disclosure icon="route" title="Запасное подключение" note={view?.route?.configured ? `Серверов: ${view.route.nodes}` : "Если обычный обход не помогает"}>
+        <Note>Добавьте подписку VLESS/Reality. Через неё пойдут только выбранные игры и лаунчеры. Профиль хранится на этом компьютере.</Note>
+        {view?.route?.configured && <Row title="Автовыбор сервера" note={`Серверов: ${view.route.nodes}`}><Button kind="ghost" disabled={busy} onClick={() => void act(async () => { await api.removeGameRoute(); if (on) await api.applyGameFilter(loadOptions()); })}>Удалить</Button></Row>}
         <div className="inline">
           <input className="field field--wide" type="password" autoComplete="off" spellCheck={false} aria-label="Подписка, VLESS или JSON" placeholder="Подписка, VLESS или JSON из Happ" value={route} disabled={busy} onChange={(e) => setRoute(e.target.value)} />
           <Button disabled={busy || !route.trim()} onClick={() => void act(async () => { await api.importGameRoute(route); setRoute(""); if (on) await api.applyGameFilter(loadOptions()); })}>{view?.route?.configured ? "Заменить" : "Добавить"}</Button>
@@ -296,7 +290,7 @@ function SpeedGraph({ samples = [], running }: { samples?: SpeedSample[]; runnin
   const gradient = `g-${useId().replace(/:/g, "")}`;
   return (
     <Glass className="card speed">
-      <header className="card-head"><span className="kicker">Поток данных · 2 минуты</span></header>
+      <header className="card-head"><span className="kicker">Скорость · 2 минуты</span></header>
       <div className="speed__read">
         <div><Icon name="down" size={14} /><strong>{traffic(running ? chart.current?.down || 0 : 0)}<small>/с</small></strong><span>получение</span></div>
         <div><Icon name="up" size={14} /><strong>{traffic(running ? chart.current?.up || 0 : 0)}<small>/с</small></strong><span>отправка</span></div>
@@ -307,9 +301,9 @@ function SpeedGraph({ samples = [], running }: { samples?: SpeedSample[]; runnin
           {[8, 56, 104].map((y) => <line key={y} x1="0" x2="600" y1={y} y2={y} className="speed__grid" />)}
           {chart.count > 1 && <><polygon points={`${chart.down.split(" ")[0].split(",")[0]},104 ${chart.down} 600,104`} fill={`url(#${gradient})`} /><polyline points={chart.down} className="speed__line speed__line--down" /><polyline points={chart.up} className="speed__line speed__line--up" /></>}
         </svg>
-        {chart.count < 2 && <span className="speed__empty">{running ? "Собираем первые измерения…" : "Включите Telegram, чтобы видеть скорость"}</span>}
+        {chart.count < 2 && <span className="speed__empty">{running ? "Измеряем…" : "Включите Telegram"}</span>}
       </div>
-      <Note>Трафик встроенного прокси, а не скорость всего интернета.</Note>
+      <Note>Скорость Telegram, не всего интернета</Note>
     </Glass>
   );
 }
@@ -340,7 +334,7 @@ export function TelegramScreen({ state, onRefresh }: { state?: TelegramState; on
   const list = routes.value ?? [];
   return (
     <div className="page-body">
-      <PageHead kicker="Сообщения и звонки" title="Telegram" note="Включите встроенный прокси и подтвердите его в Telegram. Сообщения остаются зашифрованными."
+      <PageHead title="Telegram" note="Включите и подтвердите подключение в Telegram"
         action={<Button kind={state?.running ? "soft" : "solid"} icon="power" disabled={busy || !state} onClick={() => void toggle()}>{busy ? "Подождите…" : state?.running ? "Выключить" : "Включить Telegram"}</Button>} />
       {notice && <Note icon="info">{notice}</Note>}
       {!state?.running && state?.error && <Note tone="warn" icon="alert">{state.error}</Note>}
@@ -353,23 +347,23 @@ export function TelegramScreen({ state, onRefresh }: { state?: TelegramState; on
           <div><strong>{traffic(state?.bytesUp ?? 0)}</strong><span>отправлено</span></div>
           <div className={(state?.failures ?? 0) > 0 ? "hello--warn" : ""}><strong><Ticker value={state?.failures ?? 0} /></strong><span>ошибок</span></div>
         </div>
-        <div className="meta"><span>Всего соединений: {state?.connections ?? 0}</span><span>Установка канала: {state?.route ? (state.dialMs ? `${state.dialMs} мс` : "<1 мс") : "—"}</span><span>Последние данные: {state?.lastDataAt ? new Date(state.lastDataAt).toLocaleTimeString("ru") : "—"}</span></div>
+        <div className="meta"><span>Соединений: {state?.connections ?? 0}</span><span>Подключение: {state?.route ? (state.dialMs ? `${state.dialMs} мс` : "<1 мс") : "—"}</span><span>Последние данные: {state?.lastDataAt ? new Date(state.lastDataAt).toLocaleTimeString("ru") : "—"}</span></div>
         {state?.running && <div className="inline">
           <Button kind="solid" icon="external" disabled={busy} onClick={() => void run(() => api.openTelegramProxy())}>Подключить в Telegram</Button>
           <Button icon="copy" disabled={busy || !state.link} onClick={() => void copy()}>Скопировать ссылку</Button>
         </div>}
-        {state?.running && state.phase === "waiting" && <Note>Нажмите «Подключить в Telegram» и подтвердите прокси в клиенте. Статус изменится после реального обмена данными.</Note>}
+        {state?.running && state.phase === "waiting" && <Note>Подтвердите прокси в Telegram. Статус обновится после обмена данными.</Note>}
       </Glass>
       <SpeedGraph samples={state?.speeds} running={!!state?.running} />
       <DisconnectJournalPanel disconnects={state?.disconnects} switches={state?.switches} />
-      <Disclosure icon="settings" title="Параметры подключения" note="Обычно менять не требуется">
-        <Row title="Локальный порт" note="Меняется только при выключенном прокси"><input className="field field--num" type="number" min={1024} max={65535} aria-label="Локальный порт" value={port ?? state?.port ?? 17655} disabled={state?.running || busy} onChange={(e) => setPort(e.target.value)} /></Row>
-        <Row title="Резервные узлы сообщества" note="Используются, если прямой маршрут заблокирован"><Toggle label="Резервные узлы сообщества" checked={community ?? state?.community ?? true} disabled={state?.running || busy} onChange={setCommunity} /></Row>
+      <Disclosure icon="settings" title="Параметры подключения" note="Обычно менять не нужно">
+        <Row title="Локальный порт" note="Для изменения выключите Telegram"><input className="field field--num" type="number" min={1024} max={65535} aria-label="Локальный порт" value={port ?? state?.port ?? 17655} disabled={state?.running || busy} onChange={(e) => setPort(e.target.value)} /></Row>
+        <Row title="Запасные серверы" note="Если прямое подключение недоступно"><Toggle label="Запасные серверы" checked={community ?? state?.community ?? true} disabled={state?.running || busy} onChange={setCommunity} /></Row>
       </Disclosure>
-      <Disclosure icon="pulse" title="Активность Telegram" note="Подключения, маршруты и ошибки"><Feed logs={state?.logs ?? []} /></Disclosure>
+      <Disclosure icon="pulse" title="Журнал Telegram"><Feed logs={state?.logs ?? []} /></Disclosure>
       <Disclosure icon="route" title="Маршруты" note={list.length ? `Проверено: ${list.filter((r) => r.status === "verified").length} из ${list.length}` : "Прямые и резервные каналы"}>
         <div className="inline"><Button kind="ghost" icon="refresh" disabled={checking} onClick={() => void check()}>{checking ? "Проверяем…" : "Проверить резерв"}</Button></div>
-        {list.length === 0 && <p className="empty">Запустите проверку — здесь появится состояние прямых и резервных каналов.</p>}
+        {list.length === 0 && <p className="empty">Запустите проверку подключений</p>}
         <div className="routes">{list.map((r) => (
           <div className="route" key={r.id}>
             <div><strong>{r.host}</strong><small>{r.kind}{r.checkedAt ? ` · ${new Date(r.checkedAt).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}` : ""}{r.reason && (r.status === "failed" || r.status === "cooldown") ? ` · ${r.reason}` : ""}</small></div>
@@ -383,7 +377,7 @@ export function TelegramScreen({ state, onRefresh }: { state?: TelegramState; on
 }
 
 /* ═════════════ Диагностика ═════════════ */
-const serviceNames = [["telegram", "Telegram · протокол"], ["telegram-web", "Telegram · веб"], ["discord-api", "Discord · API"], ["discord-gateway", "Discord · события"], ["instagram-web", "Instagram · веб"]];
+const serviceNames = [["telegram", "Telegram · приложение"], ["telegram-web", "Telegram · сайт"], ["discord-api", "Discord · приложение"], ["discord-gateway", "Discord · соединение"], ["instagram-web", "Instagram · сайт"]];
 const stageNames: Record<string, string> = { dns: "DNS", tcp: "TCP", tls: "TLS", https: "HTTPS", gateway: "WebSocket", mtproto: "MTProto" };
 const doctorTone = (s: string): DiagnosticTone => (s === "ok" ? "success" : s === "warn" || s === "fail" ? "warning" : "neutral");
 
@@ -402,9 +396,9 @@ export function DiagnosticsScreen({ state }: { state: AppState | null }) {
   const run = async (kind: "services" | "doctor" | "export" | "send", fn: () => Promise<void>) => { setBusy(kind); setNotice(""); try { await fn(); } catch (e) { setNotice(String(e)); } finally { setBusy(""); } };
   return (
     <div className="page-body">
-      <PageHead kicker="Если что-то не работает" title="Проверка связи" note="Проверим подключение и подскажем, что можно исправить."
+      <PageHead title="Проверка связи"
         action={<Button kind="solid" icon="pulse" disabled={busy !== ""} onClick={() => void run("services", async () => { setServices(await api.runServiceDiagnostics()); await load(); })}>{busy === "services" ? "Проверяем…" : "Проверить связь"}</Button>} />
-      <Disclosure icon="pulse" title="Журнал подключения" note={logs.length ? `Событий: ${logs.length}` : "События и техническая информация"}>
+      <Disclosure icon="pulse" title="Журнал подключения" note={logs.length ? `Событий: ${logs.length}` : undefined}>
         {hello && (
           <div className="hello">
             <div><strong><Ticker value={hello.complete} /></strong><span>целых</span></div>
@@ -431,16 +425,16 @@ export function DiagnosticsScreen({ state }: { state: AppState | null }) {
           );
         })}
       </div>
-      {busy === "services" && <Note icon="info">Проверяем публичные адреса и ответы протоколов. Обычно до 16 секунд.</Note>}
+      {busy === "services" && <Note icon="info">Проверяем связь — обычно до 16 секунд</Note>}
       {notice && <Note icon="info">{notice}</Note>}
       <Glass className="guard">
         <span className="guard__mark"><Icon name="shield" size={20} /></span>
-        <div><strong>Отчёт без секретов</strong><p>Результаты, состояния маршрутов и счётчики. Без ключей, ссылок прокси, конфигов, журналов и личных путей.</p></div>
-        <Button icon="download" disabled={busy !== ""} onClick={() => void run("export", async () => { const path = await api.exportDiagnosticReport(); if (path) { setNotice(`Отчёт сохранён: ${fileName(path)}`); await load(); } })}>{busy === "export" ? "Сохранение…" : "Экспорт JSON"}</Button>
-        {canSend && <Button icon="up" disabled={busy !== ""} onClick={() => void run("send", async () => { await api.sendErrorReport(); setNotice("Отчёт отправлен разработчикам. Спасибо!"); })}>{busy === "send" ? "Отправка…" : "Отправить разработчикам"}</Button>}
+        <div><strong>Отчёт</strong><p>Экспорт: результаты и счётчики, без ключей, прокси-ссылок, конфигов, журналов и личных путей.</p></div>
+        <Button icon="download" disabled={busy !== ""} onClick={() => void run("export", async () => { const path = await api.exportDiagnosticReport(); if (path) { setNotice(`Отчёт сохранён: ${fileName(path)}`); await load(); } })}>{busy === "export" ? "Сохраняем…" : "Сохранить JSON"}</Button>
+        {canSend && <Button icon="up" data-tip="Отправить разработчику отчёт с журналом и результатами проверок" disabled={busy !== ""} onClick={() => void run("send", async () => { await api.sendErrorReport(); setNotice("Отчёт отправлен"); })}>{busy === "send" ? "Отправляем…" : "Отправить отчёт"}</Button>}
       </Glass>
       <Glass className="card">
-        <header className="card-head"><span className="kicker">Готовность приложения</span><Button kind="ghost" icon="pulse" disabled={busy !== ""} onClick={() => void run("doctor", async () => setChecks(await api.runDoctor()))}>{busy === "doctor" ? "Проверка…" : "Проверить движок"}</Button></header>
+        <header className="card-head"><span className="kicker">Состояние приложения</span><Button kind="ghost" icon="pulse" disabled={busy !== ""} onClick={() => void run("doctor", async () => setChecks(await api.runDoctor()))}>{busy === "doctor" ? "Проверяем…" : "Проверить"}</Button></header>
         {items.map((item) => (
           <div className={`diag${open === item.name ? " diag--open" : ""}`} key={item.name}>
             <button type="button" aria-expanded={open === item.name} onClick={() => setOpen(open === item.name ? null : item.name)}><span>{item.name}</span><Badge tone={item.tone}>{item.status}</Badge><Icon name="chevron" size={14} className="diag__chev" /></button>
@@ -450,8 +444,8 @@ export function DiagnosticsScreen({ state }: { state: AppState | null }) {
         {!items.length && <p className="empty">Загрузка…</p>}
       </Glass>
       {checks && <Glass className="card">
-        <header className="card-head"><span className="kicker">Результаты проверки движка</span></header>
-        {checks.length === 0 && <p className="empty">Проверок нет.</p>}
+        <header className="card-head"><span className="kicker">Результаты проверки</span></header>
+        {checks.length === 0 && <p className="empty">Нет результатов</p>}
         {checks.map((c) => <Row key={c.id} title={<span className="mono">{c.id}</span>} note={c.reason}><Badge tone={doctorTone(c.status)}>{c.status}</Badge></Row>)}
       </Glass>}
     </div>
@@ -460,8 +454,8 @@ export function DiagnosticsScreen({ state }: { state: AppState | null }) {
 
 /* ═════════════ Настройки ═════════════ */
 const ytProfiles: Record<string, string> = { current: "Базовый способ", "media-sld": "Защита видеоподключений", "split-sld": "Разделение домена", "fake-sld": "Защита домена", split: "Разделение соединения", "split-forward": "Совместимый способ", overlap: "Альтернативный способ", "fake-forward": "Совместимая защита", "fake-split": "Дополнительная защита", "fake-overlap": "Альтернативная защита" };
-const ytPhases: Record<string, string> = { waiting: "Проверка запускается", awaiting_media: "Сайт доступен — откройте видео для проверки видеосервера", stopped: "Начнёт работу после включения обхода", disabled: "YouTube исключён из текущего обхода", checking: "Проверяем соединение", healthy: "Проверенные подключения доступны", degraded: "Перепроверяем сбой", recovering: "Подбираем рабочий способ в фоне", recovered: "Рабочий способ заменён и проверен", network_down: "Контрольные сайты тоже недоступны", dns_error: "Прямое подключение к YouTube остановилось на DNS. Проверим адрес снова автоматически.", unavailable: "Проверенные способы пока не помогли — повторим автоматически", warp: "Прямой путь закрыт — YouTube идёт через туннель WARP" };
-const ytTargets: Record<string, string> = { site: "YouTube", image: "Изображения", media_transport: "Видеосеть" };
+const ytPhases: Record<string, string> = { waiting: "Готовимся к проверке", awaiting_media: "Откройте видео для проверки", stopped: "Включите обход", disabled: "YouTube исключён из обхода", checking: "Проверяем соединение", healthy: "Проверенные адреса доступны", degraded: "Перепроверяем сбой", recovering: "Подбираем подключение", recovered: "Подключение восстановлено", network_down: "Проверьте интернет", dns_error: "Адрес не найден — проверим снова", unavailable: "Нет подключения — попробуем снова", warp: "Резервное подключение" };
+const ytTargets: Record<string, string> = { site: "Сайт", image: "Превью", media_transport: "Видео" };
 const ytStages: Record<string, string> = { dns: "ошибка DNS", tcp: "нет соединения", tls: "не отвечает HTTPS", http: "нет ответа" };
 const ytDNS: Record<string, string> = { not_found: "адрес не найден", timeout: "DNS не ответил", error: "ошибка DNS" };
 
@@ -504,10 +498,10 @@ function ReportTelegramRow() {
   };
   return <>
     <div className="setrow">
-      <div><strong>Telegram для отчётов</strong><small role="status">{link.name || (link.pending ? "Нажмите Start в Telegram" : "По желанию · подписывает отчёты")}</small></div>
+      <div><strong>Telegram для отчётов</strong><small role="status">{link.name || (link.pending ? "Нажмите Start в Telegram" : "Подписывать отчёты своим именем")}</small></div>
       {link.name ? <Button kind="ghost" disabled={busy} onClick={() => void change(api.unlinkReportTelegram)}>Отвязать</Button>
         : link.pending ? <Button kind="ghost" disabled={busy} onClick={() => void change(api.unlinkReportTelegram)}>Отменить</Button>
-        : <Button kind="ghost" disabled={busy} onClick={() => void change(api.startReportTelegram)}>Привязать Telegram</Button>}
+        : <Button kind="ghost" disabled={busy} onClick={() => void change(api.startReportTelegram)}>Привязать</Button>}
     </div>
     {error && <p role="alert" className="settings__note">{error}</p>}
   </>;
@@ -528,7 +522,7 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, 
   const themes: { id: Theme; label: string }[] = [{ id: "black", label: "Тёмная" }, { id: "light", label: "Светлая" }];
   return (
     <div className="page-body settings">
-      <PageHead kicker="Под себя" title="Настройки" action={<p className="settings__note">Оформление, запуск и автоматическое восстановление связи.</p>} />
+      <PageHead title="Настройки" />
       <div className="setgrid">
         <section className="settile settile--wide settile--look" aria-label="Оформление">
           <div className="settile__col">
@@ -543,28 +537,27 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, 
             </div>
           </div>
           <div className="settile__col settile__col--rows">
-            <div className="setrow"><div><strong>Мягкие анимации</strong><small>Кнопка, переходы, живой фон</small></div><Toggle label="Мягкие анимации" checked={motion} onChange={onMotion} /></div>
-            <div className="setrow"><div><strong>Стартовый экран</strong><small>Со следующего запуска</small></div><Toggle label="Стартовый экран" checked={startup} onChange={onStartup} /></div>
+            <div className="setrow"><div><strong>Анимации</strong></div><Toggle label="Анимации" checked={motion} onChange={onMotion} /></div>
+            <div className="setrow" data-tip="Со следующего запуска"><div><strong>Заставка</strong></div><Toggle label="Заставка" checked={startup} onChange={onStartup} /></div>
           </div>
         </section>
         <UpdateTile />
         <section className="settile settile--wide" aria-label="Связь">
-          <header className="settile__head"><span className="settile__kicker">YouTube · автовосстановление</span><Badge tone={tone} pulse={phase === "checking" || phase === "recovering"}>Автоматически</Badge></header>
+          <header className="settile__head"><span className="settile__kicker">YouTube</span><Badge tone={tone} pulse={phase === "checking" || phase === "recovering"}>Автоматически</Badge></header>
           <strong className="settile__lead">{ytPhases[phase] ?? "Проверка недоступна"}</strong>
-          {health?.fresh && <div className="meta"><span>{ytProfiles[health.profile] ?? "Способ проверяется"}</span><span>{health.checkedAt ? `проверено в ${new Date(health.checkedAt).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}` : "проверяется"}</span>{health.switches > 0 && <span>замен: {health.switches}</span>}{health.rollbacks > 0 && <span>откатов: {health.rollbacks}</span>}</div>}
+          {health?.fresh && <div className="meta" data-tip={`${ytProfiles[health.profile] ?? "Способ проверяется"} · замен: ${health.switches} · откатов: ${health.rollbacks}`}><span>{health.checkedAt ? `Проверено в ${new Date(health.checkedAt).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}` : "Проверяем…"}</span></div>}
           {health?.fresh && health.checks.length > 0 && <div className="checks">{health.checks.map((c) => {
             const waitingMedia = c.target === "media_transport" && !health.mediaObserved;
             return <span key={c.target} className={`check check--${waitingMedia ? "idle" : c.ok ? "ok" : "fail"}`}><strong><i />{ytTargets[c.target] ?? "Проверка"}</strong><small>{waitingMedia ? "ждём видео" : c.ok ? `${c.ms} мс` : ytDNS[c.dns ?? ""] ?? ytStages[c.stage] ?? "сбой"}</small></span>;
           })}</div>}
-          <div className="settile__foot">
-            <p>При сбое Evasion сам пробует другие способы на тестовых соединениях и откатывает неудачные. Без интернета ничего не переключает.</p>
-            <span className="settile__label">Память маршрутов Telegram</span>
-            <Toggle label="Память проверенных маршрутов Telegram" checked={tuning.value?.telegram ?? true} disabled={!tuning.value || busy} onChange={(v) => void change(async () => { await api.setNetworkTuningSettings(true, v); await tuning.refresh(); })} />
+          <div className="settile__foot" data-tip="Сохранять проверенные подключения для следующего запуска Telegram">
+            <span className="settile__label">Помнить подключения Telegram</span>
+            <Toggle label="Помнить подключения Telegram" checked={tuning.value?.telegram ?? true} disabled={!tuning.value || busy} onChange={(v) => void change(async () => { await api.setNetworkTuningSettings(true, v); await tuning.refresh(); })} />
           </div>
         </section>
         <section className="settile" aria-label="Система" aria-busy={busy}>
           <span className="settile__kicker">Система</span>
-          {!isMac && <div className="setrow" data-tip="Запускать Evasion после входа и сразу подключаться"><strong>Автозапуск</strong><Toggle label="Автозапуск с Windows" checked={auto} disabled={busy} onChange={(v) => void change(async () => { await api.setAutoStart(v, loadOptions()); setAuto(await api.getAutoStart()); })} /></div>}
+          {!isMac && <div className="setrow" data-tip="Запускать Evasion после входа и сразу подключаться"><strong>Запуск с Windows</strong><Toggle label="Запуск с Windows" checked={auto} disabled={busy} onChange={(v) => void change(async () => { await api.setAutoStart(v, loadOptions()); setAuto(await api.getAutoStart()); })} /></div>}
           {reports?.available && <div className="setrow" data-tip="Если обход не помогает или приложение падает, отправлять разработчику отчёт с журналом. IP-адреса, ключи и личные пути вырезаются."><strong>Отчёты об ошибках</strong><Toggle label="Отправлять отчёты об ошибках" checked={reports.enabled} disabled={busy} onChange={(v) => void change(async () => setReports(await api.setErrorReports(v)))} /></div>}
           {reports?.available && <ReportTelegramRow />}
           <button type="button" className="settile__folder" data-tip={baseDir || "%LOCALAPPDATA%\\Evasion"} onClick={() => void api.openDataFolder()}><Icon name="folder" size={15} />Папка данных</button>

@@ -14,12 +14,12 @@ export function gameStatus(view: GameFilterView | undefined, busy: boolean): str
 
 export function gameConnectionNote(view: GameFilterView | undefined): string {
  if (!view?.engineRunning || !view.fresh || view.activeMode === "off" || view.error) return "";
- if (view.stats?.tunnel && ["tcp_unanswered","tls_unanswered","tls_closed","tcp_closed"].includes(view.transport?.stage??"")) return "Игровой маршрут не получил ответ. Проверьте доступность подписки; затем перезапустите лаунчер.";
+ if (view.stats?.tunnel && ["tcp_unanswered","tls_unanswered","tls_closed","tcp_closed"].includes(view.transport?.stage??"")) return "Сервер не ответил. Проверьте подписку и перезапустите лаунчер.";
  switch (view.transport?.stage) {
-  case "tcp_unanswered": return "Есть TCP-подключения без ответа. Обработка TLS ещё не началась: возможны фильтрация адреса или недоступный маршрут.";
-  case "tls_unanswered": return "TCP установлен, но на TLS-запросы нет данных от сервера. Если помогает только VPN, нужен резервный маршрут.";
-  case "tls_closed": return "TLS-рукопожатие прервано до ответа. На следующей попытке Evasion выберет другой вариант обработки.";
-  case "tcp_closed": return "Соединение закрыто до получения данных от сервера. Наличие запущенного движка не означает доступность игры.";
+  case "tcp_unanswered": return "Сервер не отвечает. Возможно, заблокирован адрес или недоступен маршрут.";
+  case "tls_unanswered": return "Соединение есть, но сервер не прислал данные. Попробуйте запасное подключение.";
+  case "tls_closed": return "Подключение прервано. При следующей попытке Evasion сменит способ обхода.";
+  case "tcp_closed": return "Соединение закрылось до ответа сервера. Проверьте вход в игре.";
   default: return "";
  }
 }

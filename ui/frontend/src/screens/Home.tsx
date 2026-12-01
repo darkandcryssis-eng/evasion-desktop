@@ -9,15 +9,15 @@ import { LogShowcase, LogStream } from "../components/LogShowcase";
 import { BrandLogo, Disclosure, Icon, Note, Row, Segmented, Ticker, Toggle, type BrandName } from "../ui";
 
 const voiceOptions = [
-  { id: "ttl", label: "TTL — по умолчанию" },
-  { id: "badsum", label: "Bad checksum" },
-  { id: "ttl-quic", label: "TTL + QUIC-ловушки" },
-  { id: "badsum-quic", label: "Bad checksum + QUIC" },
-  { id: "off", label: "Не трогать голос" },
+  { id: "ttl", label: "Обычный (TTL)" },
+  { id: "badsum", label: "Запасной (checksum)" },
+  { id: "ttl-quic", label: "TTL + QUIC" },
+  { id: "badsum-quic", label: "Checksum + QUIC" },
+  { id: "off", label: "Без обработки" },
 ];
 const quicOptions: { id: string; label: string; hint: string }[] = [
-  { id: "off", label: "Не трогать", hint: "Приложение само договорится — обычный выбор" },
-  { id: "block", label: "Блокировать", hint: "Заставляет браузер уйти на TCP, где работает обход" },
+  { id: "off", label: "Не менять", hint: "Обычный выбор" },
+  { id: "block", label: "Блокировать", hint: "Перевести браузер на TCP" },
   { id: "desync", label: "Десинк", hint: "Экспериментально" },
 ];
 const telegramModes: { id: TelegramMode; label: string; hint: string }[] = [
@@ -34,11 +34,11 @@ export function telegramMode(): TelegramMode {
 // Two-tone headline: a quiet lead-in and the word that matters.
 const headline: Record<EnginePhase, [string, string]> = { stopped: ["Всё готово", "к запуску"], starting: ["Секунду,", "соединяем"], running: ["Вы", "подключены"], stopping: ["Возвращаем", "сеть"], failed: ["Не удалось", "подключить"] };
 const hint: Record<EnginePhase, string> = {
-  stopped: "Включите обход для Discord, YouTube и Instagram. Остальное настроим за вас.",
-  starting: "Это займёт несколько секунд.",
-  running: "Можно свернуть окно — обход продолжит работать.",
-  stopping: "Возвращаем сеть в исходное состояние",
-  failed: "Посмотрите сообщение ниже или откройте диагностику",
+  stopped: "Discord, YouTube и Instagram",
+  starting: "Обычно несколько секунд",
+  running: "Можно свернуть окно",
+  stopping: "Отключаем обход",
+  failed: "Проверьте сообщение ниже",
 };
 
 type Props = { motion: boolean; engine: EngineController; onConnect: (o: StartOptions) => void };
@@ -90,11 +90,11 @@ export function HomeScreen({ engine, motion, onConnect }: Props) {
           </div>
           <button type="button" className="power" aria-label={action} aria-pressed={active} aria-disabled={locked} onClick={press}>
             <PowerOrb mode={orb} motion={motion} />
-            <span className="power__hint" aria-hidden="true" data-show={invite || undefined}><Icon name="power" size={22} /><span>{phase === "failed" ? <>Нажмите, чтобы<br />повторить</> : <>Нажмите, чтобы<br />включить</>}</span></span>
+            <span className="power__hint" aria-hidden="true" data-show={invite || undefined}><Icon name="power" size={22} /><span>{phase === "failed" ? "Повторить" : "Включить"}</span></span>
           </button>
           {!running && <div className="hero__foot">
             {!invite && <span className="hero__action" key={action}>{action}</span>}
-            {!active && <span className="hero__keys"><kbd>Ctrl</kbd><kbd>Enter</kbd> быстрое подключение</span>}
+            {!active && <span className="hero__keys"><kbd>Ctrl</kbd><kbd>Enter</kbd> подключить</span>}
           </div>}
         </section>
 
@@ -105,35 +105,35 @@ export function HomeScreen({ engine, motion, onConnect }: Props) {
             <SessionTimer startedAt={state?.engine.startedAt} running={running} />
             <div className="pane__meta">
               <div><strong>{running && hello ? <Ticker value={hello.complete + hello.assembled} /> : "—"}</strong><span>соединений</span></div>
-              <div><strong>{yt?.fresh && active ? yt.switches : "—"}</strong><span>замен способа</span></div>
+              <div><strong>{yt?.fresh && active ? yt.switches : "—"}</strong><span>переключений</span></div>
             </div>
           </LogShowcase>
         </section>
       </div>
 
       <div className="connection-notices">
-        {state && !state.elevated && <Note tone="warn" icon="alert">Для подключения запустите Evasion от имени администратора.</Note>}
-        {state && !state.payload.engine && <Note tone="warn" icon="alert">Движок не встроен в эту сборку. Пересоберите приложение.</Note>}
-        {state && !state.payload.config && !state.userConfig && <Note tone="warn" icon="alert">Не найден конфиг подключения. Откройте диагностику.</Note>}
+        {state && !state.elevated && <Note tone="warn" icon="alert">Запустите Evasion от имени администратора</Note>}
+        {state && !state.payload.engine && <Note tone="warn" icon="alert">В сборке нет файлов обхода. Скачайте Evasion.exe заново.</Note>}
+        {state && !state.payload.config && !state.userConfig && <Note tone="warn" icon="alert">Нет настроек подключения. Откройте «Проверку связи».</Note>}
         {error && <Note tone="warn" icon="alert">{error}</Note>}
       </div>
       <section className="dashboard-details" aria-label="Параметры подключения">
         {!active && (
-          <Disclosure icon="settings" title="Дополнительные параметры" note="Для большинства сетей менять ничего не нужно">
-            <Row title="Голос Discord" note="Как прятать голосовой трафик. TTL подходит большинству сетей.">
+          <Disclosure icon="settings" title="Параметры подключения" note="Обычно менять не нужно">
+            <Row title="Звонки Discord" note="Обычно подходит TTL">
               <select className="field" aria-label="Голос Discord" value={options.voice} onChange={(e) => update({ voice: e.target.value })}>{voiceOptions.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}</select>
             </Row>
-            <Row title="QUIC" note="Обычно менять не нужно.">
+            <Row title="QUIC">
               <Segmented label="QUIC" value={options.quic} options={quicOptions} onChange={(quic) => update({ quic })} />
             </Row>
-            <Row title="Telegram-прокси вместе с обходом" note="Чтобы не отвечать на вопрос при каждом включении.">
+            <Row title="Включать Telegram вместе с обходом">
               <Segmented label="Telegram-прокси" value={tgMode} options={telegramModes} onChange={(v) => { setTgMode(v); savePreference("evasion-connect-telegram", v); }} />
             </Row>
-            <Row title="Сильный обход сразу" note="Без прогрева от базового: YouTube стартует с сильного профиля, QUIC блокируется — видео грузится сразу. Автовосстановление продолжает работать.">
+            <Row title="Сильный обход сразу" note="YouTube — с усиленным обходом, QUIC выключен">
               <Toggle label="Сильный обход сразу" checked={options.boost} onChange={(v) => update({ boost: v })} />
             </Row>
-            <Row title="Перезапускать Discord при включении" note="Клиент стартует с выключенным DoH — так обход цепляется надёжнее."><Toggle label="Перезапускать Discord" checked={options.restartDiscord} onChange={(v) => update({ restartDiscord: v })} /></Row>
-            <Row title="Только наблюдать" note="Движок смотрит на трафик, но ничего не меняет."><Toggle label="Только наблюдать" checked={options.observe} onChange={(v) => update({ observe: v })} /></Row>
+            <Row title="Перезапускать Discord" note="При включении обхода"><Toggle label="Перезапускать Discord" checked={options.restartDiscord} onChange={(v) => update({ restartDiscord: v })} /></Row>
+            <Row title="Только наблюдать" note="Записывать события, не меняя соединения"><Toggle label="Только наблюдать" checked={options.observe} onChange={(v) => update({ observe: v })} /></Row>
           </Disclosure>
         )}
 

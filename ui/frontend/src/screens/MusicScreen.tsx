@@ -39,7 +39,7 @@ export function MusicScreen() {
 
   return (
     <div className="page-body">
-      <PageHead kicker="Яндекс Музыка" title="Музыка без цензуры" note="Оригинальные версии зацензуренных треков и удалённые альбомы — прямо в приложении Яндекс Музыки."
+      <PageHead title="Яндекс Музыка" note="Треки и альбомы без цензуры"
         action={<Badge tone={status.tone} pulse={status.phase === "working" || status.phase === "busy"}>{status.badge}</Badge>} />
 
       <Glass className="launch" aria-busy={working}>
@@ -52,9 +52,9 @@ export function MusicScreen() {
       </Glass>
 
       {shown && <Note tone="warn" icon="alert">{shown} {(st?.error || view?.error) && <button type="button" className="link" onClick={() => void run("dismissError")}>Скрыть</button>}</Note>}
-      {st?.pulseSync && <Note tone="warn" icon="alert">Яндекс Музыка установлена с PulseSync-mod: он считает патч повреждением своего мода. Если клиент не запускается — переустановите Яндекс Музыку без мода.</Note>}
-      {st?.pulseSyncAddon && <Note tone="warn" icon="alert">В PulseSync включён аддон FckCensor — он мешает патчу. Отключите аддон в PulseSync.</Note>}
-      {st && !st.reachable && enabled && <Note icon="info">Список замен не загрузился: GitHub не отвечает. Включите обход в Evasion или повторите позже — пока списка нет, играют обычные версии.</Note>}
+      {st?.pulseSync && <Note tone="warn" icon="alert">PulseSync мешает замене треков. Если Яндекс Музыка не запускается, переустановите её без мода.</Note>}
+      {st?.pulseSyncAddon && <Note tone="warn" icon="alert">Отключите аддон FckCensor в PulseSync — он мешает замене треков.</Note>}
+      {st && !st.reachable && enabled && <Note icon="info">GitHub не отвечает. Включите обход или повторите позже. Пока играют обычные версии.</Note>}
       {st?.listReloadError && <Note tone="warn" icon="alert">{st.listReloadError}</Note>}
 
       {st?.thanks?.visible && <ThanksCard view={view!} onAction={run} onError={setError} />}
@@ -68,7 +68,7 @@ export function MusicScreen() {
               <div className="track__text"><strong>{st.nowPlaying.title || "Без названия"}</strong><span>{st.nowPlaying.artist}</span></div>
               <small className="track__state">{st.nowPlaying.playing ? "играет" : "на паузе"}</small>
             </div>
-          ) : <Note icon="info">{st.connected ? "Включите любой трек в Яндекс Музыке." : "Яндекс Музыка не запущена."}</Note>}
+          ) : <Note icon="info">{st.connected ? "Включите трек в Яндекс Музыке" : "Яндекс Музыка не запущена"}</Note>}
           <div className="hello">
             <div><strong><Ticker value={st.stats?.today ?? 0} /></strong><span>замен сегодня</span></div>
             <div><strong><Ticker value={st.stats?.total ?? 0} /></strong><span>замен всего</span></div>
@@ -82,36 +82,36 @@ export function MusicScreen() {
 
       <Glass className="card">
         <header className="card-head"><span className="kicker">Как это работает</span></header>
-        <Note icon="info">Evasion встраивает в Яндекс Музыку скрипт, который подменяет звук и данные треков прямо в приложении. Подмена работает, пока Evasion запущен: закроете его — Яндекс Музыка будет играть обычные версии.</Note>
-        <Row title="Подменить вручную" note="В меню «⋯» любого трека или альбома в Яндекс Музыке появится пункт «Подменить»: свой аудиофайл, название, обложка, трек-лист." />
-        <Row title="Сообщить о цензуре" note="Нет нужного трека в базе? В том же окне нажмите «Сообщить о цензуре» — после проверки он будет подменяться у всех." />
-        <Row title="Плейлист для телефона" note="Кнопка со звёздочкой в «Мне нравится» и в альбомах собирает плейлист с версиями без цензуры — он играет и на телефоне." />
+        <Note icon="info">Evasion заменяет треки в Яндекс Музыке. Закроете Evasion — вернутся обычные версии.</Note>
+        <Row title="Своя замена" note="В меню «⋯» трека или альбома выберите «Подменить»" />
+        <Row title="Сообщить о цензуре" note="Нет трека в базе? Нажмите «Сообщить о цензуре» в окне подмены." />
+        <Row title="Плейлист для телефона" note="Нажмите звёздочку в «Мне нравится» или в альбоме" />
       </Glass>
 
-      <Disclosure icon="settings" title="Настройки музыки" note={ymDir || "Папка Яндекс Музыки, патч, список замен"}>
-        <Row title="Папка Яндекс Музыки" note={<span className="path">{ymDir || (view ? "Не найдена — установите Яндекс Музыку или укажите папку" : "Ищем…")}{st?.ymVersion ? ` · версия ${st.ymVersion}` : ""}</span>}>
+      <Disclosure icon="settings" title="Настройки музыки" note={ymDir || undefined}>
+        <Row title="Папка Яндекс Музыки" note={<span className="path">{ymDir || (view ? "Установите Яндекс Музыку или укажите папку" : "Ищем…")}{st?.ymVersion ? ` · версия ${st.ymVersion}` : ""}</span>}>
           <div className="inline inline--tight">
             <Button kind="ghost" icon="folder" disabled={working} onClick={() => void act(() => api.yandexMusicSelectFolder())}>Указать</Button>
-            {st?.settings.ymDir && <Button kind="ghost" disabled={working} onClick={() => void run("findYM")}>Искать сама</Button>}
+            {st?.settings.ymDir && <Button kind="ghost" disabled={working} onClick={() => void run("findYM")}>Найти автоматически</Button>}
           </div>
         </Row>
-        <Row title="Перезапускать Яндекс Музыку" note="После установки и удаления патча Яндекс Музыка откроется снова сама.">
+        <Row title="Перезапускать Яндекс Музыку" note="После установки и удаления патча">
           <Toggle label="Перезапускать Яндекс Музыку" checked={st?.settings.restartYM ?? true} disabled={!st || working} onChange={(v) => void act(() => api.yandexMusicSetting("restartYM", v))} />
         </Row>
-        <Row title="Обновить список замен" note={st?.listReloading ? "Яндекс Музыка загружает свежий список…" : `Обычно обновляется сам раз в 10 минут${st?.listCount ? ` · сейчас треков: ${st.listCount}` : ""}`}>
+        <Row title="Список замен" note={st?.listReloading ? "Обновляем…" : `Обновляется каждые 10 минут${st?.listCount ? ` · треков: ${st.listCount}` : ""}`}>
           <Button kind="ghost" icon="refresh" disabled={!st?.connected || working || st?.listReloading} onClick={() => void run("reloadList")}>Обновить</Button>
         </Row>
-        <Row title="Анонимная статистика базы замен" note="Раз в день — номер установки, версии и какие файлы из базы замен не загрузились. Помогает чинить сломанные треки. Аккаунт и история не отправляются.">
-          <Toggle label="Анонимная статистика базы замен" checked={st?.settings.metrics ?? false} disabled={!st || working} onChange={(v) => void act(() => api.yandexMusicSetting("metrics", v))} />
+        <Row title="Статистика сбоев" note="Раз в день: номер установки, версии и не загрузившиеся замены. Без аккаунта и истории.">
+          <Toggle label="Статистика сбоев музыки" checked={st?.settings.metrics ?? false} disabled={!st || working} onChange={(v) => void act(() => api.yandexMusicSetting("metrics", v))} />
         </Row>
-        <Row title="Удалить патч" note="Вернёт оригинальные файлы Яндекс Музыки.">
+        <Row title="Удалить патч" note="Вернуть оригинальные файлы Яндекс Музыки">
           <Button kind="danger" icon="trash" disabled={!st || st.patch === "none" || st.patch === "noym" || working} onClick={() => void run("remove")}>Удалить</Button>
         </Row>
       </Disclosure>
 
-      <Disclosure icon="info" title="О разделе" note="Как работают замены">
-        <Note>Замены берутся из открытой базы, которая обновляется каждые 10 минут. Свои подмены хранятся только в вашей Яндекс Музыке. Нужна подписка Яндекс Плюс: Evasion не даёт слушать Яндекс Музыку без неё.</Note>
-        <Note>Правообладателям: если в базе есть ваше произведение и вы против — <button type="button" className="link" onClick={() => BrowserOpenURL(HOLDERS_URL)}>оставьте заявку</button>, его удалят из базы.</Note>
+      <Disclosure icon="info" title="О заменах">
+        <Note>Нужна подписка Яндекс Плюс. Общая база замен обновляется каждые 10 минут. Свои замены хранятся только в вашей Яндекс Музыке.</Note>
+        <Note>Правообладателям: <button type="button" className="link" onClick={() => BrowserOpenURL(HOLDERS_URL)}>заявка на удаление из базы</button></Note>
       </Disclosure>
     </div>
   );
@@ -158,8 +158,8 @@ function ThanksCard({ view, onAction, onError }: { view: YandexMusicView; onActi
   const open = (kind: string, id: string) => { api.yandexMusicOpenReport(kind, id).catch((e) => onError(String(e).replace(/^Error:\s*/, ""))); };
   return (
     <Glass className="card">
-      <header className="card-head"><span className="kicker">Спасибо, вы помогли</span><Button kind="ghost" icon="x" aria-label="Скрыть" onClick={() => void onAction("thanksHide")} /></header>
-      <Note icon="shield">Модераторы проверили ваши сообщения о цензуре: исправлено {thanks.total} — теперь это играет без цензуры у всех.</Note>
+      <header className="card-head"><span className="kicker">Ваши сообщения проверены</span><Button kind="ghost" icon="x" aria-label="Скрыть" onClick={() => void onAction("thanksHide")} /></header>
+      <Note icon="shield">По вашим сообщениям исправлено замен: {thanks.total}</Note>
       <ul className="tracks">
         {thanks.items.slice(0, 6).map((t) => (
           <li key={`${t.kind}-${t.id}`} className="track">
