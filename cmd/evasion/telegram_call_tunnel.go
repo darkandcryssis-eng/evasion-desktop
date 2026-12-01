@@ -34,6 +34,7 @@ const (
 	telegramCallWARPRetry            = 30 * time.Second
 	telegramCallWARPStartupRetryWait = 3 * time.Second
 	telegramCallWARPStartupBudget    = 16 * time.Second
+	telegramCallWARPFirstAttempt     = 8 * time.Second
 	telegramCallWARPDemandAttempts   = 2
 	telegramCallWARPWriteWait        = 75 * time.Millisecond
 	telegramCallWARPDeadRetry        = 1 * time.Second
@@ -460,7 +461,11 @@ func (t *telegramCallTunnel) scheduleDemandLocked(now time.Time) {
 	t.opening = true
 	t.attempts++
 	t.demandAttempts++
-	ctx, cancel := context.WithTimeout(t.ctx, t.demandUntil.Sub(now))
+	budget := t.demandUntil.Sub(now)
+	if t.demandAttempts == 1 {
+		budget = min(budget, telegramCallWARPFirstAttempt)
+	}
+	ctx, cancel := context.WithTimeout(t.ctx, budget)
 	t.stopOpening = cancel
 	t.wg.Add(1)
 	go t.activate(ctx, cancel, id)

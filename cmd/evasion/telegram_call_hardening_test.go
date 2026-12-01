@@ -17,10 +17,22 @@ import (
 func TestTelegramDispatchRetriesWithoutAnotherHandshake(t *testing.T) {
 	fallback := newTelegramCallTunnel(t.Context(), nil, nil)
 	fallback.supported = true
-	attempts := make(chan time.Time, 2)
+	type attempt struct {
+		deadline time.Time
+		profile  int
+	}
+	attempts := make(chan attempt, 2)
+	firstProfile := fallback.profile
 	fallback.openTunnel = func(ctx context.Context, _ map[string]struct{}) (tgUDPTunnel, error) {
 		deadline, _ := ctx.Deadline()
-		attempts <- deadline
+		fallback.mu.Lock()
+		profile := fallback.profile
+		fallback.mu.Unlock()
+		attempts <- attempt{deadline, profile}
+		if profile == firstProfile {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
 		return nil, errors.New("unavailable")
 	}
 	defer fallback.Close()
@@ -32,21 +44,24 @@ func TestTelegramDispatchRetriesWithoutAnotherHandshake(t *testing.T) {
 			t.Fatal("legacy handshake did not dispatch")
 		}
 	}
-	var first time.Time
 	select {
-	case first = <-attempts:
-		if !first.After(before) || first.Sub(before) >= 20*time.Second {
-			t.Fatalf("startup deadline %v is outside the call budget", first.Sub(before))
+	case first := <-attempts:
+		latest := before.Add(telegramCallWARPStartupBudget - telegramCallWARPStartupRetryWait)
+		if !first.deadline.After(before) || !first.deadline.Before(latest) {
+			t.Fatalf("first attempt deadline %v leaves no time for a second profile", first.deadline.Sub(before))
 		}
 	case <-time.After(time.Second):
 		t.Fatal("no initial activation")
 	}
 	select {
 	case retry := <-attempts:
-		if retry.Sub(first) > 25*time.Millisecond {
-			t.Fatalf("retry extended the original call deadline: first %v, retry %v", first, retry)
+		if retry.profile == firstProfile {
+			t.Fatal("retry used the same unresponsive profile")
 		}
-	case <-time.After(telegramCallWARPStartupRetryWait + time.Second):
+		if !time.Now().Before(retry.deadline) || retry.deadline.Sub(before) >= 20*time.Second {
+			t.Fatalf("retry deadline %v is outside the call window", retry.deadline.Sub(before))
+		}
+	case <-time.After(telegramCallWARPStartupBudget):
 		t.Fatal("failed activation did not retry without another packet")
 	}
 }
