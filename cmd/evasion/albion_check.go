@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -23,6 +24,9 @@ func albionCheckCommand(ctx context.Context, args []string) error {
 		return err
 	}
 	results := albion.Check(ctx, albion.Regions(), albion.Options{Timeout: *timeout, Pings: *pings})
+	if err := ctx.Err(); err != nil {
+		return errors.New("проверка прервана, результаты неполные")
+	}
 	if *jsonOut {
 		return json.NewEncoder(os.Stdout).Encode(struct {
 			At      string          `json:"at"`
@@ -42,6 +46,9 @@ func printAlbionCheck(w io.Writer, results []albion.Result) {
 			udp = r.UDP.Error
 		}
 		tcp := r.TCP.Error
+		if r.TCP.Refused {
+			tcp = "порт закрыт, адрес отвечает"
+		}
 		if r.TCP.Open {
 			tcp = fmt.Sprintf("открыт, %d мс", r.TCP.RTTMillis)
 		}
