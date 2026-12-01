@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -39,6 +40,9 @@ func albionRouteCommand(ctx context.Context, args []string) error {
 	fs.Var(&exes, "exe", "полный путь к exe клиента, если он не найден сам; можно повторять")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if runtime.GOOS != "windows" {
+		return errors.New("маршрут Albion доступен только в Windows")
 	}
 	if ok, checked := elevated(); checked && !ok {
 		return errors.New("нужны права администратора: запустите cmd от имени администратора")
