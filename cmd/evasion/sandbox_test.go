@@ -1,10 +1,71 @@
 package main
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/fitting-1c/evasion/internal/control"
+	"github.com/fitting-1c/evasion/internal/core"
+	"github.com/fitting-1c/evasion/internal/policy"
+	"github.com/fitting-1c/evasion/internal/sandbox"
+	"github.com/fitting-1c/evasion/internal/scoring"
 )
+
+type sandboxTestProber func() core.Outcome
+
+func (p sandboxTestProber) Probe(context.Context, string, uint16) core.Outcome {
+	return p()
+}
+
+func TestSandboxArchivesCompletedProbeOnCancellation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	const target = "example.com"
+	const vantage = "test"
+	engine, err := control.New(control.Options{
+		Vantage: vantage,
+		Table:   policy.NewTable(),
+		Targets: []string{target},
+		Control: control.DefaultConfig(),
+		Scoring: scoring.DefaultConfig(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	controlCtx, stopControl := context.WithCancel(t.Context())
+	controlDone := make(chan struct{})
+	go func() {
+		defer close(controlDone)
+		_ = engine.Run(controlCtx)
+	}()
+	defer func() { stopControl(); <-controlDone }()
+
+	cfg := sandbox.DefaultConfig()
+	cfg.Jitter = 0
+	calls := 0
+	sb, err := sandbox.New(sandbox.Options{
+		Config:  cfg,
+		Targets: []string{target},
+		Prober: sandboxTestProber(func() core.Outcome {
+			calls++
+			if calls == 2 {
+				cancel()
+				return core.OutcomeFail
+			}
+			return core.OutcomeOK
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive := &recordingArchive{}
+	runSandboxProbes(ctx, engine, sb, nil, archive, vantage, discardLogger())
+	if calls != 2 || len(archive.got) != 1 || archive.got[0].Outcome != core.OutcomeOK {
+		t.Fatalf("calls = %d, archived = %+v; want two attempts and only the completed success", calls, archive.got)
+	}
+}
 
 func TestCurlArgsPinsLocalPort(t *testing.T) {
 	args := curlArgs("youtube.com", 40007, 8*time.Second)

@@ -41,6 +41,19 @@ import (
 	"github.com/fitting-1c/evasion/internal/youtubetune"
 )
 
+type sandboxCaptureSource struct {
+	*windivert.Handle
+	onError func(error)
+}
+
+func (s sandboxCaptureSource) Recv() (capture.Packet, error) {
+	pkt, err := s.Handle.Recv()
+	if err != nil {
+		s.onError(err)
+	}
+	return pkt, err
+}
+
 type youtubePacketSink struct{ capture.PacketSink }
 
 func (s youtubePacketSink) Send(p capture.Packet) error {
@@ -1017,8 +1030,16 @@ func runInterceptAuto(ctx context.Context, cfg *config.Config, domainSet *config
 	if err != nil {
 		return err
 	}
+	bgCtx, stopBackground := context.WithCancel(ctx)
+	defer stopBackground()
+	sandSource := sandboxCaptureSource{Handle: hSand, onError: func(err error) {
+		if bgCtx.Err() == nil {
+			stopBackground()
+			logger.Warn("перехват песочницы остановлен; фоновые пробы отключены", "ошибка", err)
+		}
+	}}
 	sandEngine, err := intercept.New(intercept.Options{
-		Source:     hSand,
+		Source:     sandSource,
 		Sink:       hSand,
 		DesyncSink: sendYouTube,
 		Flows:      flow.NewTable(flowCapacity, flowTTL, intercept.TLSHelloDetector),
@@ -1050,7 +1071,6 @@ func runInterceptAuto(ctx context.Context, cfg *config.Config, domainSet *config
 		logger.Error("фоновая горутина упала с паникой — поднят прозрачный режим обоих контуров",
 			"горутина", name)
 	})
-	bgCtx, stopBackground := context.WithCancel(ctx)
 	defer func() {
 		stopBackground()
 		bg.Wait()
@@ -1061,9 +1081,7 @@ func runInterceptAuto(ctx context.Context, cfg *config.Config, domainSet *config
 	bg.Go("sandbox-engine", func() {
 		defer closeSandbox()
 		defer stopBackground()
-		if err := sandEngine.Run(bgCtx); err != nil && bgCtx.Err() == nil {
-			logger.Warn("перехват песочницы остановлен; фоновые пробы отключены", "ошибка", err)
-		}
+		_ = sandEngine.Run(bgCtx)
 	})
 	bg.Go("sandbox-probes", func() { runSandboxProbes(bgCtx, engine, sb, targetHosts, arch.writer, van.ID, logger) })
 
@@ -1208,9 +1226,6 @@ func runSandboxProbes(ctx context.Context, engine *control.Engine, sb *sandbox.S
 				host = it.Target
 			}
 			su, to := sb.Evaluate(ctx, it.Strategy, host, sandboxProbesPerItem)
-			if ctx.Err() != nil {
-				return
-			}
 			if to == 0 {
 				continue
 			}
