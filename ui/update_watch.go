@@ -21,6 +21,12 @@ const (
 
 var errUpdateUnconfirmed = errors.New("не удалось подтвердить запуск новой версии; предыдущая копия сохранена")
 
+func isUpdateStageName(name string) bool {
+	suffix, prefixed := strings.CutPrefix(name, updateDirPrefix)
+	_, err := strconv.ParseUint(suffix, 10, 32)
+	return prefixed && err == nil
+}
+
 func updateReadyDir(exe string, args []string, version string) string {
 	for _, arg := range args {
 		value, ok := strings.CutPrefix(arg, updateReadyFlag)
@@ -28,9 +34,7 @@ func updateReadyDir(exe string, args []string, version string) string {
 			continue
 		}
 		dir, want, ok := strings.Cut(value, ":")
-		suffix, prefixed := strings.CutPrefix(dir, updateDirPrefix)
-		_, err := strconv.ParseUint(suffix, 10, 32)
-		if !ok || !prefixed || err != nil || version != "" && version != want {
+		if !ok || !isUpdateStageName(dir) || version != "" && version != want {
 			return ""
 		}
 		if _, ok := parseVersion(want); !ok {

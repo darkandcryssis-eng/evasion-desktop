@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -54,18 +55,25 @@ var freshTopKeep = map[string]bool{
 	"state":                      true, // чистится по freshStateKeep
 }
 
-func cleanAfterUpdate() { cleanDataAfterUpdate(dataDir(), appVersion) }
+func cleanAfterUpdate() {
+	exe, _ := currentExecutable()
+	cleanDataAfterUpdate(dataDir(), appVersion, exe)
+}
 
 // cleanDataAfterUpdate чистит папку данных, если версия сменилась. true —
 // чистка была. Ошибки удаления отдельных файлов (файл занят) не мешают
 // запуску: такой файл просто останется.
-func cleanDataAfterUpdate(dir, version string) bool {
+func cleanDataAfterUpdate(dir, version, exe string) bool {
 	if version == "" || version == "dev" {
 		return false
 	}
 	marker := filepath.Join(dir, installedVersionFile)
 	if prev, err := os.ReadFile(marker); err == nil && strings.TrimSpace(string(prev)) == version {
 		return false
+	}
+	exeDir := dir
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		exeDir = resolved
 	}
 	if entries, err := os.ReadDir(filepath.Join(dir, "state")); err == nil {
 		for _, e := range entries {
@@ -83,7 +91,7 @@ func cleanDataAfterUpdate(dir, version string) bool {
 	}
 	if entries, err := os.ReadDir(dir); err == nil {
 		for _, e := range entries {
-			if !freshTopKeep[e.Name()] {
+			if !freshTopKeep[e.Name()] && !isUpdateStageName(e.Name()) && !isInstalledExecutable(exeDir, e.Name(), exe) {
 				_ = os.RemoveAll(filepath.Join(dir, e.Name()))
 			}
 		}
@@ -92,4 +100,15 @@ func cleanDataAfterUpdate(dir, version string) bool {
 		_ = os.WriteFile(marker, []byte(version+"\n"), 0o644)
 	}
 	return true
+}
+
+func isInstalledExecutable(dir, name, exe string) bool {
+	if exe == "" {
+		return false
+	}
+	p := filepath.Join(dir, name)
+	if runtime.GOOS == "windows" {
+		p, exe = strings.ToLower(p), strings.ToLower(exe)
+	}
+	return p == exe || p == exe+".old" || p == exe+".new"
 }
