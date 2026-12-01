@@ -62,3 +62,42 @@ func TestServeClosesRelaysOnAcceptError(t *testing.T) {
 		t.Fatalf("relay read after Serve returned = %v, want EOF", err)
 	}
 }
+
+func TestConnectRespondsAfterRequestDeadlineExpiresDuringDial(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		code int
+	}{
+		{name: "upstream ready", code: http.StatusOK},
+		{name: "upstream failed", code: http.StatusBadGateway},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client, proxy := net.Pipe()
+			defer client.Close()
+			upstream, peer := net.Pipe()
+			defer peer.Close()
+			defer upstream.Close()
+			s := &Server{Passthrough: func(context.Context, string, string) (net.Conn, error) {
+				_ = proxy.SetWriteDeadline(time.Now().Add(-time.Second))
+				if tt.code == http.StatusBadGateway {
+					return nil, errors.New("upstream unreachable")
+				}
+				return upstream, nil
+			}}
+			go s.handle(context.Background(), proxy)
+			_ = client.SetDeadline(time.Now().Add(time.Second))
+			target := "www.instagram.com:443"
+			if _, err := fmt.Fprintf(client, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target); err != nil {
+				t.Fatal(err)
+			}
+			resp, err := http.ReadResponse(bufio.NewReader(client), &http.Request{Method: http.MethodConnect})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != tt.code {
+				t.Fatalf("CONNECT status = %d, want %d", resp.StatusCode, tt.code)
+			}
+		})
+	}
+}
