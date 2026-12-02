@@ -225,8 +225,13 @@ func buildSafeReport(phase string, telegram TelegramState, services []ServiceDia
 		for _, step := range s.Steps {
 			stage := allowed(step.ID, "dns", "tcp", "tls", "https", "gateway", "mtproto", "route", "proxy")
 			v.Steps = append(v.Steps, reportStep{Stage: stage, Status: allowed(step.Status, "ok", "fail"), Code: reportCode(step.Code), MS: max(0, step.MS)})
-			if (id == netcheck.DiscordAPI.ID || id == discordClientDiagnostic) && (stage == "https" || stage == "proxy") && step.HTTPStatus >= 100 && step.HTTPStatus <= 599 {
+			discordHTTP := (id == netcheck.DiscordAPI.ID || id == discordClientDiagnostic) && (stage == "https" || stage == "proxy")
+			instagramCONNECT := id == netcheck.InstagramWeb.ID && stage == "proxy"
+			if (discordHTTP || instagramCONNECT) && step.HTTPStatus >= 100 && step.HTTPStatus <= 599 {
 				v.Steps[len(v.Steps)-1].HTTPStatus = step.HTTPStatus
+			}
+			if instagramCONNECT && step.Code == "proxy_refused" {
+				v.Steps[len(v.Steps)-1].Code = step.Code
 			}
 		}
 		r.Services = append(r.Services, v)

@@ -127,6 +127,30 @@ func TestReportIncludesOnlySafeInstagramRoute(t *testing.T) {
 	}
 }
 
+func TestReportIncludesSafeInstagramCONNECTFailures(t *testing.T) {
+	r := buildSafeReport("running", TelegramState{}, []ServiceDiagnostic{serviceView(netcheck.Result{
+		ID: netcheck.InstagramWeb.ID, Route: netcheck.RouteEvasionProxy, Status: "fail",
+		Steps: []netcheck.Step{
+			{ID: "proxy", Status: "fail", Code: "proxy_refused", HTTPStatus: 502, Detail: "private-host.example"},
+			{ID: "proxy", Status: "fail", Code: "proxy_eof"},
+			{ID: "proxy", Status: "fail", Code: "proxy_timeout"},
+			{ID: "proxy", Status: "fail", Code: "private-host.example", HTTPStatus: 999},
+		},
+	})}, nil)
+	if got := r.Services[0].Steps; !slices.Equal(got, []reportStep{
+		{Stage: "proxy", Status: "fail", Code: "proxy_refused", HTTPStatus: 502},
+		{Stage: "proxy", Status: "fail", Code: "proxy_eof"},
+		{Stage: "proxy", Status: "fail", Code: "proxy_timeout"},
+		{Stage: "proxy", Status: "fail", Code: "unknown"},
+	}) {
+		t.Fatalf("unexpected safe CONNECT steps: %+v", got)
+	}
+	data, err := json.Marshal(r)
+	if err != nil || strings.Contains(string(data), "private-host") {
+		t.Fatalf("private CONNECT detail leaked: %s, %v", data, err)
+	}
+}
+
 func TestReportIncludesBothDiscordProbesAndSafeProxyCounts(t *testing.T) {
 	a := NewApp()
 	a.serviceResults = []ServiceDiagnostic{{ID: netcheck.DiscordAPI.ID, Status: "fail", Steps: []ServiceStep{

@@ -26,9 +26,10 @@ const (
 
 // healthSample — итог одной проверки.
 type healthSample struct {
-	At      time.Time
-	Network bool              // контрольный сайт отвечает
-	Failing map[string]string // id сервиса → что именно не работает
+	At                time.Time
+	Network           bool              // контрольный сайт отвечает
+	Failing           map[string]string // id сервиса → что именно не работает
+	InstagramViaProxy bool
 }
 
 // healthTracker помнит, с какой проверки каждый сервис не работает подряд.
@@ -86,16 +87,25 @@ var healthNames = map[string]string{
 	"telegram":        "Telegram",
 }
 
-func healthSummary(broken []string, persist time.Duration) string {
+func healthSummary(broken []string, persist time.Duration, instagramViaProxy bool) string {
+	minutes := int(persist.Minutes())
+	prefix := "Не работает дольше"
 	names := make([]string, 0, len(broken))
 	for _, id := range broken {
 		name := healthNames[id]
 		if name == "" {
 			name = id
 		}
+		if id == "instagram-web" && instagramViaProxy {
+			if len(broken) == 1 {
+				return fmt.Sprintf("Фоновая проверка через прокси не проходит дольше %d мин: Instagram", minutes)
+			}
+			prefix = "Сбой дольше"
+			name += " · фоновая проверка через прокси"
+		}
 		names = append(names, name)
 	}
-	return fmt.Sprintf("Не работает дольше %d мин: %s", int(persist.Minutes()), strings.Join(names, ", "))
+	return fmt.Sprintf("%s %d мин: %s", prefix, minutes, strings.Join(names, ", "))
 }
 
 // healthDetails — строки в начало журнала отчёта: что именно не прошло.

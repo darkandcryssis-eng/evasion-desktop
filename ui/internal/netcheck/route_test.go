@@ -10,8 +10,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestDiscordClientProbeStages(t *testing.T) {
@@ -196,3 +199,88 @@ func TestInstagramProbeUsesBrowserRoute(t *testing.T) {
 		})
 	}
 }
+
+func TestInstagramProbeReportsCONNECTFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, response, code string
+		status               int
+		timeout              bool
+	}{
+		{name: "bad gateway", response: "HTTP/1.1 502 private-host.example\r\nContent-Length: 20\r\n\r\nprivate-host.example", code: "proxy_refused", status: 502},
+		{name: "authentication required", response: "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n", code: "proxy_refused", status: 407},
+		{name: "EOF", code: "proxy_eof"},
+		{name: "incomplete headers", response: "HTTP/1.1 502 Bad Gateway\r\n", code: "proxy_eof"},
+		{name: "timeout", code: "proxy_timeout", timeout: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := check(context.Background(), InstagramWeb, probeNetwork{
+				route: func(context.Context, string) (ProxyRoute, error) {
+					return ProxyRoute{Kind: RouteEvasionProxy, Address: "proxy"}, nil
+				},
+				lookup: func(context.Context, string) ([]net.IPAddr, error) {
+					t.Error("attempted direct fallback after CONNECT failure")
+					return nil, errors.New("unexpected lookup")
+				},
+				dial: func(_ context.Context, _, address string) (net.Conn, error) {
+					if address != "proxy" {
+						t.Errorf("dialed %s instead of proxy", address)
+						return nil, errors.New("unexpected dial")
+					}
+					client, server := net.Pipe()
+					go func() {
+						defer server.Close()
+						if _, err := http.ReadRequest(bufio.NewReader(server)); err == nil {
+							_, _ = io.WriteString(server, tc.response)
+						}
+					}()
+					if tc.timeout {
+						return connectReadTimeout{client}, nil
+					}
+					return client, nil
+				},
+			})
+			if result.Route != RouteEvasionProxy || result.Status != "fail" || len(result.Steps) != 2 {
+				t.Fatalf("unexpected result: %+v", result)
+			}
+			step := result.Steps[1]
+			if step.ID != "proxy" || step.Code != tc.code || step.HTTPStatus != tc.status ||
+				strings.Contains(step.Detail, "private-host") || result.Summary != step.Detail {
+				t.Fatalf("unexpected CONNECT diagnostic: %+v", result)
+			}
+		})
+	}
+}
+
+type connectReadTimeout struct{ net.Conn }
+
+func (connectReadTimeout) Read([]byte) (int, error) { return 0, os.ErrDeadlineExceeded }
+
+func TestInstagramProbeReportsTimeoutWhenDeadlineClosesProxy(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	client, server := net.Pipe()
+	defer server.Close()
+	request := make(chan error, 1)
+	go func() {
+		_, err := http.ReadRequest(bufio.NewReader(server))
+		request <- err
+	}()
+	result := check(ctx, InstagramWeb, probeNetwork{
+		route: func(context.Context, string) (ProxyRoute, error) {
+			return ProxyRoute{Kind: RouteEvasionProxy, Address: "proxy"}, nil
+		},
+		dial: func(context.Context, string, string) (net.Conn, error) {
+			return connectWithoutSocketDeadline{client}, nil
+		},
+	})
+	if err := <-request; err != nil {
+		t.Fatalf("proxy did not receive CONNECT: %v", err)
+	}
+	if len(result.Steps) != 2 || result.Steps[1].Code != "proxy_timeout" || result.Steps[1].HTTPStatus != 0 {
+		t.Fatalf("expected CONNECT timeout without a response: %+v", result)
+	}
+}
+
+type connectWithoutSocketDeadline struct{ net.Conn }
+
+func (connectWithoutSocketDeadline) SetDeadline(time.Time) error { return nil }

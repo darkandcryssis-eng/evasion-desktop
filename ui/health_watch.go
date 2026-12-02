@@ -65,7 +65,7 @@ func (a *App) watchHealth(ctx context.Context) {
 		head := tracker.healthDetails(broken, sample.At)
 		// Свежая полная диагностика попадёт в «отчёт без секретов».
 		a.refreshReportDiagnostics()
-		a.autoReportDetails(reportKindBypassBroken, healthSummary(broken, healthPersist), "", head)
+		a.autoReportDetails(reportKindBypassBroken, healthSummary(broken, healthPersist, sample.InstagramViaProxy), "", head)
 		// Об этой поломке уже сообщили: следующий отчёт — только если она
 		// продержится ещё healthPersist (антиспам клиента и сервера склеит повторы).
 		tracker.reset()
@@ -97,7 +97,11 @@ func (a *App) healthSample(ctx context.Context, lastTG **telegramCounters) healt
 		wg.Add(1)
 		go func(ep netcheck.Endpoint) {
 			defer wg.Done()
-			if detail := healthCheckFailed(netcheck.Check(ctx, ep)); detail != "" {
+			result := netcheck.Check(ctx, ep)
+			if detail := healthCheckFailed(result); detail != "" {
+				if ep.ID == netcheck.InstagramWeb.ID {
+					s.InstagramViaProxy = result.Route == netcheck.RouteEvasionProxy
+				}
 				fail(ep.ID, detail)
 			}
 		}(ep)

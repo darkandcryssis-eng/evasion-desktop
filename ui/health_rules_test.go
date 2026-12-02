@@ -23,11 +23,34 @@ func TestHealthTrackerNeedsPersistentFailure(t *testing.T) {
 	if !reflect.DeepEqual(got, []string{"discord-api"}) {
 		t.Fatalf("8 минут подряд — поломка: %v", got)
 	}
-	if s := healthSummary(got, healthPersist); s != "Не работает дольше 8 мин: Discord · API" {
+	if s := healthSummary(got, healthPersist, false); s != "Не работает дольше 8 мин: Discord · API" {
 		t.Fatalf("заголовок: %q", s)
 	}
 	if d := tr.healthDetails(got, t0.Add(8*time.Minute)); len(d) != 2 || !strings.Contains(d[1], "TLS: таймаут") || !strings.Contains(d[1], "12:00:00") {
 		t.Fatalf("подробности: %v", d)
+	}
+}
+
+func TestInstagramHealthSummaryDescribesProxyProbe(t *testing.T) {
+	for _, tc := range []struct {
+		broken []string
+		proxy  bool
+		want   string
+	}{
+		{[]string{"instagram-web"}, true, "Фоновая проверка через прокси не проходит дольше 8 мин: Instagram"},
+		{[]string{"instagram-web"}, false, "Не работает дольше 8 мин: Instagram"},
+		{[]string{"discord-api", "instagram-web"}, true, "Сбой дольше 8 мин: Discord · API, Instagram · фоновая проверка через прокси"},
+	} {
+		if got := healthSummary(tc.broken, healthPersist, tc.proxy); got != tc.want {
+			t.Errorf("summary = %q, want %q", got, tc.want)
+		}
+	}
+	probe := netcheck.Result{
+		ID: netcheck.InstagramWeb.ID, Status: "fail", Route: netcheck.RouteEvasionProxy,
+		Steps: []netcheck.Step{{ID: "proxy", Code: "proxy_refused", HTTPStatus: 502}},
+	}
+	if got := healthCheckFailed(probe); !strings.Contains(got, "proxy_refused") {
+		t.Fatalf("CONNECT refusal did not count as a failed health probe: %q", got)
 	}
 }
 
