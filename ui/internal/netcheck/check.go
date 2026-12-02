@@ -184,7 +184,18 @@ func check(parent context.Context, endpoint Endpoint, network probeNetwork) Resu
 				step := &result.Steps[len(result.Steps)-1]
 				step.HTTPStatus = status
 				if !ok {
-					if network.requireProxy && (errors.Is(connectErr, io.EOF) || errors.Is(connectErr, io.ErrUnexpectedEOF)) {
+					if endpoint.ID == InstagramWeb.ID {
+						switch {
+						case status != 0:
+							step.Code = "proxy_refused"
+							step.Detail = "Прокси отклонил CONNECT: HTTP " + strconv.Itoa(status)
+						case errors.Is(connectErr, io.EOF), errors.Is(connectErr, io.ErrUnexpectedEOF),
+							errors.Is(connectErr, io.ErrClosedPipe), errors.Is(connectErr, net.ErrClosed):
+							step.Code = "proxy_eof"
+							step.Detail = "Прокси закрыл соединение без ответа на CONNECT"
+						}
+						result.Summary = step.Detail
+					} else if network.requireProxy && (errors.Is(connectErr, io.EOF) || errors.Is(connectErr, io.ErrUnexpectedEOF)) {
 						step.Code = "proxy_eof"
 					}
 					return result
