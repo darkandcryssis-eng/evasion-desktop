@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDiscordClientProbeStages(t *testing.T) {
@@ -253,3 +254,33 @@ func TestInstagramProbeReportsCONNECTFailure(t *testing.T) {
 type connectReadTimeout struct{ net.Conn }
 
 func (connectReadTimeout) Read([]byte) (int, error) { return 0, os.ErrDeadlineExceeded }
+
+func TestInstagramProbeReportsTimeoutWhenDeadlineClosesProxy(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	client, server := net.Pipe()
+	defer server.Close()
+	request := make(chan error, 1)
+	go func() {
+		_, err := http.ReadRequest(bufio.NewReader(server))
+		request <- err
+	}()
+	result := check(ctx, InstagramWeb, probeNetwork{
+		route: func(context.Context, string) (ProxyRoute, error) {
+			return ProxyRoute{Kind: RouteEvasionProxy, Address: "proxy"}, nil
+		},
+		dial: func(context.Context, string, string) (net.Conn, error) {
+			return connectWithoutSocketDeadline{client}, nil
+		},
+	})
+	if err := <-request; err != nil {
+		t.Fatalf("proxy did not receive CONNECT: %v", err)
+	}
+	if len(result.Steps) != 2 || result.Steps[1].Code != "proxy_timeout" || result.Steps[1].HTTPStatus != 0 {
+		t.Fatalf("expected CONNECT timeout without a response: %+v", result)
+	}
+}
+
+type connectWithoutSocketDeadline struct{ net.Conn }
+
+func (connectWithoutSocketDeadline) SetDeadline(time.Time) error { return nil }

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"time"
 
@@ -179,6 +180,14 @@ func check(parent context.Context, endpoint Endpoint, network probeNetwork) Resu
 				var connectErr error
 				ok := run("proxy", func() error {
 					raw, status, connectErr = connectProbeProxy(ctx, proxyConn, route, target)
+					if endpoint.ID == InstagramWeb.ID && connectErr != nil && status == 0 {
+						deadline, _ := ctx.Deadline()
+						var timeout net.Error
+						if !time.Now().Before(deadline) || errors.Is(connectErr, os.ErrDeadlineExceeded) ||
+							(errors.As(connectErr, &timeout) && timeout.Timeout()) {
+							connectErr = context.DeadlineExceeded
+						}
+					}
 					return connectErr
 				})
 				step := &result.Steps[len(result.Steps)-1]
