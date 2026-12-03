@@ -2,7 +2,9 @@
     const ping = () => chrome.runtime.sendMessage({type: 'status'}).catch(() => {});
     void ping();
     setInterval(ping, 3000);
+    const cacheLimit = 64 * 1024 * 1024;
     const audio = new Map();
+    const inUse = new Map();
     let cachedBytes = 0;
     function playback(trackId, source) {
         const existing = audio.get(source);
@@ -13,17 +15,19 @@
             if (typeof encoded !== 'string') return null;
             const decoded = atob(encoded);
             const bytes = Uint8Array.from(decoded, (character) => character.charCodeAt(0));
-            entry.bytes = bytes.length;
-            entry.url = URL.createObjectURL(new Blob([bytes], {type: 'audio/mpeg'}));
-            cachedBytes += entry.bytes;
+            if (bytes.length > cacheLimit) return null;
             for (const [key, older] of audio) {
-                if (cachedBytes <= 64 * 1024 * 1024) break;
-                if (older !== entry && older.url) {
+                if (cachedBytes + bytes.length <= cacheLimit) break;
+                if (!inUse.has(key) && older.url) {
                     URL.revokeObjectURL(older.url);
                     cachedBytes -= older.bytes;
                     audio.delete(key);
                 }
             }
+            if (cachedBytes + bytes.length > cacheLimit) return null;
+            entry.bytes = bytes.length;
+            entry.url = URL.createObjectURL(new Blob([bytes], {type: 'audio/mpeg'}));
+            cachedBytes += entry.bytes;
             return entry.url;
         }).catch(() => null).then((url) => {
             if (!url) audio.delete(source);
@@ -31,15 +35,29 @@
         });
         return entry.pending;
     }
+    async function reply(id, sources) {
+        const entries = Object.entries(sources || {});
+        const urls = new Set(entries.map(([, url]) => url));
+        for (const url of urls) inUse.set(url, (inUse.get(url) || 0) + 1);
+        try {
+            const tracks = sources && Object.fromEntries(await Promise.all(
+                entries.map(async ([trackId, url]) => [trackId, await playback(trackId, url)])));
+            window.postMessage({type: 'evasion-music:reply', id, tracks}, location.origin);
+        } finally {
+            for (const url of urls) {
+                const count = inUse.get(url);
+                if (count === 1) inUse.delete(url);
+                else inUse.set(url, count - 1);
+            }
+        }
+    }
     window.addEventListener('message', (event) => {
         const data = event.data;
         if (event.source !== window || event.origin !== location.origin || data?.type !== 'evasion-music:request' ||
             !Number.isSafeInteger(data.id) || !Array.isArray(data.ids) || data.ids.length > 100 ||
             !data.ids.every((id) => typeof id === 'string' && /^\d+$/.test(id))) return;
         chrome.runtime.sendMessage({type: 'lookup', ids: data.ids})
-            .then(async (sources) => sources && Object.fromEntries(await Promise.all(
-                Object.entries(sources).map(async ([id, url]) => [id, await playback(id, url)]))))
-            .then((tracks) => window.postMessage({type: 'evasion-music:reply', id: data.id, tracks}, location.origin))
+            .then((sources) => reply(data.id, sources))
             .catch(() => {});
     });
 })();

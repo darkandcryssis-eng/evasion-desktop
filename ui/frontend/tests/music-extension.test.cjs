@@ -44,6 +44,46 @@ test("worker lookup returns all listed IDs in a batch larger than four", async (
   assert.deepEqual(Object.entries(result), ids.map((id) => [id, raw + id]));
 });
 
+test("bridge keeps every returned URL live when replacement audio exceeds the batch cache budget", async () => {
+  const live = new Map();
+  const allocated = [];
+  let listener;
+  let resolveReply;
+  const page = {
+    addEventListener(_, cb) { listener = cb; },
+    postMessage(message) { resolveReply(message.tracks); },
+  };
+  vm.runInNewContext(source("bridge"), {
+    window: page, location: {origin: host}, setInterval() {}, atob: (value) => value,
+    Uint8Array: {from: () => ({length: 20 * 1024 * 1024})},
+    Blob: class { constructor([bytes]) { this.size = bytes.length; } },
+    URL: {
+      createObjectURL(blob) {
+        const url = "blob:" + host + "/" + allocated.length;
+        allocated.push(url);
+        live.set(url, blob.size);
+        assert.ok([...live.values()].reduce((sum, size) => sum + size, 0) <= 64 * 1024 * 1024);
+        return url;
+      },
+      revokeObjectURL(url) { live.delete(url); },
+    },
+    chrome: {runtime: {async sendMessage(message) {
+      if (message.type === "lookup") return Object.fromEntries(message.ids.map((id) => [id, raw + id]));
+      if (message.type === "audio") return "audio";
+    }}},
+  });
+  const request = (id, ids) => new Promise((resolve) => {
+    resolveReply = resolve;
+    listener({source: page, origin: host, data: {type: "evasion-music:request", id, ids}});
+  });
+  const old = await request(1, ["10"]);
+  const batch = await request(2, ["11", "12", "13", "14", "15"]);
+  const replacements = Object.values(batch).filter(Boolean);
+  assert.equal(replacements.length, 3);
+  assert.ok(replacements.every((url) => live.has(url)));
+  assert.equal(live.has(old["10"]), false);
+});
+
 test("page rewrites matched single and batch responses and preserves ordinary playback when off", async () => {
   const input = { trackId: "22", codec: "aac", key: "original", url: host + "/original" };
   let rawResponse = input;
