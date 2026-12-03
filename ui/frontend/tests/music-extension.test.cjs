@@ -53,8 +53,10 @@ test("metadata uses compatible list entries to restore nested track, album and a
       if (url.endsWith("/local-config.json")) return Response.json({token: "a".repeat(64)});
       if (url.endsWith("/music/status")) return Response.json({enabled});
       return Response.json({sources: [
-        {tracks: {22: {title: "Restored", coverUri: "restored/%%", artists: [{id: 44, name: "Artist"}]}},
-          albums: {33: {title: "Album restored"}}, artists: {44: {name: "Artist restored"}}},
+        {tracks: {22: {title: "Restored", coverUri: "raw.githubusercontent.com/cover/%%",
+          artists: [{id: 44, name: "Artist", coverUri: "https://example.org/off-site.png"}]}},
+          albums: {33: {title: "Album restored", coverUri: "avatars.yandex.net/new/%%"}},
+          artists: {44: {name: "Artist restored", coverUri: "https://avatars.yandex.net.example.org/spoof"}}},
         {supportedVersions: "^3.0", tracks: {22: {title: "Incompatible"}}},
       ]});
     },
@@ -65,7 +67,8 @@ test("metadata uses compatible list entries to restore nested track, album and a
   });
   vm.runInContext(source("worker"), context);
   const input = {result: {tracks: [{id: 22, title: "Original", coverUri: "original/%%",
-    artists: [{id: 44, name: "Original artist"}], albums: [{id: 33, title: "Original album"}]},
+    artists: [{id: 44, name: "Original artist", coverUri: "avatars.yandex.net/artist/%%"}],
+    albums: [{id: 33, title: "Original album"}]},
   {id: 99, title: "Unrelated"}]}};
   let onMessage;
   const page = {
@@ -87,8 +90,9 @@ test("metadata uses compatible list entries to restore nested track, album and a
   });
   const output = await (await page.fetch(host + "/api/artists/44/tracks")).json();
   assert.deepEqual(output.result.tracks, [
-    {id: 22, title: "Restored", coverUri: "restored/%%",
-      artists: [{id: 44, name: "Artist restored"}], albums: [{id: 33, title: "Album restored"}]},
+    {id: 22, title: "Restored", coverUri: "original/%%",
+      artists: [{id: 44, name: "Artist restored", coverUri: "avatars.yandex.net/artist/%%"}],
+      albums: [{id: 33, title: "Album restored", coverUri: "avatars.yandex.net/new/%%"}]},
     input.result.tracks[1],
   ]);
   enabled = false;

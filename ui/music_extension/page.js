@@ -146,6 +146,16 @@
         }
     }
 
+    function allowedCover(uri) {
+        if (typeof uri !== 'string') return false;
+        try {
+            const url = new URL(/^[a-z][a-z\d+.-]*:/i.test(uri) ? uri : 'https://' + uri.replace(/^\/\//, ''));
+            return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
+                ['avatars.mds.yandex.net', 'avatars.yandex.net', 'music-avatars.music.yandex.net',
+                    'storage.mds.yandex.net', 'avatars-fast.yandex.net'].includes(url.hostname);
+        } catch (_) { return false; }
+    }
+
     async function metadataFor(original) {
         const found = Object.fromEntries(kinds.map((kind) => [kind, new Set()]));
         visitMetadata(original, '', (kind, id) => found[kind].add(id));
@@ -164,6 +174,19 @@
             if (kind === 'tracks' && active) metadata.set(id, patch);
             for (const key of ['title', 'name', 'coverUri', 'artists']) {
                 if (!Object.hasOwn(patch, key)) continue;
+                if (key === 'coverUri' && !allowedCover(patch[key])) continue;
+                if (key === 'artists') {
+                    item.artists = patch.artists.map((artist) => {
+                        if (!artist || typeof artist !== 'object' || !Object.hasOwn(artist, 'coverUri') ||
+                            allowedCover(artist.coverUri)) return artist;
+                        const {coverUri, ...rest} = artist;
+                        const originalCover = Array.isArray(item.artists) &&
+                            item.artists.find((candidate) => idOf(candidate?.id) === idOf(artist.id))?.coverUri;
+                        return originalCover ? {...rest, coverUri: originalCover} : rest;
+                    });
+                    changed = true;
+                    continue;
+                }
                 item[key] = patch[key];
                 changed = true;
             }
