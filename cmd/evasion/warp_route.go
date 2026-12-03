@@ -39,7 +39,7 @@ const (
 	warpRegisterHost  = "api.cloudflareclient.com"
 	warpRegisterTries = 8
 	warpRegisterWait  = 12 * time.Second
-	warpBrokenDials   = 3 // столько отказов туннеля подряд — туннель поднимается заново
+	warpBrokenDials   = 3 // столько отказов подряд — проверяем сам туннель
 )
 
 type warpDialer interface {
@@ -70,6 +70,7 @@ type warpRoute struct {
 	opening bool
 	retryAt time.Time
 	broken  int
+	probing bool
 	carried map[string]bool // узлы, о соединении которых через туннель уже записано
 	// file — где запомнены узлы, ушедшие в туннель: после перезапуска Evasion
 	// они сразу идут через WARP, а не набирают срывы заново (это минута
@@ -313,8 +314,8 @@ func (r *warpRoute) viaTunnel(ctx context.Context, tn warpDialer, network, addr 
 	defer cancel()
 	conn, err := tn.DialContext(dctx, network, addr)
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.tunnel != tn {
+		r.mu.Unlock()
 		return conn, err
 	}
 	if err == nil {
@@ -326,21 +327,50 @@ func (r *warpRoute) viaTunnel(ctx context.Context, tn warpDialer, network, addr 
 			r.carried[host] = true
 			r.log.Info("резерв WARP: узел соединился через туннель", "узел", host)
 		}
+		r.mu.Unlock()
 		return conn, nil
 	}
 	if ctx.Err() != nil {
+		r.mu.Unlock()
 		return nil, err
 	}
 	r.broken++
+	probe := r.broken >= warpBrokenDials && !r.probing
+	if probe {
+		r.probing = true
+	}
+	r.mu.Unlock()
 	r.log.Warn("резерв WARP: соединение через туннель не установлено", "адрес", addr, "err", err)
-	if r.broken >= warpBrokenDials {
-		r.broken = 0
+	if probe {
+		r.checkTunnel(ctx, tn)
+	}
+	return nil, err
+}
+
+func (r *warpRoute) checkTunnel(ctx context.Context, tn warpDialer) {
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), warpPortWait)
+	conn, err := tn.DialContext(pctx, "tcp", warpProbeAddr)
+	cancel()
+	if conn != nil {
+		_ = conn.Close()
+	}
+	r.mu.Lock()
+	r.probing = false
+	if r.tunnel != tn {
+		r.mu.Unlock()
+		return
+	}
+	drop := err != nil && r.broken >= warpBrokenDials
+	r.broken = 0
+	if drop {
 		r.tunnel = nil
 		r.retryAt = r.now().Add(time.Minute)
 		_ = tn.Close()
+	}
+	r.mu.Unlock()
+	if drop {
 		r.log.Warn("резерв WARP: туннель перестал отвечать и будет поднят заново")
 	}
-	return nil, err
 }
 
 // ensure поднимает туннель в фоне: соединения клиента подъёма не ждут.
