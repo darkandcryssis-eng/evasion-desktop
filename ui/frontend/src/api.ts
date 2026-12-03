@@ -3,7 +3,7 @@
 // сборке (wails build / wails generate module) — файлы лежат в .gitignore.
 import {
   ImportGameRoute, RemoveGameRoute, StopGameFilter, GetGameFilter, SetGameFilter, ApplyGameFilter, SelectGameExecutable,
-  GetNetworkTuning, SetNetworkTuningSettings, SetSpotifyWARP, RunYouTubeTuning, CancelYouTubeTuning,
+  GetNetworkTuning, SetNetworkTuningSettings, RunYouTubeTuning, CancelYouTubeTuning,
 	ExitApplication,
 	SetTrayPreferences,
 	GetServiceDiagnostics, RunServiceDiagnostics, GetTelegramRoutes, CheckTelegramRoutes, ExportDiagnosticReport,
@@ -34,7 +34,7 @@ import {
   StopEngine,
   SetAutoStart,
   GetYandexMusic, SetYandexMusicEnabled, YandexMusicAction, YandexMusicSetting, YandexMusicOpenReport, YandexMusicSelectFolder,
-  GetBrowserMusic, SetBrowserMusicEnabled, OpenBrowserMusic,
+  GetBrowserMusic, SetBrowserMusicEnabled, OpenBrowserMusic, OpenBrowserMusicFolder,
 } from "../wailsjs/go/main/App";
 
 export type EnginePhase = "stopped" | "starting" | "running" | "stopping" | "failed";
@@ -176,7 +176,7 @@ export type PortfolioHolder = {
 
 export type PortfolioView = { found: boolean; updatedAt: string; holdings: PortfolioHolder[] };
 
-export type NetworkTuningView = { health?: { running: boolean; fresh: boolean; phase: string; profile: string; checkedAt: string; switches: number; rollbacks: number; failures: number; mediaObserved: boolean; checks: { target: string; stage: string; ok: boolean; code: number; ms: number; dns?: string }[] }; youtube: boolean; telegram: boolean; spotifyWarp: boolean; busy: boolean; phase: string; profile: string; quic: string; checkedAt: string; error: string };
+export type NetworkTuningView = { health?: { running: boolean; fresh: boolean; phase: string; profile: string; checkedAt: string; switches: number; rollbacks: number; failures: number; mediaObserved: boolean; checks: { target: string; stage: string; ok: boolean; code: number; ms: number; dns?: string }[] }; youtube: boolean; telegram: boolean; busy: boolean; phase: string; profile: string; quic: string; checkedAt: string; error: string };
 
 export type GameFilterSettings = { adaptive: boolean; mode: string; protocol: string; executables: string[]; onDemand: boolean };
 export type GameRouteView = { configured: boolean; nodes: number };
@@ -231,7 +231,6 @@ export const api = {
  selectGameExecutable: (): Promise<string> => SelectGameExecutable(),
   getNetworkTuning: (opts: StartOptions): Promise<NetworkTuningView> => GetNetworkTuning(opts).then((v) => normTuning(v as NetworkTuningView)),
   setNetworkTuningSettings: (youtube: boolean, telegram: boolean): Promise<void> => SetNetworkTuningSettings(youtube, telegram),
-  setSpotifyWARP: (enabled: boolean): Promise<void> => SetSpotifyWARP(enabled),
   runYouTubeTuning: (opts: StartOptions): Promise<void> => RunYouTubeTuning(opts),
   cancelYouTubeTuning: (): Promise<void> => CancelYouTubeTuning(),
 	exitApplication: (): Promise<void> => ExitApplication(),
@@ -277,6 +276,7 @@ export const api = {
   getBrowserMusic: (): Promise<BrowserMusicView> => GetBrowserMusic(),
   setBrowserMusicEnabled: (on: boolean): Promise<void> => SetBrowserMusicEnabled(on),
   openBrowserMusic: (browser: string): Promise<void> => OpenBrowserMusic(browser),
+  openBrowserMusicFolder: (): Promise<void> => OpenBrowserMusicFolder(),
   setYandexMusicEnabled: (on: boolean): Promise<YandexMusicView> => (SetYandexMusicEnabled(on) as Promise<unknown> as Promise<YandexMusicView>).then(normYM),
   yandexMusicAction: (action: YMAction): Promise<void> => YandexMusicAction(action),
   yandexMusicSetting: (key: "restartYM" | "metrics", value: boolean): Promise<void> => YandexMusicSetting(key, value),

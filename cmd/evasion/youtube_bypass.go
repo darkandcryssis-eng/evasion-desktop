@@ -27,7 +27,7 @@ type youtubeBypass struct {
 	restore func()
 }
 
-func startYouTubeBypass(parent context.Context, route netbind.Route, listen, stateDir, spotifyListen string, logger *slog.Logger) (*youtubeBypass, error) {
+func startYouTubeBypass(parent context.Context, route netbind.Route, listen, stateDir string, logger *slog.Logger) (*youtubeBypass, error) {
 	ln, err := net.Listen("tcp4", listen)
 	if err != nil {
 		return nil, fmt.Errorf("не удалось открыть локальный прокси YouTube: %w", err)
@@ -44,7 +44,7 @@ func startYouTubeBypass(parent context.Context, route netbind.Route, listen, sta
 		cancel()
 		return nil, err
 	}
-	server := &youtubeproxy.Server{Router: b.Router, Logger: logger, PAC: youtubeproxy.PACWithRoute(b.Listen, spotifyListen, spotifyDomains[:])}
+	server := &youtubeproxy.Server{Router: b.Router, Logger: logger, PAC: youtubeproxy.PAC(b.Listen)}
 	go func() {
 		_ = server.Serve(ctx, ln)
 		close(b.done)

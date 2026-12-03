@@ -75,30 +75,20 @@ func allowedTarget(address string) (string, error) {
 }
 
 func PAC(proxyAddress string) string {
-	return PACWithRoute(proxyAddress, "", nil)
-}
-
-func PACWithRoute(proxyAddress, extraAddress string, extraDomains []string) string {
 	var b strings.Builder
 	b.WriteString("function FindProxyForURL(url, host) {\n")
-	b.WriteString("  host = host.toLowerCase().replace(/\\.$/, \"\");\n")
-	writePACRule(&b, youtubetune.Domains, "PROXY "+proxyAddress+"; DIRECT")
-	if extraAddress != "" && len(extraDomains) != 0 {
-		writePACRule(&b, extraDomains, "PROXY "+extraAddress)
-	}
-	b.WriteString("  return \"DIRECT\";\n}\n")
-	return b.String()
-}
-
-func writePACRule(b *strings.Builder, domains []string, directive string) {
+	b.WriteString("  host = host.toLowerCase();\n")
 	b.WriteString("  if (shExpMatch(url, \"https://*\") && (\n")
-	for i, domain := range domains {
+	for i, domain := range youtubetune.Domains {
 		if i > 0 {
 			b.WriteString(" ||\n")
 		}
-		fmt.Fprintf(b, "      host == %q || dnsDomainIs(host, %q)", domain, "."+domain)
+		fmt.Fprintf(&b, "      host == %q || dnsDomainIs(host, %q)", domain, "."+domain)
 	}
-	fmt.Fprintf(b, ")) {\n    return %q;\n  }\n", directive)
+	b.WriteString(")) {\n")
+	fmt.Fprintf(&b, "    return \"PROXY %s; DIRECT\";\n", proxyAddress)
+	b.WriteString("  }\n  return \"DIRECT\";\n}\n")
+	return b.String()
 }
 
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {

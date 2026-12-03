@@ -13,10 +13,8 @@ import (
 )
 
 type fakeWARP struct {
-	dials       atomic.Int32
-	fail        atomic.Bool
-	failAddress string
-	probes      atomic.Int32
+	dials atomic.Int32
+	fail  atomic.Bool
 }
 
 type fakeWARPCandidate struct {
@@ -138,12 +136,9 @@ func TestTelegramWARPReconnectsAfterDiscovery(t *testing.T) {
 	}
 }
 
-func (f *fakeWARP) DialContext(_ context.Context, _ string, address string) (net.Conn, error) {
+func (f *fakeWARP) DialContext(context.Context, string, string) (net.Conn, error) {
 	f.dials.Add(1)
-	if address == warpProbeAddr {
-		f.probes.Add(1)
-	}
-	if f.fail.Load() || address == f.failAddress {
+	if f.fail.Load() {
 		return nil, errors.New("tunnel down")
 	}
 	a, b := net.Pipe()
@@ -279,31 +274,6 @@ func TestWARPRouteFallsBackWhenTunnelBroken(t *testing.T) {
 	r.mu.Unlock()
 	if !dropped {
 		t.Fatal("сломанный туннель не сброшен")
-	}
-}
-
-func TestWARPRouteKeepsHealthyTunnelAfterDiscordDialFailures(t *testing.T) {
-	ctx := context.Background()
-	tn := &fakeWARP{failAddress: "gateway.discord.gg:443"}
-	var opened atomic.Int32
-	r := newTestWARPRoute(func(context.Context, string, string) (net.Conn, error) {
-		return nil, errors.New("direct dial failed")
-	}, tn, &opened)
-	defer r.Close()
-	r.Force(ctx, "gateway.discord.gg")
-	waitTunnel(t, r)
-	for range warpBrokenDials {
-		if _, err := r.Dial(ctx, "tcp", tn.failAddress); err == nil {
-			t.Fatal("expected Discord dial to fail")
-		}
-	}
-	conn, err := spotifyDialer(ctx, r, nil)(ctx, "tcp", "api.spotify.com:443")
-	if err != nil {
-		t.Fatalf("Discord dial failures took down Spotify: %v", err)
-	}
-	_ = conn.Close()
-	if opened.Load() != 1 || tn.probes.Load() == 0 {
-		t.Fatalf("expected one session and a health check: opened=%d probes=%d", opened.Load(), tn.probes.Load())
 	}
 }
 

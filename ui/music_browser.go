@@ -151,17 +151,21 @@ func (a *App) SetBrowserMusicEnabled(on bool) error {
 	return writeAtomic(browserMusicSetting(), []byte(s))
 }
 
+func (a *App) OpenBrowserMusicFolder() error {
+	return openPath(browserMusicDir())
+}
+
+type musicBrowserTarget struct{ command, win, mac, url string }
+
+var musicBrowserTargets = map[string]musicBrowserTarget{
+	"chrome": {"google-chrome", "Google/Chrome/Application/chrome.exe", "Google Chrome", "chrome://extensions/"},
+	"edge":   {"microsoft-edge", "Microsoft/Edge/Application/msedge.exe", "Microsoft Edge", "edge://extensions/"},
+	"yandex": {"yandex-browser", "Yandex/YandexBrowser/Application/browser.exe", "Yandex", "browser://extensions/"},
+	"opera":  {"opera", "Programs/Opera/launcher.exe", "Opera", "opera://extensions/"},
+}
+
 func (a *App) OpenBrowserMusic(browser string) error {
-	if err := openPath(browserMusicDir()); err != nil {
-		return err
-	}
-	type browserTarget struct{ command, win, mac, url string }
-	target, ok := map[string]browserTarget{
-		"chrome": {"google-chrome", "Google/Chrome/Application/chrome.exe", "Google Chrome", "chrome://extensions/"},
-		"edge":   {"microsoft-edge", "Microsoft/Edge/Application/msedge.exe", "Microsoft Edge", "edge://extensions/"},
-		"yandex": {"yandex-browser", "Yandex/YandexBrowser/Application/browser.exe", "Yandex", "browser://extensions/"},
-		"opera":  {"opera", "Programs/Opera/launcher.exe", "Opera", "opera://extensions/"},
-	}[browser]
+	target, ok := musicBrowserTargets[browser]
 	if !ok {
 		return errors.New("неизвестный браузер")
 	}

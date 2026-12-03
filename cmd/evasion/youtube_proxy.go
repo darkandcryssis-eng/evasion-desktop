@@ -34,7 +34,7 @@ type youtubeTunnel struct {
 	logger      *slog.Logger
 }
 
-func startYouTubeTunnel(parent context.Context, profile, xray, listen, stateDir, spotifyListen string, usePAC, trace bool, logger *slog.Logger) (*youtubeTunnel, error) {
+func startYouTubeTunnel(parent context.Context, profile, xray, listen, stateDir string, usePAC, trace bool, logger *slog.Logger) (*youtubeTunnel, error) {
 	if profile == "" {
 		return nil, errors.New("не задан профиль маршрута YouTube")
 	}
@@ -89,7 +89,7 @@ func startYouTubeTunnel(parent context.Context, profile, xray, listen, stateDir,
 		}
 		t.restore = restore
 	}
-	server := &youtubeproxy.Server{Router: t.Router, Logger: logger, PAC: youtubeproxy.PACWithRoute(t.Listen, spotifyListen, spotifyDomains[:]), Trace: trace}
+	server := &youtubeproxy.Server{Router: t.Router, Logger: logger, PAC: youtubeproxy.PAC(t.Listen), Trace: trace}
 	go func() {
 		err := server.Serve(ctx, ln)
 		if ctx.Err() == nil {
@@ -143,7 +143,7 @@ func youtubeProxyCommand(ctx context.Context, args []string) error {
 		return err
 	}
 	logger := newLogger(os.Stderr, *jsonOut)
-	t, err := startYouTubeTunnel(ctx, *profile, *xray, *listen, *stateDir, "", *usePAC, *trace, logger)
+	t, err := startYouTubeTunnel(ctx, *profile, *xray, *listen, *stateDir, *usePAC, *trace, logger)
 	if err != nil {
 		return err
 	}

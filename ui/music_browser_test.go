@@ -9,6 +9,19 @@ import (
 	"testing"
 )
 
+func TestBrowserMusicExtensionPages(t *testing.T) {
+	for browser, want := range map[string]string{
+		"chrome": "chrome://extensions/",
+		"edge":   "edge://extensions/",
+		"yandex": "browser://extensions/",
+		"opera":  "opera://extensions/",
+	} {
+		if got := musicBrowserTargets[browser].url; got != want {
+			t.Errorf("%s URL = %q, want %q", browser, got, want)
+		}
+	}
+}
+
 func TestBrowserMusicUnpackKeepsTokenAndRefreshesAssets(t *testing.T) {
 	dir := t.TempDir()
 	first, err := unpackMusicExtension(dir)

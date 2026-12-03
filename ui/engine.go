@@ -200,9 +200,6 @@ func (m *engineManager) start(l layout, opts StartOptions, gameFlags ...string) 
 		"--json",
 		"--stop-on-stdin-eof",
 	}
-	if readTuningSettings(l.Base).SpotifyWARP {
-		args = append(args, "--spotify-warp")
-	}
 	if opts.Boost {
 		// Разрез внутри домена без ложных пакетов: с 30.11.2026 у части
 		// провайдеров ложные ClientHello гасят соединение, а чистый разрез
