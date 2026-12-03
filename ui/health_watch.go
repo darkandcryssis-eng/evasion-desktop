@@ -65,7 +65,7 @@ func (a *App) watchHealth(ctx context.Context) {
 		head := tracker.healthDetails(broken, sample.At)
 		// Свежая полная диагностика попадёт в «отчёт без секретов».
 		a.refreshReportDiagnostics()
-		a.autoReportDetails(reportKindBypassBroken, healthSummary(broken, healthPersist, sample.InstagramViaProxy), "", head)
+		a.autoReportDetails(reportKindBypassBroken, healthSummary(broken, healthPersist, sample.ViaProxy), "", head)
 		// Об этой поломке уже сообщили: следующий отчёт — только если она
 		// продержится ещё healthPersist (антиспам клиента и сервера склеит повторы).
 		tracker.reset()
@@ -74,7 +74,7 @@ func (a *App) watchHealth(ctx context.Context) {
 
 // healthSample проверяет сервисы один раз.
 func (a *App) healthSample(ctx context.Context, lastTG **telegramCounters) healthSample {
-	s := healthSample{At: time.Now(), Failing: map[string]string{}}
+	s := healthSample{At: time.Now(), Failing: map[string]string{}, ViaProxy: map[string]bool{}}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	fail := func(id, detail string) {
@@ -93,16 +93,18 @@ func (a *App) healthSample(ctx context.Context, lastTG **telegramCounters) healt
 			}
 		}(ep)
 	}
-	for _, ep := range []netcheck.Endpoint{netcheck.DiscordAPI, netcheck.DiscordGateway, netcheck.InstagramWeb} {
+	for _, ep := range []netcheck.Endpoint{netcheck.DiscordAPI, netcheck.DiscordGateway, netcheck.InstagramWeb, netcheck.ThreadsWeb} {
 		wg.Add(1)
 		go func(ep netcheck.Endpoint) {
 			defer wg.Done()
 			result := netcheck.Check(ctx, ep)
 			if detail := healthCheckFailed(result); detail != "" {
-				if ep.ID == netcheck.InstagramWeb.ID {
-					s.InstagramViaProxy = result.Route == netcheck.RouteEvasionProxy
+				mu.Lock()
+				s.Failing[ep.ID] = detail
+				if netcheck.UsesBrowserRoute(ep.ID) && result.Route == netcheck.RouteEvasionProxy {
+					s.ViaProxy[ep.ID] = true
 				}
-				fail(ep.ID, detail)
+				mu.Unlock()
 			}
 		}(ep)
 	}

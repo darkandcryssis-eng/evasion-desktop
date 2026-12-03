@@ -45,4 +45,9 @@ func TestConnServiceGroups(t *testing.T) {
 			t.Errorf("%s: %s, want %s", sni, got, want)
 		}
 	}
+	for sni, want := range map[string]string{"threads.com": "Threads", "i.threads.net": "Threads", "notthreads.com": "другие"} {
+		if got := connService(sni); got != want {
+			t.Errorf("%s: %s, want %s", sni, got, want)
+		}
+	}
 }

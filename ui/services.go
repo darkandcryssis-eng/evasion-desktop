@@ -155,7 +155,7 @@ func (a *App) refreshReportDiagnostics() {
 func (a *App) runServiceDiagnostics() []ServiceDiagnostic {
 	ctx, cancel := a.serviceContext()
 	defer cancel()
-	endpoints := []netcheck.Endpoint{netcheck.TelegramWeb, netcheck.DiscordAPI, netcheck.DiscordGateway, netcheck.InstagramWeb}
+	endpoints := []netcheck.Endpoint{netcheck.TelegramWeb, netcheck.DiscordAPI, netcheck.DiscordGateway, netcheck.InstagramWeb, netcheck.ThreadsWeb}
 	results := make([]ServiceDiagnostic, len(endpoints)+1)
 	var wg sync.WaitGroup
 	var discordClient ServiceDiagnostic

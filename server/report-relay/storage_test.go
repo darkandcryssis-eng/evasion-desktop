@@ -14,6 +14,13 @@ import (
 	"time"
 )
 
+func TestReportClassifiesThreadsProxyProbe(t *testing.T) {
+	report := Report{Kind: "bypass_broken", Summary: "Сбой дольше 8 мин: Instagram, Threads · фоновая проверка через прокси"}
+	if got := report.service(); got != "Instagram, Threads" {
+		t.Fatalf("service = %q", got)
+	}
+}
+
 func TestSQLiteRetentionAndLegacyMigration(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)

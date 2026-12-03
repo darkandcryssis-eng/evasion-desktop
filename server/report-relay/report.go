@@ -347,7 +347,7 @@ func (r *Report) service() string {
 		return ""
 	}
 	var services []string
-	for _, svc := range []string{"Discord", "Instagram", "Telegram", "YouTube"} {
+	for _, svc := range []string{"Discord", "Instagram", "Telegram", "Threads", "YouTube"} {
 		for _, name := range strings.Split(names, ", ") {
 			base, _, _ := strings.Cut(name, " · ")
 			if strings.EqualFold(base, svc) && !slices.Contains(services, svc) {

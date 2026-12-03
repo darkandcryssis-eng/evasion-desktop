@@ -201,6 +201,15 @@ func TestInstagramProbeUsesBrowserRoute(t *testing.T) {
 }
 
 func TestInstagramProbeReportsCONNECTFailure(t *testing.T) {
+	testBrowserProbeReportsCONNECTFailure(t, InstagramWeb)
+}
+
+func TestThreadsProbeReportsCONNECTFailure(t *testing.T) {
+	testBrowserProbeReportsCONNECTFailure(t, ThreadsWeb)
+}
+
+func testBrowserProbeReportsCONNECTFailure(t *testing.T, endpoint Endpoint) {
+	t.Helper()
 	for _, tc := range []struct {
 		name, response, code string
 		status               int
@@ -213,7 +222,7 @@ func TestInstagramProbeReportsCONNECTFailure(t *testing.T) {
 		{name: "timeout", code: "proxy_timeout", timeout: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			result := check(context.Background(), InstagramWeb, probeNetwork{
+			result := check(context.Background(), endpoint, probeNetwork{
 				route: func(context.Context, string) (ProxyRoute, error) {
 					return ProxyRoute{Kind: RouteEvasionProxy, Address: "proxy"}, nil
 				},

@@ -58,6 +58,8 @@ func connService(sni string) string {
 		return "YouTube"
 	case has("discord.gg", "discord.com", "discordapp.com", "discordapp.net", "discord.media", "discordcdn.com"):
 		return "Discord"
+	case has("threads.com", "threads.net"):
+		return "Threads"
 	case has("instagram.com", "cdninstagram.com", "fbcdn.net", "facebook.com", "fbsbx.com", "ig.me"):
 		return "Instagram"
 	case has("telegram.org", "t.me", "telegram.me"):

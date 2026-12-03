@@ -151,6 +151,17 @@ func TestReportIncludesSafeInstagramCONNECTFailures(t *testing.T) {
 	}
 }
 
+func TestReportIncludesSafeThreadsBrowserRoute(t *testing.T) {
+	r := buildSafeReport("running", TelegramState{}, []ServiceDiagnostic{serviceView(netcheck.Result{
+		ID: netcheck.ThreadsWeb.ID, Route: netcheck.RouteEvasionProxy, Status: "fail",
+		Steps: []netcheck.Step{{ID: "proxy", Status: "fail", Code: "proxy_refused", HTTPStatus: 502}},
+	})}, nil)
+	if len(r.Services) != 1 || r.Services[0].Service != "threads-web" || r.Services[0].Route != netcheck.RouteEvasionProxy ||
+		!slices.Equal(r.Services[0].Steps, []reportStep{{Stage: "proxy", Status: "fail", Code: "proxy_refused", HTTPStatus: 502}}) {
+		t.Fatalf("unexpected Threads diagnostics: %+v", r.Services)
+	}
+}
+
 func TestReportIncludesBothDiscordProbesAndSafeProxyCounts(t *testing.T) {
 	a := NewApp()
 	a.serviceResults = []ServiceDiagnostic{{ID: netcheck.DiscordAPI.ID, Status: "fail", Steps: []ServiceStep{
