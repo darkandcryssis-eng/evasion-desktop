@@ -353,8 +353,14 @@ func runIntercept(opts interceptOptions) error {
 	youtubeEnabled := !cfg.Observe && domainSet.Matches("www.youtube.com", "www.youtube.com") && youtubetune.ValidateVideoGroup(cfg) == nil
 	youtubeMayOwnPAC := !auto && !voice.probe && youtubeEnabled && (youtubeProfile != "" || route.Tunnel)
 	clearStaleSitePAC(windowsPACSettings{}, spotifyProxyListen)
+	var reserve *warpRoute
+	if spotify || (!route.Tunnel && discordListen == "") {
+		dial := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+		reserve = newWARPRoute(defaultStateDir, dial, logger)
+		defer reserve.Close()
+	}
 	startDiscordWatch := func(sharedSpotify bool) *discordDirectProxy {
-		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, opts.siteReserve, sharedSpotify, logger)
+		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, opts.siteReserve, sharedSpotify, reserve, logger)
 		if err != nil {
 			logger.Warn("локальный прокси Discord не поднят, клиент идёт без него", "err", err)
 			return nil
@@ -372,7 +378,7 @@ func runIntercept(opts interceptOptions) error {
 	var spotifyListen string
 	var spotifyPAC *siteReserve
 	if spotify {
-		if p, pac, err := startSpotifyProxy(ctx, logger); err != nil {
+		if p, pac, err := startSpotifyProxy(ctx, spotifyProxyListen, reserve, logger); err != nil {
 			logger.Warn("маршрут Spotify недоступен", "err", err)
 		} else {
 			defer p.Close()

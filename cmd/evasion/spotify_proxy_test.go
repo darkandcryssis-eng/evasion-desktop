@@ -1,12 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/fitting-1c/evasion/internal/youtubeproxy"
 )
@@ -44,6 +49,56 @@ func TestSpotifyWARP(t *testing.T) {
 	_, _ = dial(context.Background(), "tcp", "unrelated.akamaized.net:443")
 	if !direct || spotifyHost("notspotify.com") || spotifyHost("spotify.com.invalid") || spotifyHost("rpc.spotilocal.com") {
 		t.Fatal("non-Spotify or local hosts must not use the Spotify tunnel")
+	}
+}
+
+func TestSpotifyAndDiscordListenersShareWARP(t *testing.T) {
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	tunnel := &fakeWARP{}
+	var opened atomic.Int32
+	reserve := newTestWARPRoute(func(context.Context, string, string) (net.Conn, error) {
+		return nil, fmt.Errorf("unexpected direct dial")
+	}, tunnel, &opened)
+	defer reserve.Close()
+	spotify, _, err := startSpotifyProxy(ctx, "127.0.0.1:0", reserve, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer spotify.Close()
+	reserve.Force(ctx, "discord.com")
+	discord, err := startDiscordWatchProxy(ctx, "127.0.0.1:0", false, false, reserve, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer discord.Close()
+	waitTunnel(t, reserve)
+	connect := func(listen, host string) {
+		t.Helper()
+		conn, err := net.DialTimeout("tcp", listen, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(time.Second))
+		if _, err := fmt.Fprintf(conn, "CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\n\r\n", host, host); err != nil {
+			t.Fatal(err)
+		}
+		response, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("%s: %s", host, response.Status)
+		}
+	}
+	connect(spotify.Listen, "api.spotify.com")
+	connect(discord.Listen, "discord.com")
+	spotify.Close()
+	connect(discord.Listen, "discord.com")
+	if opened.Load() != 1 || tunnel.dials.Load() != 3 {
+		t.Fatalf("WARP sessions opened: %d; shared tunnel dials: %d", opened.Load(), tunnel.dials.Load())
 	}
 }
 

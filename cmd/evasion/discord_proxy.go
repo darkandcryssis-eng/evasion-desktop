@@ -151,22 +151,20 @@ func startDiscordDirectProxy(parent context.Context, route netbind.Route, listen
 // Маршрут он не меняет: соединения идут обычным путём под десинк. Нужен он,
 // чтобы журнал показывал, на каком узле застрял клиент, и чтобы соединение без
 // ответа обрывалось сразу — клиент повторяет его уже со следующей стратегией.
-func startDiscordWatchProxy(parent context.Context, listen string, sites, spotify bool, logger *slog.Logger) (*discordDirectProxy, error) {
+func startDiscordWatchProxy(parent context.Context, listen string, sites, spotify bool, reserve *warpRoute, logger *slog.Logger) (*discordDirectProxy, error) {
 	ln, err := net.Listen("tcp4", listen)
 	if err != nil {
 		return nil, fmt.Errorf("не удалось открыть локальный прокси Discord: %w", err)
 	}
 	ctx, cancel := context.WithCancel(parent)
 	p := &discordDirectProxy{Listen: ln.Addr().String(), cancel: cancel, done: make(chan struct{})}
-	dial := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	// Узел Discord, который не открывается напрямую ни на одной стратегии,
 	// уходит в туннель WARP; сторонние узлы остаются на прямом пути.
-	reserve := newWARPRoute(defaultStateDir, dial, logger)
 	go reserve.Prewarm(ctx)
 	// Через тот же прокси и тот же туннель идут сайты, которые браузер
 	// приводит сюда по PAC: их соединения замерзали на прямом пути.
 	var siteList *siteReserve
-	passthrough := discordproxy.DialContextFunc(dial)
+	passthrough := discordproxy.DialContextFunc(reserve.direct)
 	if sites || spotify {
 		siteList = newSitePAC(ctx, reserve, windowsPACSettings{}, p.Listen, logger, sites, spotify)
 	}
@@ -194,7 +192,6 @@ func startDiscordWatchProxy(parent context.Context, listen string, sites, spotif
 		if siteList != nil {
 			siteList.Close()
 		}
-		reserve.Close()
 		close(p.done)
 	}()
 	return p, nil

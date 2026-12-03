@@ -56,13 +56,12 @@ func spotifyDialer(parent context.Context, route *warpRoute, fallback discordpro
 	}
 }
 
-func startSpotifyProxy(parent context.Context, logger *slog.Logger) (*discordDirectProxy, *siteReserve, error) {
-	ln, err := net.Listen("tcp4", spotifyProxyListen)
+func startSpotifyProxy(parent context.Context, listen string, reserve *warpRoute, logger *slog.Logger) (*discordDirectProxy, *siteReserve, error) {
+	ln, err := net.Listen("tcp4", listen)
 	if err != nil {
 		return nil, nil, err
 	}
 	ctx, stop := context.WithCancel(parent)
-	reserve := newWARPRoute(defaultStateDir, nil, logger)
 	sites := newSitePAC(ctx, reserve, windowsPACSettings{}, ln.Addr().String(), logger, false, true)
 	reserve.ensure(ctx)
 	p := &discordDirectProxy{Listen: ln.Addr().String(), cancel: stop, done: make(chan struct{})}
@@ -71,7 +70,6 @@ func startSpotifyProxy(parent context.Context, logger *slog.Logger) (*discordDir
 	go func() {
 		_ = server.Serve(ctx, ln)
 		sites.Close()
-		reserve.Close()
 		close(p.done)
 	}()
 	return p, sites, nil
