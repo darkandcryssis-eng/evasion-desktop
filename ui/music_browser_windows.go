@@ -34,11 +34,31 @@ func startWindowsMusicBrowser(exe, url string) error {
 		return err
 	}
 	defer windows.CloseHandle(process)
-	var shellToken windows.Token
-	if err := windows.OpenProcessToken(process, windows.TOKEN_QUERY|windows.TOKEN_DUPLICATE, &shellToken); err != nil {
+	var queryToken windows.Token
+	if err := windows.OpenProcessToken(process, windows.TOKEN_QUERY, &queryToken); err != nil {
 		return err
 	}
-	defer shellToken.Close()
+	defer queryToken.Close()
+	return launchWindowsMusicBrowserForShell(queryToken.IsElevated(), func() error {
+		return startBrowserMusicCommand(exe, url)
+	}, func() error {
+		var shellToken windows.Token
+		if err := windows.OpenProcessToken(process, windows.TOKEN_QUERY|windows.TOKEN_DUPLICATE, &shellToken); err != nil {
+			return err
+		}
+		defer shellToken.Close()
+		return startWindowsMusicBrowserWithShellToken(exe, url, shellToken)
+	})
+}
+
+func launchWindowsMusicBrowserForShell(shellElevated bool, launchDirect, launchWithToken func() error) error {
+	if shellElevated {
+		return launchDirect()
+	}
+	return launchWithToken()
+}
+
+func startWindowsMusicBrowserWithShellToken(exe, url string, shellToken windows.Token) error {
 	token, err := duplicateWindowsMusicShellToken(shellToken)
 	if err != nil {
 		return err

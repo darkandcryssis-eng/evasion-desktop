@@ -3,10 +3,39 @@
 package main
 
 import (
+	"errors"
 	"testing"
 
 	"golang.org/x/sys/windows"
 )
+
+func TestLaunchWindowsMusicBrowserForShell(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		elevated bool
+	}{
+		{name: "elevated shell uses a normal launch", elevated: true},
+		{name: "unelevated shell uses its own token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			launchErr := errors.New("launch failed")
+			err := launchWindowsMusicBrowserForShell(tc.elevated, func() error {
+				if !tc.elevated {
+					t.Fatal("must not launch with the elevated Evasion token")
+				}
+				return launchErr
+			}, func() error {
+				if tc.elevated {
+					t.Fatal("must not switch tokens when the shell is already elevated")
+				}
+				return launchErr
+			})
+			if !errors.Is(err, launchErr) {
+				t.Fatalf("launch error = %v, want %v", err, launchErr)
+			}
+		})
+	}
+}
 
 func TestDuplicateWindowsMusicShellTokenPreservesDesktopPrivileges(t *testing.T) {
 	var source windows.Token
