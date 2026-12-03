@@ -195,15 +195,16 @@ func runCommand(ctx context.Context, args []string) error {
 
 	// Транспорт A (hosts-подмена): применяется до любого режима, чтобы DNS уже
 	// отдавал нужные IP к моменту старта клиента. Идемпотентно: если блок уже
-	// совпадает с конфигом, hosts не трогается. Нужны права администратора,
-	// без них — внятная ошибка (а не тихий пропуск с «молча не работает»).
+	// совпадает с конфигом, hosts не переписывается. Без прав администратора
+	// возвращаем ошибку, а при недоступном hosts запускаемся без подмены.
 	if cfg.TransportFallback.Enabled {
-		selected, err := applyTransportFallbackOnStart(ctx, cfg.TransportFallback, logger)
+		stopFallbackMonitor, err := startTransportFallback(ctx, cfg.TransportFallback, logger, nil, elevated)
 		if err != nil {
 			return err
 		}
-		stopFallbackMonitor := startTransportFallbackMonitor(ctx, cfg.TransportFallback, selected, logger, nil)
-		defer stopFallbackMonitor()
+		if stopFallbackMonitor != nil {
+			defer stopFallbackMonitor()
+		}
 	}
 
 	// Этап 1: системный перехват через WinDivert. Путь данных другой, но выбор

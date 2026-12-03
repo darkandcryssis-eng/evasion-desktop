@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -594,18 +595,13 @@ func sameTransportFallbackSelection(a, b config.TransportFallback) bool {
 	return true
 }
 
-// applyTransportFallbackOnStart проверяет кандидатов и применяет hosts-блок.
-func applyTransportFallbackOnStart(ctx context.Context, f config.TransportFallback, logger *slog.Logger) (config.TransportFallback, error) {
-	return applyTransportFallbackOnStartWithProbe(ctx, f, logger, nil)
-}
-
-func applyTransportFallbackOnStartWithProbe(ctx context.Context, f config.TransportFallback, logger *slog.Logger, probe fallbackCandidateProbe) (config.TransportFallback, error) {
-	if elev, checked := elevated(); checked && !elev {
-		return config.TransportFallback{}, fmt.Errorf("transport_fallback включён, но нет прав администратора — hosts править нельзя")
+func startTransportFallback(ctx context.Context, f config.TransportFallback, logger *slog.Logger, probe fallbackCandidateProbe, checkElevation func() (bool, bool)) (func(), error) {
+	if elev, checked := checkElevation(); checked && !elev {
+		return nil, fmt.Errorf("transport_fallback включён, но нет прав администратора — hosts править нельзя")
 	}
 	selected, unavailable := selectHealthyTransportFallback(ctx, f, probe)
 	if err := ctx.Err(); err != nil {
-		return config.TransportFallback{}, err
+		return nil, err
 	}
 	// Домены, которые прошлый сеанс оставил обычному DNS (все запасные адреса
 	// молчали, настоящий отвечал), сразу не закрепляем: иначе после каждого
@@ -626,8 +622,16 @@ func applyTransportFallbackOnStartWithProbe(ctx context.Context, f config.Transp
 	}
 	warnUnavailableTransportFallback(unavailable, logger)
 	changed, err := applyFallback(selected)
+	if err == nil && !changed {
+		err = checkHostsWritable()
+	}
 	if err != nil {
-		return config.TransportFallback{}, fmt.Errorf("transport_fallback: %w", err)
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			logger.Warn("Файл hosts закрыт для записи, обход работает без запасных адресов", "ошибка", err)
+			return nil, nil
+		}
+		return nil, fmt.Errorf("transport_fallback: %w", err)
 	}
 	// Пишем в журнал системных изменений — одинаково для changed=true/false.
 	// Если блок там уже есть (прошлый запуск), Record его замещает с новым
@@ -644,7 +648,18 @@ func applyTransportFallbackOnStartWithProbe(ctx context.Context, f config.Transp
 		logger.Info("transport_fallback: блок уже в hosts, пропуск",
 			"id", hostsBlockID, "групп_IP", len(selected.Entries), "доменов", len(allDomains))
 	}
-	return selected, nil
+	return startTransportFallbackMonitor(ctx, f, selected, logger, probe), nil
+}
+
+func checkHostsWritable() error {
+	f, err := os.OpenFile(systemHostsPath, os.O_WRONLY, 0)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("открытие hosts для записи: %w", err)
+	}
+	return f.Close()
 }
 
 // transportFallbackNudge — внеплановая перепроверка: движок зовёт её, когда

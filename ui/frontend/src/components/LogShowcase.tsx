@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { LogLine } from "../api";
 import { emptyFlow, resume, STEP } from "../logFlow";
-import { phrases } from "../logPhrases";
+import { HOSTS_UNAVAILABLE_WARNING, phrases } from "../logPhrases";
 import { startVisibleLoop } from "../windowActivity";
 
 const TAB_HEIGHT = 34, TAB_WIDTH = 124, TAB_RADIUS = 16, NOTCH = 18, RADIUS = 22;
@@ -38,7 +38,7 @@ export function LogStream({ logs, live, motion, session = "" }: { logs: LogLine[
   return (
     <div className="stream" aria-hidden="true" data-still={!motion || undefined}>
       <div className="stream__run" style={{ transform: `translateY(${-(rows[rows.length - 1]?.id ?? 0) * ROW}px)` }}>
-        {rows.map((row) => <p key={row.id} data-kept={row.id <= kept.current || undefined} style={{ top: row.id * ROW }}>{row.text}</p>)}
+        {rows.map((row) => <p key={row.id} data-kept={row.id <= kept.current || undefined} data-hosts-warning={row.text === HOSTS_UNAVAILABLE_WARNING || undefined} style={{ top: row.id * ROW }}>{row.text}</p>)}
       </div>
     </div>
   );
