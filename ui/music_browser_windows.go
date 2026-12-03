@@ -10,6 +10,13 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func duplicateWindowsMusicShellToken(shellToken windows.Token) (windows.Token, error) {
+	var token windows.Token
+	err := windows.DuplicateTokenEx(shellToken, windows.TOKEN_QUERY|windows.TOKEN_DUPLICATE|windows.TOKEN_ASSIGN_PRIMARY, nil,
+		windows.SecurityImpersonation, windows.TokenPrimary, &token)
+	return token, err
+}
+
 func startWindowsMusicBrowser(exe, url string) error {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return startBrowserMusicCommand(exe, url)
@@ -32,12 +39,7 @@ func startWindowsMusicBrowser(exe, url string) error {
 		return err
 	}
 	defer shellToken.Close()
-	if shellToken.IsElevated() {
-		return errors.New("Проводник запущен с правами администратора; откройте расширения вручную")
-	}
-	var token windows.Token
-	err = windows.DuplicateTokenEx(shellToken, windows.TOKEN_QUERY|windows.TOKEN_DUPLICATE|windows.TOKEN_ASSIGN_PRIMARY, nil,
-		windows.SecurityImpersonation, windows.TokenPrimary, &token)
+	token, err := duplicateWindowsMusicShellToken(shellToken)
 	if err != nil {
 		return err
 	}
