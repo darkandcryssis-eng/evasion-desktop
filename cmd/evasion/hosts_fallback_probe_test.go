@@ -97,6 +97,62 @@ func TestStartTransportFallbackHostsAccess(t *testing.T) {
 	}
 }
 
+type hostsFileWithSyncFailure struct {
+	*os.File
+	failures int
+}
+
+func (f *hostsFileWithSyncFailure) Sync() error {
+	if f.failures > 0 {
+		f.failures--
+		return &os.PathError{Op: "sync", Path: f.Name(), Err: os.ErrPermission}
+	}
+	return f.File.Sync()
+}
+
+func TestReplaceHostsContentsAfterSyncFailure(t *testing.T) {
+	original := []byte("\xef\xbb\xbf127.0.0.1 localhost\r\n")
+	replacement := []byte("192.0.2.1 gateway.example.org\r\n")
+	for _, tc := range []struct {
+		name     string
+		failures int
+	}{
+		{name: "restored", failures: 1},
+		{name: "restore failed", failures: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "hosts")
+			if err := os.WriteFile(path, original, 0644); err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.OpenFile(path, os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			fault := &hostsFileWithSyncFailure{File: f, failures: tc.failures}
+			err = replaceHostsContents(fault, replacement, original)
+			if !errors.Is(err, os.ErrPermission) || fault.failures != 0 {
+				t.Fatalf("expected write and restore attempts: %v", err)
+			}
+			var unavailableErr *hostsUnavailableError
+			if tc.failures == 2 {
+				if errors.As(err, &unavailableErr) || !strings.Contains(err.Error(), "не удалось восстановить hosts") {
+					t.Fatalf("failed restore should remain fatal: %v", err)
+				}
+				return
+			}
+			if !errors.As(err, &unavailableErr) {
+				t.Fatalf("successful restore should allow startup without fallback: %v", err)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(got, original) {
+				t.Fatalf("hosts contents = %q, %v; want byte-for-byte original %q", got, err, original)
+			}
+		})
+	}
+}
+
 func TestSelectHealthyTransportFallbackUsesFirstSuccessfulInConfiguredOrder(t *testing.T) {
 	fallback := config.TransportFallback{Enabled: true, Entries: []config.TransportFallbackEntry{{
 		SafeIP:  "192.0.2.1",

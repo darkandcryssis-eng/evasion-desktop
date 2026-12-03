@@ -194,7 +194,7 @@ func undoHostsEntry(rec sysmanifest.Record) error {
 	if !h.Remove(blockID) {
 		return nil // блока уже нет — идемпотентно ок
 	}
-	if err := writeHostsInPlace(systemHostsPath, h.Render()); err != nil {
+	if err := writeHostsInPlace(systemHostsPath, h.Render(), data); err != nil {
 		return err
 	}
 	return nil
