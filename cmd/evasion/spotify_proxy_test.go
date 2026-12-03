@@ -7,6 +7,8 @@ import (
 	"net"
 	"strings"
 	"testing"
+
+	"github.com/fitting-1c/evasion/internal/youtubeproxy"
 )
 
 func TestSpotifyWARP(t *testing.T) {
@@ -42,5 +44,33 @@ func TestSpotifyWARP(t *testing.T) {
 	_, _ = dial(context.Background(), "tcp", "unrelated.akamaized.net:443")
 	if !direct || spotifyHost("notspotify.com") || spotifyHost("spotify.com.invalid") || spotifyHost("rpc.spotilocal.com") {
 		t.Fatal("non-Spotify or local hosts must not use the Spotify tunnel")
+	}
+}
+
+func TestSpotifySharesYouTubePAC(t *testing.T) {
+	pac := &fakePACSettings{}
+	url := "http://" + defaultYouTubeTunnelListen + "/proxy.pac"
+	restore, err := installYouTubePAC(pac, t.TempDir()+"/backup.json", url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
+	script := youtubeproxy.PACWithRoute(defaultYouTubeTunnelListen, spotifyProxyListen, spotifyDomains[:])
+	for _, want := range []string{`host == "youtube.com"`, `host == "spotify.com"`,
+		`return "PROXY ` + defaultYouTubeTunnelListen + `; DIRECT"`,
+		`return "PROXY ` + spotifyProxyListen + `"`, `return "DIRECT"`} {
+		if !strings.Contains(script, want) {
+			t.Errorf("shared PAC missing %q: %s", want, script)
+		}
+	}
+	if pac.current.AutoConfigURL != url || pac.notified != 1 {
+		t.Fatalf("YouTube did not retain the single Windows PAC: %+v", pac.current)
+	}
+	if strings.Index(script, `host == "youtube.com"`) >= strings.Index(script, `host == "spotify.com"`) {
+		t.Fatal("YouTube must have priority in the shared PAC")
+	}
+	restore()
+	if pac.current.AutoConfigURL != "" || pac.notified != 2 {
+		t.Fatalf("shared PAC did not restore Windows settings: %+v", pac.current)
 	}
 }

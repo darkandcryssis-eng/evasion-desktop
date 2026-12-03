@@ -56,20 +56,15 @@ func spotifyDialer(parent context.Context, route *warpRoute, fallback discordpro
 	}
 }
 
-func startSpotifyProxy(parent context.Context, logger *slog.Logger) (*discordDirectProxy, error) {
+func startSpotifyProxy(parent context.Context, logger *slog.Logger) (*discordDirectProxy, *siteReserve, error) {
 	ln, err := net.Listen("tcp4", spotifyProxyListen)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ctx, stop := context.WithCancel(parent)
 	reserve := newWARPRoute(defaultStateDir, nil, logger)
 	sites := newSitePAC(ctx, reserve, windowsPACSettings{}, ln.Addr().String(), logger, false, true)
-	if !sites.enableSpotify() {
-		stop()
-		_ = ln.Close()
-		sites.Close()
-		return nil, errors.New("не удалось подключить сценарий прокси Windows")
-	}
+	reserve.ensure(ctx)
 	p := &discordDirectProxy{Listen: ln.Addr().String(), cancel: stop, done: make(chan struct{})}
 	dial := spotifyDialer(ctx, reserve, nil)
 	server := &discordproxy.Server{Dial: dial, Passthrough: dial, PAC: sites.PAC, Logger: logger}
@@ -79,5 +74,5 @@ func startSpotifyProxy(parent context.Context, logger *slog.Logger) (*discordDir
 		reserve.Close()
 		close(p.done)
 	}()
-	return p, nil
+	return p, sites, nil
 }

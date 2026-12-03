@@ -60,6 +60,7 @@ type siteReserve struct {
 	now      func() time.Time
 	wait     time.Duration
 	spotify  bool
+	watch    bool
 
 	mu        sync.Mutex
 	stalls    map[string][]time.Time
@@ -78,7 +79,7 @@ func newSiteReserve(ctx context.Context, route *warpRoute, settings pacSettings,
 
 func newSitePAC(ctx context.Context, route *warpRoute, settings pacSettings, listen string, logger *slog.Logger, sites, spotify bool) *siteReserve {
 	s := &siteReserve{ctx: ctx, route: route, settings: settings, listen: listen, prefix: "http://" + listen + "/proxy.pac", spotify: spotify,
-		log: logger, now: time.Now, wait: siteTunnelWait,
+		log: logger, now: time.Now, wait: siteTunnelWait, watch: sites,
 		stalls: map[string][]time.Time{}, desynced: map[string]bool{}, pending: map[string]bool{}, sites: map[string]bool{}}
 	clearStaleSitePAC(settings, listen)
 	if !sites {
@@ -291,7 +292,10 @@ func writeSitePACRule(b *strings.Builder, hosts []string, directive string) {
 
 // Close убирает сценарий из Windows, если он всё ещё наш.
 func (s *siteReserve) Close() {
-	siteStallHook.Store(nil)
+	if s.watch {
+		siteStallHook.Store(nil)
+		siteForceHook.Store(nil)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refused = true

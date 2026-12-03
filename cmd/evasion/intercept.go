@@ -350,23 +350,38 @@ func runIntercept(opts interceptOptions) error {
 		}
 	}
 	spotify := opts.spotifyWARP && !cfg.Observe
+	youtubeEnabled := !cfg.Observe && domainSet.Matches("www.youtube.com", "www.youtube.com") && youtubetune.ValidateVideoGroup(cfg) == nil
+	youtubeMayOwnPAC := !auto && !voice.probe && youtubeEnabled && (youtubeProfile != "" || route.Tunnel)
 	clearStaleSitePAC(windowsPACSettings{}, spotifyProxyListen)
-	if !route.Tunnel && discordListen == "" {
-		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, opts.siteReserve, spotify, logger)
+	startDiscordWatch := func(sharedSpotify bool) *discordDirectProxy {
+		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, opts.siteReserve, sharedSpotify, logger)
 		if err != nil {
 			logger.Warn("локальный прокси Discord не поднят, клиент идёт без него", "err", err)
-		} else {
-			discordListen, discordForce = dp.Listen, true
+			return nil
+		}
+		discordListen, discordForce = dp.Listen, true
+		logger.Info("Discord идёт через локальный прокси под обход: соединения без ответа обрываются для повтора", "listen", discordListen)
+		return dp
+	}
+	if !route.Tunnel && discordListen == "" && !youtubeMayOwnPAC {
+		if dp := startDiscordWatch(spotify); dp != nil {
 			defer dp.Close()
-			logger.Info("Discord идёт через локальный прокси под обход: соединения без ответа обрываются для повтора", "listen", discordListen)
 			spotify = false
 		}
 	}
+	var spotifyListen string
+	var spotifyPAC *siteReserve
 	if spotify {
-		if p, err := startSpotifyProxy(ctx, logger); err != nil {
+		if p, pac, err := startSpotifyProxy(ctx, logger); err != nil {
 			logger.Warn("маршрут Spotify недоступен", "err", err)
 		} else {
 			defer p.Close()
+			spotifyListen, spotifyPAC = p.Listen, pac
+		}
+	}
+	publishSpotifyPAC := func() {
+		if spotifyPAC != nil && !spotifyPAC.publish() {
+			logger.Warn("маршрут Spotify недоступен: сценарий прокси Windows не установлен")
 		}
 	}
 	if telegramProfile != "" {
@@ -385,6 +400,7 @@ func runIntercept(opts interceptOptions) error {
 	// должен работать (движок поднят), иначе голос даже не пытается соединиться
 	// и сканировать нечего. Вместо десинка голоса там поднимается скан UDP.
 	if auto || voice.probe {
+		publishSpotifyPAC()
 		if redirect {
 			logger.Warn("--rtc-redirect не поддержан вместе с --auto, проигнорирован")
 		}
@@ -445,7 +461,7 @@ func runIntercept(opts interceptOptions) error {
 	}
 
 	var youtube *youtubeMux
-	if !cfg.Observe && domainSet.Matches("www.youtube.com", "www.youtube.com") && youtubetune.ValidateVideoGroup(cfg) == nil {
+	if youtubeEnabled {
 		youtube, err = newYouTubeMux(provider, domainSet)
 		if err != nil {
 			return err
@@ -623,7 +639,7 @@ func runIntercept(opts interceptOptions) error {
 			go forceSites(youtubetune.Domains, "ни один способ обхода YouTube не сработал")
 		}
 		if youtubeProfile != "" {
-			yt, err := startYouTubeTunnel(ctx, youtubeProfile, "", defaultYouTubeTunnelListen, defaultStateDir, true, false, logger)
+			yt, err := startYouTubeTunnel(ctx, youtubeProfile, "", defaultYouTubeTunnelListen, defaultStateDir, spotifyListen, true, false, logger)
 			if err != nil {
 				logger.Error("автоматический VLESS-резерв YouTube недоступен; прямой обход продолжает работать", "err", err)
 			} else {
@@ -652,7 +668,7 @@ func runIntercept(opts interceptOptions) error {
 			// обход; VPN остаётся запасным путём.
 			youtube.dial = netbind.Dialer(route.Physical.Index)
 			youtube.deep = true
-			yb, err := startYouTubeBypass(ctx, route, defaultYouTubeTunnelListen, defaultStateDir, logger)
+			yb, err := startYouTubeBypass(ctx, route, defaultYouTubeTunnelListen, defaultStateDir, spotifyListen, logger)
 			if err != nil {
 				logger.Error("YouTube мимо VPN недоступен, он останется в VPN", "err", err)
 			} else {
@@ -683,6 +699,14 @@ func runIntercept(opts interceptOptions) error {
 		defer func() { autoCancel(); <-autoDone }()
 	} else {
 		writeYouTubeJSON(filepath.Join(defaultStateDir, "youtube-health.json"), youtubeHealth{PID: enginePID(), At: time.Now().UTC(), Phase: "disabled", Profile: "current"})
+	}
+	if youtubeListen == "" {
+		publishSpotifyPAC()
+	}
+	if youtubeMayOwnPAC && !route.Tunnel && discordListen == "" {
+		if dp := startDiscordWatch(false); dp != nil {
+			defer dp.Close()
+		}
 	}
 	// killswitch: при потере связности с контрольными целями — прозрачный режим
 	// (1.6). Без контрольных целей сторож не запускается: судить о связности не
