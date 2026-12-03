@@ -171,7 +171,7 @@ func (a *App) OpenBrowserMusic(browser string) error {
 		if browser == "opera" {
 			locations = append(locations, "Opera/launcher.exe", "Programs/Opera/opera.exe", "Opera/opera.exe")
 		}
-		for _, name := range []string{"LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"} {
+		for _, name := range []string{"ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"} {
 			base := os.Getenv(name)
 			if base == "" {
 				continue
@@ -179,7 +179,7 @@ func (a *App) OpenBrowserMusic(browser string) error {
 			for _, path := range locations {
 				exe := filepath.Join(base, filepath.FromSlash(path))
 				if _, err := os.Stat(exe); err == nil {
-					return startBrowserMusicCommand(exe, target.url)
+					return startWindowsMusicBrowser(exe, target.url)
 				}
 			}
 		}
