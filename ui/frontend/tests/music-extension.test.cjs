@@ -22,6 +22,28 @@ test("list respects compatible sources, storage priority and file revisions", ()
   assert.equal(result.has("3"), false);
 });
 
+test("worker lookup returns all listed IDs in a batch larger than four", async () => {
+  const listeners = [];
+  const ids = [11, 12, 13, 14, 15, 16].map(String);
+  const context = vm.createContext({
+    URL, AbortSignal,
+    fetch: async (url) => {
+      if (url.endsWith("/local-config.json")) return Response.json({token: "a".repeat(64)});
+      if (url.endsWith("/music/status")) return Response.json({enabled: true});
+      return Response.json({sources: [{tracksStorages: [{urlTemplate: raw + "%%", trackIds: ids.map(Number)}]}]});
+    },
+    chrome: {runtime: {
+      getURL: (file) => "chrome-extension://test/" + file,
+      onMessage: {addListener: (listener) => listeners.push(listener)},
+    }},
+  });
+  vm.runInContext(source("worker"), context);
+  const result = await new Promise((resolve) => {
+    assert.equal(listeners[0]({type: "lookup", ids: [...ids, "11", "999"]}, {tab: {}, url: host + "/"}, resolve), true);
+  });
+  assert.deepEqual(Object.entries(result), ids.map((id) => [id, raw + id]));
+});
+
 test("page rewrites matched single and batch responses and preserves ordinary playback when off", async () => {
   const input = { trackId: "22", codec: "aac", key: "original", url: host + "/original" };
   let rawResponse = input;

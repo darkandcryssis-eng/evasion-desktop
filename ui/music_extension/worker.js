@@ -134,7 +134,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         if (!lookup) return null;
         const tracks = await pending;
         if (!tracks || !Array.isArray(message.ids) || message.ids.length > 100) return null;
-        const ids = [...new Set(message.ids)].filter((id) => tracks.has(id)).slice(0, 4);
+        const ids = [...new Set(message.ids)].filter((id) => tracks.has(id));
         if (!ids.length || !(await enabled())) return null;
         return Object.fromEntries(ids.map((id) => [id, tracks.get(id)]));
     })().then(reply, () => reply(null));
