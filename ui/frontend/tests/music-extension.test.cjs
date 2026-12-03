@@ -55,7 +55,7 @@ test("bridge keeps every returned URL live when replacement audio exceeds the ba
   };
   vm.runInNewContext(source("bridge"), {
     window: page, location: {origin: host}, setInterval() {}, atob: (value) => value,
-    Uint8Array: {from: () => ({length: 20 * 1024 * 1024})},
+    Uint8Array: {from: (size) => ({length: Number(size) * 1024 * 1024})},
     Blob: class { constructor([bytes]) { this.size = bytes.length; } },
     URL: {
       createObjectURL(blob) {
@@ -69,7 +69,7 @@ test("bridge keeps every returned URL live when replacement audio exceeds the ba
     },
     chrome: {runtime: {async sendMessage(message) {
       if (message.type === "lookup") return Object.fromEntries(message.ids.map((id) => [id, raw + id]));
-      if (message.type === "audio") return "audio";
+      if (message.type === "audio") return message.trackId === "16" ? "4" : "20";
     }}},
   });
   const request = (id, ids) => new Promise((resolve) => {
@@ -82,6 +82,10 @@ test("bridge keeps every returned URL live when replacement audio exceeds the ba
   assert.equal(replacements.length, 3);
   assert.ok(replacements.every((url) => live.has(url)));
   assert.equal(live.has(old["10"]), false);
+  const small = await request(3, ["16"]);
+  const full = await request(4, ["11", "12", "13", "17"]);
+  assert.equal(full["17"], null);
+  assert.ok(live.has(small["16"]), "rejected replacement must not evict the unpinned track");
 });
 
 test("page rewrites matched single and batch responses and preserves ordinary playback when off", async () => {

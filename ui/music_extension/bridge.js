@@ -15,16 +15,22 @@
             if (typeof encoded !== 'string') return null;
             const decoded = atob(encoded);
             const bytes = Uint8Array.from(decoded, (character) => character.charCodeAt(0));
-            if (bytes.length > cacheLimit) return null;
-            for (const [key, older] of audio) {
-                if (cachedBytes + bytes.length <= cacheLimit) break;
-                if (!inUse.has(key) && older.url) {
+            let needed = cachedBytes + bytes.length - cacheLimit;
+            if (needed > 0) {
+                const victims = [];
+                for (const [key, older] of audio) {
+                    if (inUse.has(key) || !older.url) continue;
+                    victims.push([key, older]);
+                    needed -= older.bytes;
+                    if (needed <= 0) break;
+                }
+                if (needed > 0) return null;
+                for (const [key, older] of victims) {
                     URL.revokeObjectURL(older.url);
                     cachedBytes -= older.bytes;
                     audio.delete(key);
                 }
             }
-            if (cachedBytes + bytes.length > cacheLimit) return null;
             entry.bytes = bytes.length;
             entry.url = URL.createObjectURL(new Blob([bytes], {type: 'audio/mpeg'}));
             cachedBytes += entry.bytes;
