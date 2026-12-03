@@ -59,6 +59,7 @@ type siteReserve struct {
 	log      *slog.Logger
 	now      func() time.Time
 	wait     time.Duration
+	spotify  bool
 
 	mu        sync.Mutex
 	stalls    map[string][]time.Time
@@ -72,10 +73,17 @@ type siteReserve struct {
 }
 
 func newSiteReserve(ctx context.Context, route *warpRoute, settings pacSettings, listen string, logger *slog.Logger) *siteReserve {
-	s := &siteReserve{ctx: ctx, route: route, settings: settings, listen: listen, prefix: "http://" + listen + "/proxy.pac",
+	return newSitePAC(ctx, route, settings, listen, logger, true, false)
+}
+
+func newSitePAC(ctx context.Context, route *warpRoute, settings pacSettings, listen string, logger *slog.Logger, sites, spotify bool) *siteReserve {
+	s := &siteReserve{ctx: ctx, route: route, settings: settings, listen: listen, prefix: "http://" + listen + "/proxy.pac", spotify: spotify,
 		log: logger, now: time.Now, wait: siteTunnelWait,
 		stalls: map[string][]time.Time{}, desynced: map[string]bool{}, pending: map[string]bool{}, sites: map[string]bool{}}
 	clearStaleSitePAC(settings, listen)
+	if !sites {
+		return s
+	}
 	hook := s.Stall
 	siteStallHook.Store(&hook)
 	force := s.Force
@@ -259,19 +267,26 @@ func (s *siteReserve) PAC() string {
 	s.mu.Unlock()
 	sort.Strings(hosts)
 	var b strings.Builder
-	b.WriteString("function FindProxyForURL(url, host) {\n  host = host.toLowerCase();\n")
+	b.WriteString("function FindProxyForURL(url, host) {\n  host = host.toLowerCase().replace(/\\.$/, \"\");\n")
+	if s.spotify {
+		writeSitePACRule(&b, spotifyDomains[:], "PROXY "+s.listen)
+	}
 	if len(hosts) > 0 {
-		b.WriteString("  if (shExpMatch(url, \"https://*\") && (\n")
-		for i, host := range hosts {
-			if i > 0 {
-				b.WriteString(" ||\n")
-			}
-			fmt.Fprintf(&b, "      host == %q || dnsDomainIs(host, %q)", host, "."+host)
-		}
-		fmt.Fprintf(&b, ")) {\n    return \"PROXY %s; DIRECT\";\n  }\n", s.listen)
+		writeSitePACRule(&b, hosts, "PROXY "+s.listen+"; DIRECT")
 	}
 	b.WriteString("  return \"DIRECT\";\n}\n")
 	return b.String()
+}
+
+func writeSitePACRule(b *strings.Builder, hosts []string, directive string) {
+	b.WriteString("  if (shExpMatch(url, \"https://*\") && (\n")
+	for i, host := range hosts {
+		if i > 0 {
+			b.WriteString(" ||\n")
+		}
+		fmt.Fprintf(b, "      host == %q || dnsDomainIs(host, %q)", host, "."+host)
+	}
+	fmt.Fprintf(b, ")) {\n    return %q;\n  }\n", directive)
 }
 
 // Close убирает сценарий из Windows, если он всё ещё наш.

@@ -19,8 +19,9 @@ import (
 )
 
 type tuningSettings struct {
-	YouTube  bool `json:"youtube"`
-	Telegram bool `json:"telegram"`
+	YouTube     bool `json:"youtube"`
+	Telegram    bool `json:"telegram"`
+	SpotifyWARP bool `json:"spotifyWarp"`
 }
 
 type youtubeProfile struct {
@@ -34,15 +35,16 @@ type youtubeProfile struct {
 }
 
 type NetworkTuningView struct {
-	Health    YouTubeHealthView `json:"health"`
-	YouTube   bool              `json:"youtube"`
-	Telegram  bool              `json:"telegram"`
-	Busy      bool              `json:"busy"`
-	Phase     string            `json:"phase"`
-	Profile   string            `json:"profile"`
-	QUIC      string            `json:"quic"`
-	CheckedAt string            `json:"checkedAt"`
-	Error     string            `json:"error"`
+	Health      YouTubeHealthView `json:"health"`
+	YouTube     bool              `json:"youtube"`
+	Telegram    bool              `json:"telegram"`
+	SpotifyWARP bool              `json:"spotifyWarp"`
+	Busy        bool              `json:"busy"`
+	Phase       string            `json:"phase"`
+	Profile     string            `json:"profile"`
+	QUIC        string            `json:"quic"`
+	CheckedAt   string            `json:"checkedAt"`
+	Error       string            `json:"error"`
 }
 
 type networkTuner struct {
@@ -139,7 +141,7 @@ func (a *App) GetNetworkTuning(opts StartOptions) NetworkTuningView {
 		return v
 	}
 	s := readTuningSettings(l.Base)
-	v.YouTube, v.Telegram = s.YouTube, s.Telegram
+	v.YouTube, v.Telegram, v.SpotifyWARP = s.YouTube, s.Telegram, s.SpotifyWARP
 	if p, ok := readYouTubeProfile(l.Base, networkFingerprint(), tuningConfigHash(l.Config, opts)); ok {
 		v.Profile, v.QUIC, v.CheckedAt = p.Profile, p.QUIC, p.At.Format(time.RFC3339)
 	}
@@ -158,6 +160,14 @@ func (a *App) GetNetworkTuning(opts StartOptions) NetworkTuningView {
 }
 
 func (a *App) SetNetworkTuningSettings(youtube, telegram bool) error {
+	return a.updateTuningSettings(func(s *tuningSettings) { s.YouTube, s.Telegram = youtube, telegram })
+}
+
+func (a *App) SetSpotifyWARP(enabled bool) error {
+	return a.updateTuningSettings(func(s *tuningSettings) { s.SpotifyWARP = enabled })
+}
+
+func (a *App) updateTuningSettings(update func(*tuningSettings)) error {
 	a.lifecycle.Lock()
 	defer a.lifecycle.Unlock()
 	a.tuner.mu.Lock()
@@ -169,7 +179,9 @@ func (a *App) SetNetworkTuningSettings(youtube, telegram bool) error {
 	if err != nil {
 		return err
 	}
-	b, _ := json.Marshal(tuningSettings{YouTube: youtube, Telegram: telegram})
+	s := readTuningSettings(l.Base)
+	update(&s)
+	b, _ := json.Marshal(s)
 	return writeAtomic(filepath.Join(l.Base, "network-settings.json"), b)
 }
 

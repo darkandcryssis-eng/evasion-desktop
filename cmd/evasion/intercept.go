@@ -274,6 +274,7 @@ type interceptOptions struct {
 	ytStartProfile, discordProfile              string
 	youtubeProfile, telegramProfile, ipListPath string
 	siteReserve                                 bool
+	spotifyWARP                                 bool
 	albionRoute                                 bool
 }
 
@@ -348,14 +349,24 @@ func runIntercept(opts interceptOptions) error {
 			logger.Info("Discord идёт через VPN; прямой путь — резерв на случай отказа VPN", "listen", discordListen, "адаптер", route.Physical.Name)
 		}
 	}
+	spotify := opts.spotifyWARP && !cfg.Observe
+	clearStaleSitePAC(windowsPACSettings{}, spotifyProxyListen)
 	if !route.Tunnel && discordListen == "" {
-		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, opts.siteReserve, logger)
+		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, opts.siteReserve, spotify, logger)
 		if err != nil {
 			logger.Warn("локальный прокси Discord не поднят, клиент идёт без него", "err", err)
 		} else {
 			discordListen, discordForce = dp.Listen, true
 			defer dp.Close()
 			logger.Info("Discord идёт через локальный прокси под обход: соединения без ответа обрываются для повтора", "listen", discordListen)
+			spotify = false
+		}
+	}
+	if spotify {
+		if p, err := startSpotifyProxy(ctx, logger); err != nil {
+			logger.Warn("маршрут Spotify недоступен", "err", err)
+		} else {
+			defer p.Close()
 		}
 	}
 	if telegramProfile != "" {

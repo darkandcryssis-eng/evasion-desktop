@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Evasion — Яндекс Музыка",
+  "version": "1.0.0",
+  "description": "Заменяет версии треков в веб-плеере, когда включена замена в Evasion.",
+  "host_permissions": ["http://127.0.0.1/*", "https://raw.githubusercontent.com/*"],
+  "background": {"service_worker": "worker.js"},
+  "content_scripts": [
+    {
+      "matches": ["https://music.yandex.ru/*", "https://music.yandex.com/*", "https://music.yandex.kz/*", "https://music.yandex.by/*"],
+      "run_at": "document_start",
+      "js": ["page.js"],
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://music.yandex.ru/*", "https://music.yandex.com/*", "https://music.yandex.kz/*", "https://music.yandex.by/*"],
+      "run_at": "document_start",
+      "js": ["bridge.js"]
+    }
+  ]
+}

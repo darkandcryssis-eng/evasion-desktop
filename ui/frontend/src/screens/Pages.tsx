@@ -4,7 +4,7 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { ClipboardSetText } from "../../wailsjs/runtime/runtime";
 import {
   api, type AppState, type CustomIPs, type DiagnosticItem, type DiagnosticTone, type DoctorCheck, type ErrorReportsState, type GameFilterSettings, type GameFilterView,
-  type NetworkTuningView, type ReportTelegramState, type ServiceDiagnostic, type SpeedSample, type TargetGroup, type TelegramRoute, type TelegramState,
+  type BrowserMusicView, type NetworkTuningView, type ReportTelegramState, type ServiceDiagnostic, type SpeedSample, type TargetGroup, type TelegramRoute, type TelegramState,
 } from "../api";
 import { loadOptions } from "../preferences";
 import { gameConnectionNote, gameStatus } from "../gameStatus";
@@ -18,6 +18,39 @@ import type { Page, Theme } from "../types";
 
 // Автозапуск есть только в Windows-версии.
 const isMac = navigator.userAgent.includes("Mac");
+
+const musicBrowsers = { chrome: "Chrome", edge: "Edge", yandex: "Яндекс Браузер", opera: "Opera" };
+
+export function BrowserMusicSection() {
+  const poll = usePoll<BrowserMusicView>(api.getBrowserMusic, 1500);
+  const view = poll.value;
+  const [browser, setBrowser] = useState<keyof typeof musicBrowsers>("chrome");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const act = async (fn: () => Promise<void>) => {
+    setBusy(true); setError("");
+    try { await fn(); await poll.refresh(); } catch (e) { setError(String(e)); } finally { setBusy(false); }
+  };
+  return <Glass className="card">
+    <header className="card-head"><span className="kicker">Браузер</span>
+      <Badge tone={view?.connected ? "success" : "neutral"}>{view?.connected ? "Расширение подключено" : "Нет подключения"}</Badge>
+    </header>
+    <Row title="Заменять треки в браузере" note="Работает, пока открыт Evasion.">
+      <Toggle label="Заменять треки в браузере" checked={view?.enabled ?? false} disabled={!view || busy || Boolean(view.error)} onChange={(value) => void act(() => api.setBrowserMusicEnabled(value))} />
+    </Row>
+    <Row title="Установить расширение">
+      <div className="inline inline--tight">
+        <select className="field" aria-label="Браузер" value={browser} onChange={(e) => setBrowser(e.target.value as keyof typeof musicBrowsers)}>
+          {Object.entries(musicBrowsers).map(([id, name]) => <option value={id} key={id}>{name}</option>)}
+        </select>
+        <Button kind="ghost" icon="folder" disabled={!view || busy || Boolean(view.error)} onClick={() => void act(() => api.openBrowserMusic(browser))}>Открыть расширения и папку</Button>
+      </div>
+    </Row>
+    <Note icon="info">Включите режим разработчика → «Загрузить распакованное» → выберите папку ниже. Затем откройте или обновите вкладку Яндекс Музыки.</Note>
+    {view?.folder && <small className="path">{view.folder}</small>}
+    {(error || view?.error) && <Note tone="warn" icon="alert">{error || view?.error}</Note>}
+  </Glass>;
+}
 
 /* ═════════════ Сервисы ═════════════ */
 const RU_ZONES = [".ru", ".рф", ".su", ".москва", "yandex", "vk", "mail.ru", "sber", "gosuslugi", "tbank", "ozon", "wildberries", "avito", "rutube", "kinopoisk"];
@@ -555,6 +588,12 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, 
             <Toggle label="Помнить подключения Telegram" checked={tuning.value?.telegram ?? true} disabled={!tuning.value || busy} onChange={(v) => void change(async () => { await api.setNetworkTuningSettings(true, v); await tuning.refresh(); })} />
           </div>
         </section>
+        {!isMac && <section className="settile" aria-label="Spotify">
+          <span className="settile__kicker">Spotify</span>
+          <Row title="Маршрут через WARP" note="Вступит в силу при следующем запуске обхода. Для браузера и приложений, использующих прокси Windows.">
+            <Toggle label="Spotify через WARP" checked={tuning.value?.spotifyWarp ?? false} disabled={!tuning.value || busy} onChange={(v) => void change(async () => { await api.setSpotifyWARP(v); await tuning.refresh(); })} />
+          </Row>
+        </section>}
         <section className="settile" aria-label="Система" aria-busy={busy}>
           <span className="settile__kicker">Система</span>
           {!isMac && <div className="setrow" data-tip="Запускать Evasion после входа и сразу подключаться"><strong>Запуск с Windows</strong><Toggle label="Запуск с Windows" checked={auto} disabled={busy} onChange={(v) => void change(async () => { await api.setAutoStart(v, loadOptions()); setAuto(await api.getAutoStart()); })} /></div>}

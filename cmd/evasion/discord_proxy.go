@@ -151,7 +151,7 @@ func startDiscordDirectProxy(parent context.Context, route netbind.Route, listen
 // Маршрут он не меняет: соединения идут обычным путём под десинк. Нужен он,
 // чтобы журнал показывал, на каком узле застрял клиент, и чтобы соединение без
 // ответа обрывалось сразу — клиент повторяет его уже со следующей стратегией.
-func startDiscordWatchProxy(parent context.Context, listen string, sites bool, logger *slog.Logger) (*discordDirectProxy, error) {
+func startDiscordWatchProxy(parent context.Context, listen string, sites, spotify bool, logger *slog.Logger) (*discordDirectProxy, error) {
 	ln, err := net.Listen("tcp4", listen)
 	if err != nil {
 		return nil, fmt.Errorf("не удалось открыть локальный прокси Discord: %w", err)
@@ -167,11 +167,20 @@ func startDiscordWatchProxy(parent context.Context, listen string, sites bool, l
 	// приводит сюда по PAC: их соединения замерзали на прямом пути.
 	var siteList *siteReserve
 	passthrough := discordproxy.DialContextFunc(dial)
+	if sites || spotify {
+		siteList = newSitePAC(ctx, reserve, windowsPACSettings{}, p.Listen, logger, sites, spotify)
+	}
 	if sites {
-		siteList = newSiteReserve(ctx, reserve, windowsPACSettings{}, p.Listen, logger)
 		passthrough = reserve.Dial
 	}
+	if spotify {
+		siteList.enableSpotify()
+		passthrough = spotifyDialer(ctx, reserve, passthrough)
+	}
 	server := &discordproxy.Server{Dial: reserve.Dial, Passthrough: passthrough, NoReply: discordNoReply, Logger: logger, OnStall: func(host string) {
+		if spotify && spotifyHost(host) {
+			return
+		}
 		if report := discordStallReport.Load(); report != nil {
 			(*report)(host)
 		}

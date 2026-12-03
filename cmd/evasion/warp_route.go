@@ -362,6 +362,11 @@ func (r *warpRoute) ensure(ctx context.Context) {
 			r.log.Error("резерв WARP: туннель не поднялся, узлы остаются на прямом пути", "err", err, "повтор_через", warpRetry.String())
 			return
 		}
+		if r.now().Before(r.retryAt) {
+			r.mu.Unlock()
+			_ = tn.Close()
+			return
+		}
 		r.tunnel = tn
 		r.mu.Unlock()
 	}()
