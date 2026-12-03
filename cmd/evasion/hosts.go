@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -253,7 +254,7 @@ func applyFallback(f config.TransportFallback) (changed bool, err error) {
 	data, err := os.ReadFile(systemHostsPath)
 	if err != nil {
 		if !os.IsNotExist(err) {
-			return false, fmt.Errorf("чтение hosts: %w", err)
+			return false, &hostsUnavailableError{fmt.Errorf("чтение hosts: %w", err)}
 		}
 		data = nil // пустой hosts — создадим с нуля
 	}
@@ -262,7 +263,7 @@ func applyFallback(f config.TransportFallback) (changed bool, err error) {
 		if !h.Remove(hostsBlockID) {
 			return false, nil
 		}
-		if err := writeHostsInPlace(systemHostsPath, h.Render()); err != nil {
+		if err := writeHostsInPlace(systemHostsPath, h.Render(), data); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -304,7 +305,7 @@ func applyFallback(f config.TransportFallback) (changed bool, err error) {
 	}
 
 	out := h.Render()
-	if err := writeHostsInPlace(systemHostsPath, out); err != nil {
+	if err := writeHostsInPlace(systemHostsPath, out, data); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -321,42 +322,55 @@ func transportFallbackDomains(f config.TransportFallback) []string {
 	return out
 }
 
-// writeHostsInPlace записывает hosts, перезаписывая содержимое по месту.
-//
-// Задумано было через tmp+rename ради атомарности, но на Windows замена файла
-// в системной папке `C:\Windows\System32\drivers\etc\` даёт Access denied даже
-// у администратора — ACL каталога запрещает move-replace. Прямая перезапись
-// (OpenFile с O_TRUNC) ту же защиту не задевает: это именно то, что делает
-// StreamWriter в PowerShell и чем работает apply-cloudflare-fallback.ps1.
-//
-// Атомарности от этого терять не страшно: системный DNS-ресолвер Windows не
-// читает hosts на каждом запросе — он кэширует и перечитывает по сбросу
-// (`ipconfig /flushdns`) или перезапуску службы. Промежуточное состояние
-// файла доступ к имени не ломает.
-//
-// Для безопасности от катастрофы (система упала посреди записи, hosts остался
-// обрезанным) пишем на изолированной транзакции: сначала помечаем файл
-// бэкапом (`.bak-prev`), если он ещё не создан вызывающим, затем перезаписываем.
-// Этого достаточно, чтобы вручную откатить руками, если что-то пошло не так.
-func writeHostsInPlace(path string, data []byte) error {
-	// Открываем существующий файл для перезаписи. O_CREATE нужен для случая,
-	// когда hosts отсутствует вовсе (новая установка Windows с удалённым
-	// файлом — редкость, но валидный случай).
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
+type hostsUnavailableError struct{ error }
+
+func (err *hostsUnavailableError) Unwrap() error { return err.error }
+
+// writeHostsInPlace перезаписывает hosts без замены файла: ACL системного
+// каталога Windows могут запрещать move-replace даже администратору.
+func writeHostsInPlace(path string, data, original []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0644)
 	if err != nil {
-		return fmt.Errorf("открытие hosts для записи: %w", err)
+		return &hostsUnavailableError{fmt.Errorf("открытие hosts для записи: %w", err)}
 	}
 	defer f.Close()
-	if _, err := f.Write(data); err != nil {
-		return fmt.Errorf("запись hosts: %w", err)
+	return replaceHostsContents(f, data, original)
+}
+
+type hostsWriteFile interface {
+	WriteAt([]byte, int64) (int, error)
+	Truncate(int64) error
+	Sync() error
+}
+
+func replaceHostsContents(f hostsWriteFile, data, original []byte) error {
+	mayHaveChanged, err := writeHostsContents(f, data)
+	if err == nil {
+		return nil
+	}
+	if !mayHaveChanged && (errors.Is(err, os.ErrPermission) || isHostsLockError(err)) {
+		return &hostsUnavailableError{err}
+	}
+	if _, restoreErr := writeHostsContents(f, original); restoreErr != nil {
+		return fmt.Errorf("%w; не удалось восстановить hosts: %w", err, restoreErr)
+	}
+	return &hostsUnavailableError{fmt.Errorf("%w (исходное содержимое hosts восстановлено)", err)}
+}
+
+func writeHostsContents(f hostsWriteFile, data []byte) (mayHaveChanged bool, err error) {
+	if n, err := f.WriteAt(data, 0); err != nil {
+		return n > 0, fmt.Errorf("запись hosts: %w", err)
+	}
+	if err := f.Truncate(int64(len(data))); err != nil {
+		return true, fmt.Errorf("обрезка hosts: %w", err)
 	}
 	if err := f.Sync(); err != nil {
 		// Sync обязателен: без него система может откладывать запись, и при
 		// падении питания hosts останется в прежнем виде. Для системного
 		// файла это нежелательно.
-		return fmt.Errorf("sync hosts: %w", err)
+		return true, fmt.Errorf("sync hosts: %w", err)
 	}
-	return nil
+	return true, nil
 }
 
 // hostsCleanCommand удаляет управляемый блок из hosts.
@@ -400,7 +414,7 @@ func hostsCleanCommand(_ context.Context, args []string) error {
 		return nil
 	}
 
-	if err := writeHostsInPlace(systemHostsPath, h.Render()); err != nil {
+	if err := writeHostsInPlace(systemHostsPath, h.Render(), data); err != nil {
 		return err
 	}
 	// Отменили — вычёркиваем из журнала (cleanup потом не будет пытаться
@@ -594,18 +608,13 @@ func sameTransportFallbackSelection(a, b config.TransportFallback) bool {
 	return true
 }
 
-// applyTransportFallbackOnStart проверяет кандидатов и применяет hosts-блок.
-func applyTransportFallbackOnStart(ctx context.Context, f config.TransportFallback, logger *slog.Logger) (config.TransportFallback, error) {
-	return applyTransportFallbackOnStartWithProbe(ctx, f, logger, nil)
-}
-
-func applyTransportFallbackOnStartWithProbe(ctx context.Context, f config.TransportFallback, logger *slog.Logger, probe fallbackCandidateProbe) (config.TransportFallback, error) {
-	if elev, checked := elevated(); checked && !elev {
-		return config.TransportFallback{}, fmt.Errorf("transport_fallback включён, но нет прав администратора — hosts править нельзя")
+func startTransportFallback(ctx context.Context, f config.TransportFallback, logger *slog.Logger, probe fallbackCandidateProbe, checkElevation func() (bool, bool)) (func(), error) {
+	if elev, checked := checkElevation(); checked && !elev {
+		return nil, fmt.Errorf("transport_fallback включён, но нет прав администратора — hosts править нельзя")
 	}
 	selected, unavailable := selectHealthyTransportFallback(ctx, f, probe)
 	if err := ctx.Err(); err != nil {
-		return config.TransportFallback{}, err
+		return nil, err
 	}
 	// Домены, которые прошлый сеанс оставил обычному DNS (все запасные адреса
 	// молчали, настоящий отвечал), сразу не закрепляем: иначе после каждого
@@ -626,8 +635,16 @@ func applyTransportFallbackOnStartWithProbe(ctx context.Context, f config.Transp
 	}
 	warnUnavailableTransportFallback(unavailable, logger)
 	changed, err := applyFallback(selected)
+	if err == nil && !changed {
+		err = checkHostsWritable()
+	}
 	if err != nil {
-		return config.TransportFallback{}, fmt.Errorf("transport_fallback: %w", err)
+		var unavailableErr *hostsUnavailableError
+		if errors.As(err, &unavailableErr) {
+			logger.Warn("Файл hosts закрыт для записи, обход работает без запасных адресов", "ошибка", err)
+			return nil, nil
+		}
+		return nil, fmt.Errorf("transport_fallback: %w", err)
 	}
 	// Пишем в журнал системных изменений — одинаково для changed=true/false.
 	// Если блок там уже есть (прошлый запуск), Record его замещает с новым
@@ -644,7 +661,18 @@ func applyTransportFallbackOnStartWithProbe(ctx context.Context, f config.Transp
 		logger.Info("transport_fallback: блок уже в hosts, пропуск",
 			"id", hostsBlockID, "групп_IP", len(selected.Entries), "доменов", len(allDomains))
 	}
-	return selected, nil
+	return startTransportFallbackMonitor(ctx, f, selected, logger, probe), nil
+}
+
+func checkHostsWritable() error {
+	f, err := os.OpenFile(systemHostsPath, os.O_WRONLY, 0)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return &hostsUnavailableError{fmt.Errorf("открытие hosts для записи: %w", err)}
+	}
+	return f.Close()
 }
 
 // transportFallbackNudge — внеплановая перепроверка: движок зовёт её, когда

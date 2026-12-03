@@ -1,6 +1,8 @@
 // The session window shows the journal in plain words: known events get a short phrase, everything technical is left out.
 export type Line = { msg: string; attrs: string };
 
+export const HOSTS_UNAVAILABLE_WARNING = "Файл hosts закрыт для записи, обход работает без запасных адресов";
+
 const PHRASES: [RegExp, (attr: (key: string) => string, found: RegExpMatchArray) => string][] = [
   [/^журнал событий поднят/, () => "Журнал запущен"],
   [/^перехват: разбор ClientHello/, () => "Соединения идут через обход"],
@@ -55,6 +57,7 @@ function service(group: string): string {
 }
 
 export function plain(line: Line): string {
+  if (line.msg === HOSTS_UNAVAILABLE_WARNING) return line.msg;
   const attr = (key: string) => line.attrs.match(new RegExp(`(?:^|\\s)${key}=(\\S+)`))?.[1] ?? "";
   for (const [pattern, say] of PHRASES) {
     const found = line.msg.match(pattern);

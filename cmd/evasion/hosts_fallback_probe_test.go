@@ -1,14 +1,157 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/config"
 )
+
+func TestStartTransportFallbackHostsAccess(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	originalPath := systemHostsPath
+	t.Cleanup(func() { systemHostsPath = originalPath })
+	fallback := config.TransportFallback{Enabled: true, Entries: []config.TransportFallbackEntry{{
+		SafeIP: "192.0.2.1", Domains: []string{"gateway.example.org"},
+	}}}
+	for _, tc := range []struct {
+		name            string
+		path            string
+		elevated        bool
+		readOnly        bool
+		wantHostWarning string
+	}{
+		{name: "cannot read", path: dir, elevated: true, wantHostWarning: "чтение hosts"},
+		{name: "cannot write", path: filepath.Join(dir, "missing", "hosts"), elevated: true, wantHostWarning: "открытие hosts для записи"},
+		{name: "already applied but read-only", path: filepath.Join(dir, "read-only-hosts"), elevated: true, readOnly: true, wantHostWarning: "открытие hosts для записи"},
+		{name: "not elevated", path: dir},
+		{name: "writable", path: filepath.Join(dir, "hosts"), elevated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			systemHostsPath = tc.path
+			if tc.readOnly {
+				if _, err := applyFallback(fallback); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(tc.path, 0444); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(tc.path, 0644) })
+				if file, err := os.OpenFile(tc.path, os.O_WRONLY, 0); err == nil {
+					_ = file.Close()
+					t.Skip("test process can open read-only files for writing")
+				}
+			}
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logs, nil))
+			probe := func(context.Context, string, string) error { return nil }
+			stop, err := startTransportFallback(t.Context(), fallback, logger, probe, func() (bool, bool) {
+				return tc.elevated, true
+			})
+			if stop != nil {
+				t.Cleanup(stop)
+			}
+			if !tc.elevated {
+				if err == nil || !strings.Contains(err.Error(), "нет прав администратора") || stop != nil || logs.Len() != 0 {
+					t.Fatalf("expected an administrator error without a monitor or log, got %v; log = %q", err, &logs)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantHostWarning != "" {
+				if stop != nil || transportFallbackNudge.Load() != nil {
+					t.Fatal("hosts failure started a fallback monitor")
+				}
+				var event struct {
+					Level string `json:"level"`
+					Msg   string `json:"msg"`
+					Error string `json:"ошибка"`
+				}
+				if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
+					t.Fatal(err)
+				}
+				if event.Level != "WARN" || event.Msg != "Файл hosts закрыт для записи, обход работает без запасных адресов" || !strings.Contains(event.Error, tc.wantHostWarning) {
+					t.Fatalf("unexpected warning: %+v", event)
+				}
+				return
+			}
+			if stop == nil || transportFallbackNudge.Load() == nil {
+				t.Fatal("writable hosts did not start a fallback monitor")
+			}
+			data, err := os.ReadFile(tc.path)
+			if err != nil || !bytes.Contains(data, []byte("192.0.2.1 gateway.example.org")) {
+				t.Fatalf("hosts entry missing: %q, %v", data, err)
+			}
+		})
+	}
+}
+
+type hostsFileWithSyncFailure struct {
+	*os.File
+	failures int
+}
+
+func (f *hostsFileWithSyncFailure) Sync() error {
+	if f.failures > 0 {
+		f.failures--
+		return &os.PathError{Op: "sync", Path: f.Name(), Err: os.ErrPermission}
+	}
+	return f.File.Sync()
+}
+
+func TestReplaceHostsContentsAfterSyncFailure(t *testing.T) {
+	original := []byte("\xef\xbb\xbf127.0.0.1 localhost\r\n")
+	replacement := []byte("192.0.2.1 gateway.example.org\r\n")
+	for _, tc := range []struct {
+		name     string
+		failures int
+	}{
+		{name: "restored", failures: 1},
+		{name: "restore failed", failures: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "hosts")
+			if err := os.WriteFile(path, original, 0644); err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.OpenFile(path, os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			fault := &hostsFileWithSyncFailure{File: f, failures: tc.failures}
+			err = replaceHostsContents(fault, replacement, original)
+			if !errors.Is(err, os.ErrPermission) || fault.failures != 0 {
+				t.Fatalf("expected write and restore attempts: %v", err)
+			}
+			var unavailableErr *hostsUnavailableError
+			if tc.failures == 2 {
+				if errors.As(err, &unavailableErr) || !strings.Contains(err.Error(), "не удалось восстановить hosts") {
+					t.Fatalf("failed restore should remain fatal: %v", err)
+				}
+				return
+			}
+			if !errors.As(err, &unavailableErr) {
+				t.Fatalf("successful restore should allow startup without fallback: %v", err)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(got, original) {
+				t.Fatalf("hosts contents = %q, %v; want byte-for-byte original %q", got, err, original)
+			}
+		})
+	}
+}
 
 func TestSelectHealthyTransportFallbackUsesFirstSuccessfulInConfiguredOrder(t *testing.T) {
 	fallback := config.TransportFallback{Enabled: true, Entries: []config.TransportFallbackEntry{{
