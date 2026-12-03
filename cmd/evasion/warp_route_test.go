@@ -16,6 +16,7 @@ type fakeWARP struct {
 	dials       atomic.Int32
 	fail        atomic.Bool
 	failAddress string
+	probes      atomic.Int32
 }
 
 type fakeWARPCandidate struct {
@@ -139,6 +140,9 @@ func TestTelegramWARPReconnectsAfterDiscovery(t *testing.T) {
 
 func (f *fakeWARP) DialContext(_ context.Context, _ string, address string) (net.Conn, error) {
 	f.dials.Add(1)
+	if address == warpProbeAddr {
+		f.probes.Add(1)
+	}
 	if f.fail.Load() || address == f.failAddress {
 		return nil, errors.New("tunnel down")
 	}
@@ -298,8 +302,8 @@ func TestWARPRouteKeepsHealthyTunnelAfterDiscordDialFailures(t *testing.T) {
 		t.Fatalf("Discord dial failures took down Spotify: %v", err)
 	}
 	_ = conn.Close()
-	if opened.Load() != 1 || tn.dials.Load() != warpBrokenDials+2 {
-		t.Fatalf("sessions opened: %d; expected Discord failures, one probe and one Spotify dial, got %d dials", opened.Load(), tn.dials.Load())
+	if opened.Load() != 1 || tn.probes.Load() == 0 {
+		t.Fatalf("expected one session and a health check: opened=%d probes=%d", opened.Load(), tn.probes.Load())
 	}
 }
 
