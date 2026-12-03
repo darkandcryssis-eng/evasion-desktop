@@ -26,10 +26,10 @@ const (
 
 // healthSample — итог одной проверки.
 type healthSample struct {
-	At                time.Time
-	Network           bool              // контрольный сайт отвечает
-	Failing           map[string]string // id сервиса → что именно не работает
-	InstagramViaProxy bool
+	At       time.Time
+	Network  bool              // контрольный сайт отвечает
+	Failing  map[string]string // id сервиса → что именно не работает
+	ViaProxy map[string]bool
 }
 
 // healthTracker помнит, с какой проверки каждый сервис не работает подряд.
@@ -83,11 +83,12 @@ var healthNames = map[string]string{
 	"discord-api":     "Discord · API",
 	"discord-gateway": "Discord · события",
 	"instagram-web":   "Instagram",
+	"threads-web":     "Threads",
 	"youtube":         "YouTube",
 	"telegram":        "Telegram",
 }
 
-func healthSummary(broken []string, persist time.Duration, instagramViaProxy bool) string {
+func healthSummary(broken []string, persist time.Duration, viaProxy map[string]bool) string {
 	minutes := int(persist.Minutes())
 	prefix := "Не работает дольше"
 	names := make([]string, 0, len(broken))
@@ -96,9 +97,9 @@ func healthSummary(broken []string, persist time.Duration, instagramViaProxy boo
 		if name == "" {
 			name = id
 		}
-		if id == "instagram-web" && instagramViaProxy {
+		if viaProxy[id] {
 			if len(broken) == 1 {
-				return fmt.Sprintf("Фоновая проверка через прокси не проходит дольше %d мин: Instagram", minutes)
+				return fmt.Sprintf("Фоновая проверка через прокси не проходит дольше %d мин: %s", minutes, name)
 			}
 			prefix = "Сбой дольше"
 			name += " · фоновая проверка через прокси"

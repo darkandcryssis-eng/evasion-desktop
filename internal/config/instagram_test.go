@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"slices"
 	"testing"
 )
 
@@ -41,6 +42,44 @@ func TestDefaultServicesBundleInstagram(t *testing.T) {
 	for d, ok := range need {
 		if !ok {
 			t.Fatalf("transport_fallback does not cover %s", d)
+		}
+	}
+}
+
+func TestDefaultThreadsUsesInstagramBypass(t *testing.T) {
+	b, err := os.ReadFile("../../examples/config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"threads.com", "threads.net", "cdninstagram.com", "fbcdn.net"} {
+		if !slices.Contains(cfg.Groups["instagram"], d) {
+			t.Errorf("instagram group does not cover %s", d)
+		}
+	}
+	matcher, err := cfg.DomainSet([]string{"instagram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"www.threads.com", "i.threads.net", "graph.threads.com", "static.cdninstagram.com", "scontent.xx.fbcdn.net"} {
+		if !matcher.Matches("", host) {
+			t.Errorf("instagram group does not match SNI %s", host)
+		}
+	}
+	if matcher.Matches("", "notthreads.com") {
+		t.Error("instagram group matched an unrelated SNI")
+	}
+	if !slices.Contains(cfg.ProbeTargets, "www.threads.com") {
+		t.Error("missing Threads probe target")
+	}
+	for _, d := range []string{"threads.com", "www.threads.com", "threads.net", "www.threads.net", "graph.threads.com", "graph.threads.net"} {
+		if !slices.ContainsFunc(cfg.TransportFallback.Entries, func(entry TransportFallbackEntry) bool {
+			return len(entry.Candidates()) > 0 && slices.Contains(entry.Domains, d)
+		}) {
+			t.Errorf("transport_fallback does not cover %s", d)
 		}
 	}
 }

@@ -48,6 +48,11 @@ var DiscordGateway = Endpoint{ID: "discord-gateway", Name: "Discord · собы�
 var TelegramWeb = Endpoint{ID: "telegram-web", Name: "Telegram · веб-доступ", Host: "web.telegram.org", Path: "/"}
 
 var InstagramWeb = Endpoint{ID: "instagram-web", Name: "Instagram · веб", Host: "www.instagram.com", Path: "/"}
+var ThreadsWeb = Endpoint{ID: "threads-web", Name: "Threads · веб", Host: "www.threads.com", Path: "/"}
+
+func UsesBrowserRoute(id string) bool {
+	return id == InstagramWeb.ID || id == ThreadsWeb.ID
+}
 
 func Failure(stage string, err error) (string, string, string) {
 	var dns *net.DNSError
@@ -98,7 +103,7 @@ func stageName(id string) string {
 // Check validates public endpoints without credentials, cookies or account access.
 func Check(parent context.Context, endpoint Endpoint) Result {
 	network := defaultProbeNetwork()
-	if endpoint.ID == InstagramWeb.ID {
+	if UsesBrowserRoute(endpoint.ID) {
 		network.route = func(ctx context.Context, target string) (ProxyRoute, error) {
 			address, err := browserRoute(ctx, target)
 			return ProxyRoute{Kind: RouteEvasionProxy, Address: address}, err
@@ -180,7 +185,7 @@ func check(parent context.Context, endpoint Endpoint, network probeNetwork) Resu
 				var connectErr error
 				ok := run("proxy", func() error {
 					raw, status, connectErr = connectProbeProxy(ctx, proxyConn, route, target)
-					if endpoint.ID == InstagramWeb.ID && connectErr != nil && status == 0 {
+					if UsesBrowserRoute(endpoint.ID) && connectErr != nil && status == 0 {
 						deadline, _ := ctx.Deadline()
 						var timeout net.Error
 						if !time.Now().Before(deadline) || errors.Is(connectErr, os.ErrDeadlineExceeded) ||
@@ -193,7 +198,7 @@ func check(parent context.Context, endpoint Endpoint, network probeNetwork) Resu
 				step := &result.Steps[len(result.Steps)-1]
 				step.HTTPStatus = status
 				if !ok {
-					if endpoint.ID == InstagramWeb.ID {
+					if UsesBrowserRoute(endpoint.ID) {
 						switch {
 						case status != 0:
 							step.Code = "proxy_refused"

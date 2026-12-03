@@ -208,12 +208,13 @@ func reportCode(value string) string {
 func buildSafeReport(phase string, telegram TelegramState, services []ServiceDiagnostic, routes []TelegramRoute, drivers ...driverDiagnostic) safeReport {
 	r := safeReport{Schema: 1, GeneratedAt: time.Now().UTC().Format(time.RFC3339Nano), Platform: runtime.GOOS + "/" + runtime.GOARCH, EnginePhase: allowed(phase, "stopped", "starting", "running", "stopping", "failed"), Services: []reportService{}, Routes: []reportRoute{}, Telegram: reportTraffic{Running: telegram.Running, Active: telegram.Active, Connections: telegram.Connections, BytesUp: telegram.BytesUp, BytesDown: telegram.BytesDown, Failures: telegram.Failures, Switches: telegram.Switches, Rejected: telegram.Rejected, Speeds: []SpeedSample{}}}
 	for _, s := range services {
-		id := allowed(s.ID, "telegram", "telegram-web", "discord-api", "discord-gateway", "instagram-web", discordClientDiagnostic)
+		id := allowed(s.ID, "telegram", "telegram-web", "discord-api", "discord-gateway", netcheck.InstagramWeb.ID, netcheck.ThreadsWeb.ID, discordClientDiagnostic)
 		if id == "unknown" {
 			continue
 		}
 		v := reportService{Service: id, Status: allowed(s.Status, "ok", "fail"), CheckedAt: reportTime(s.CheckedAt), Steps: []reportStep{}}
-		if id == netcheck.InstagramWeb.ID && s.Route != "" {
+		browserRoute := netcheck.UsesBrowserRoute(id)
+		if browserRoute && s.Route != "" {
 			v.Route = allowed(s.Route, netcheck.RouteDirect, netcheck.RouteEvasionProxy, netcheck.RouteDirectFallback, netcheck.RouteUnknown)
 		}
 		switch id {
@@ -226,11 +227,11 @@ func buildSafeReport(phase string, telegram TelegramState, services []ServiceDia
 			stage := allowed(step.ID, "dns", "tcp", "tls", "https", "gateway", "mtproto", "route", "proxy")
 			v.Steps = append(v.Steps, reportStep{Stage: stage, Status: allowed(step.Status, "ok", "fail"), Code: reportCode(step.Code), MS: max(0, step.MS)})
 			discordHTTP := (id == netcheck.DiscordAPI.ID || id == discordClientDiagnostic) && (stage == "https" || stage == "proxy")
-			instagramCONNECT := id == netcheck.InstagramWeb.ID && stage == "proxy"
-			if (discordHTTP || instagramCONNECT) && step.HTTPStatus >= 100 && step.HTTPStatus <= 599 {
+			browserCONNECT := browserRoute && stage == "proxy"
+			if (discordHTTP || browserCONNECT) && step.HTTPStatus >= 100 && step.HTTPStatus <= 599 {
 				v.Steps[len(v.Steps)-1].HTTPStatus = step.HTTPStatus
 			}
-			if instagramCONNECT && step.Code == "proxy_refused" {
+			if browserCONNECT && step.Code == "proxy_refused" {
 				v.Steps[len(v.Steps)-1].Code = step.Code
 			}
 		}

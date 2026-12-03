@@ -28,6 +28,8 @@
     ],
     "instagram": [
       "instagram.com",
+      "threads.com",
+      "threads.net",
       "cdninstagram.com",
       "ig.me",
       "instagr.am",
@@ -48,6 +50,7 @@
     "www.youtube.com",
     "discord.com",
     "www.instagram.com",
+    "www.threads.com",
     "scontent.cdninstagram.com"
   ],
   "control_targets": [
@@ -85,6 +88,20 @@
           "about.instagram.com",
           "l.instagram.com",
           "privacycenter.instagram.com"
+        ]
+      },
+      {
+        "safe_ips": [
+          "31.13.72.53",
+          "57.144.248.34"
+        ],
+        "domains": [
+          "www.threads.com",
+          "threads.com",
+          "www.threads.net",
+          "threads.net",
+          "graph.threads.com",
+          "graph.threads.net"
         ]
       },
       {

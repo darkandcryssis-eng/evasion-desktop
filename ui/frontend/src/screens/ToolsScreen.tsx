@@ -12,7 +12,7 @@ export const toolPages: Page[] = ["telegram", "games", "music", "diagnostics"];
 
 const tgTop = ["Чаты", "Звонки", "Фото и видео", "Медиа", "Запасные подключения", "Подключение"];
 const tgBottom = ["Сообщения", "Файлы", "Видео", "Звонки", "Подключение", "Журнал звонков"];
-const checks = ["Discord", "YouTube", "Telegram", "Instagram"];
+const checks = ["Discord", "YouTube", "Telegram", "Instagram и Threads"];
 
 /* Музыка: звуковая волна с запиканным куском посередине. Курсор воспроизведения
    доходит до него — и кусок вырастает и окрашивается: трек без цензуры. */

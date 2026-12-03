@@ -69,7 +69,7 @@ const discordParts: Record<string, string> = { discord_web: "Сайт и при�
 const serviceKinds: { kind: ServiceKey; test: RegExp; name: string; note: string }[] = [
   { kind: "discord", test: /^discord/, name: "Discord", note: "" },
   { kind: "youtube", test: /^(video|youtube)/, name: "YouTube", note: "Видео, превью, комментарии" },
-  { kind: "instagram", test: /^instagram/, name: "Instagram", note: "Лента, сторис, Reels" },
+  { kind: "instagram", test: /^instagram/, name: "Instagram и Threads", note: "Лента, сторис, Reels и обсуждения" },
   { kind: "telegram", test: /^telegram/, name: "Telegram", note: "Сообщения и медиа" },
 ];
 function groupServices(groups: TargetGroup[]): Service[] {
@@ -417,7 +417,7 @@ export function TelegramScreen({ state, onRefresh }: { state?: TelegramState; on
 }
 
 /* ═════════════ Диагностика ═════════════ */
-const serviceNames = [["telegram", "Telegram · приложение"], ["telegram-web", "Telegram · сайт"], ["discord-api", "Discord · приложение"], ["discord-gateway", "Discord · соединение"], ["instagram-web", "Instagram · сайт"]];
+const serviceNames = [["telegram", "Telegram · приложение"], ["telegram-web", "Telegram · сайт"], ["discord-api", "Discord · приложение"], ["discord-gateway", "Discord · соединение"], ["instagram-web", "Instagram · сайт"], ["threads-web", "Threads · сайт"]];
 const stageNames: Record<string, string> = { route: "Маршрут", proxy: "Прокси", dns: "DNS", tcp: "TCP", tls: "TLS", https: "HTTPS", gateway: "WebSocket", mtproto: "MTProto" };
 const doctorTone = (s: string): DiagnosticTone => (s === "ok" ? "success" : s === "warn" || s === "fail" ? "warning" : "neutral");
 
