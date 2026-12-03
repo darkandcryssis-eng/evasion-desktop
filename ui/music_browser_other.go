@@ -2,4 +2,4 @@
 
 package main
 
-func startWindowsMusicBrowser(exe, url string) error { return startBrowserMusicCommand(exe, url) }
+func startWindowsMusicBrowser(exe string) error { return startBrowserMusicCommand(exe) }

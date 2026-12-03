@@ -8,6 +8,7 @@ import {
 } from "../api";
 import { loadOptions } from "../preferences";
 import { gameConnectionNote, gameStatus } from "../gameStatus";
+import { copyAddressAndOpenMusicBrowser, musicBrowsers, type MusicBrowser } from "../musicBrowserSetup";
 import { speedChart } from "../speedChart";
 import { telegramBadge } from "../telegramBadge";
 import { connectionLogs } from "../logFlow";
@@ -19,12 +20,10 @@ import type { Page, Theme } from "../types";
 // Автозапуск есть только в Windows-версии.
 const isMac = navigator.userAgent.includes("Mac");
 
-const musicBrowsers = { chrome: "Chrome", edge: "Edge", yandex: "Яндекс Браузер", opera: "Opera" };
-
 export function BrowserMusicSection() {
   const poll = usePoll<BrowserMusicView>(api.getBrowserMusic, 1500);
   const view = poll.value;
-  const [browser, setBrowser] = useState<keyof typeof musicBrowsers>("chrome");
+  const [browser, setBrowser] = useState<MusicBrowser>("chrome");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const act = async (fn: () => Promise<void>) => {
@@ -38,19 +37,23 @@ export function BrowserMusicSection() {
     <Row title="Заменять треки в браузере" note="Работает, пока открыт Evasion.">
       <Toggle label="Заменять треки в браузере" checked={view?.enabled ?? false} disabled={!view || busy || Boolean(view.error)} onChange={(value) => void act(() => api.setBrowserMusicEnabled(value))} />
     </Row>
-    <Row title="Установить расширение">
+    <Row title="1. Открыть страницу расширений" note={musicBrowsers[browser].address}>
       <div className="inline">
-        <select className="field" aria-label="Браузер" value={browser} onChange={(e) => setBrowser(e.target.value as keyof typeof musicBrowsers)}>
-          {Object.entries(musicBrowsers).map(([id, name]) => <option value={id} key={id}>{name}</option>)}
+        <select className="field" aria-label="Браузер" value={browser} onChange={(e) => setBrowser(e.target.value as MusicBrowser)}>
+          {Object.entries(musicBrowsers).map(([id, { name }]) => <option value={id} key={id}>{name}</option>)}
         </select>
+        <Button kind="ghost" disabled={busy} onClick={() => void act(() => copyAddressAndOpenMusicBrowser(browser, ClipboardSetText, api.openBrowserMusic))}>Скопировать адрес и открыть браузер</Button>
+      </div>
+    </Row>
+    <Row title="2. Выбрать папку расширения">
+      <div className="inline">
         <Button kind="ghost" disabled={!view?.folder || busy || Boolean(view.error)} onClick={() => void act(async () => {
           if (!view?.folder || !await ClipboardSetText(view.folder)) throw new Error("Не удалось скопировать путь к расширению");
-          await api.openBrowserMusic(browser);
-        })}>Открыть расширения и скопировать путь</Button>
+        })}>Скопировать путь к папке</Button>
         <Button kind="ghost" icon="folder" disabled={!view?.folder || busy || Boolean(view.error)} onClick={() => void act(api.openBrowserMusicFolder)}>Открыть папку</Button>
       </div>
     </Row>
-    <Note icon="info">Включить «Режим разработчика» → «Загрузить распакованное» → Ctrl+V → Enter.</Note>
+    <Note icon="info">Вставьте адрес в адресную строку → Enter → включите «Режим разработчика» → «Загрузить распакованное» → нажмите «Скопировать путь к папке» → Ctrl+V → Enter → Enter.</Note>
     {view?.folder && <small className="path">{view.folder}</small>}
     {(error || view?.error) && <Note tone="warn" icon="alert">{error || view?.error}</Note>}
   </Glass>;

@@ -9,16 +9,9 @@ import (
 	"testing"
 )
 
-func TestBrowserMusicExtensionPages(t *testing.T) {
-	for browser, want := range map[string]string{
-		"chrome": "chrome://extensions/",
-		"edge":   "edge://extensions/",
-		"yandex": "browser://extensions/",
-		"opera":  "opera://extensions/",
-	} {
-		if got := musicBrowserTargets[browser].url; got != want {
-			t.Errorf("%s URL = %q, want %q", browser, got, want)
-		}
+func TestOpenBrowserMusicRejectsUnknownBrowser(t *testing.T) {
+	if err := new(App).OpenBrowserMusic("chrome://extensions"); err == nil {
+		t.Fatal("OpenBrowserMusic must not accept an address in place of a browser ID")
 	}
 }
 

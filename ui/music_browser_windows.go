@@ -17,9 +17,9 @@ func duplicateWindowsMusicShellToken(shellToken windows.Token) (windows.Token, e
 	return token, err
 }
 
-func startWindowsMusicBrowser(exe, url string) error {
+func startWindowsMusicBrowser(exe string) error {
 	if !windows.GetCurrentProcessToken().IsElevated() {
-		return startBrowserMusicCommand(exe, url)
+		return startBrowserMusicCommand(exe)
 	}
 	shell := windows.GetShellWindow()
 	if shell == 0 {
@@ -40,14 +40,14 @@ func startWindowsMusicBrowser(exe, url string) error {
 	}
 	defer queryToken.Close()
 	return launchWindowsMusicBrowserForShell(queryToken.IsElevated(), func() error {
-		return startBrowserMusicCommand(exe, url)
+		return startBrowserMusicCommand(exe)
 	}, func() error {
 		var shellToken windows.Token
 		if err := windows.OpenProcessToken(process, windows.TOKEN_QUERY|windows.TOKEN_DUPLICATE, &shellToken); err != nil {
 			return err
 		}
 		defer shellToken.Close()
-		return startWindowsMusicBrowserWithShellToken(exe, url, shellToken)
+		return startWindowsMusicBrowserWithShellToken(exe, shellToken)
 	})
 }
 
@@ -58,7 +58,7 @@ func launchWindowsMusicBrowserForShell(shellElevated bool, launchDirect, launchW
 	return launchWithToken()
 }
 
-func startWindowsMusicBrowserWithShellToken(exe, url string, shellToken windows.Token) error {
+func startWindowsMusicBrowserWithShellToken(exe string, shellToken windows.Token) error {
 	token, err := duplicateWindowsMusicShellToken(shellToken)
 	if err != nil {
 		return err
@@ -73,7 +73,7 @@ func startWindowsMusicBrowserWithShellToken(exe, url string, shellToken windows.
 	if err != nil {
 		return err
 	}
-	args, err := windows.UTF16PtrFromString(windows.ComposeCommandLine([]string{exe, url}))
+	args, err := windows.UTF16PtrFromString(windows.ComposeCommandLine([]string{exe}))
 	if err != nil {
 		return err
 	}

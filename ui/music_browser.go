@@ -155,13 +155,13 @@ func (a *App) OpenBrowserMusicFolder() error {
 	return openPath(browserMusicDir())
 }
 
-type musicBrowserTarget struct{ command, win, mac, url string }
+type musicBrowserTarget struct{ command, win, mac string }
 
 var musicBrowserTargets = map[string]musicBrowserTarget{
-	"chrome": {"google-chrome", "Google/Chrome/Application/chrome.exe", "Google Chrome", "chrome://extensions/"},
-	"edge":   {"microsoft-edge", "Microsoft/Edge/Application/msedge.exe", "Microsoft Edge", "edge://extensions/"},
-	"yandex": {"yandex-browser", "Yandex/YandexBrowser/Application/browser.exe", "Yandex", "browser://extensions/"},
-	"opera":  {"opera", "Programs/Opera/launcher.exe", "Opera", "opera://extensions/"},
+	"chrome": {"google-chrome", "Google/Chrome/Application/chrome.exe", "Google Chrome"},
+	"edge":   {"microsoft-edge", "Microsoft/Edge/Application/msedge.exe", "Microsoft Edge"},
+	"yandex": {"yandex-browser", "Yandex/YandexBrowser/Application/browser.exe", "Yandex"},
+	"opera":  {"opera", "Programs/Opera/launcher.exe", "Opera"},
 }
 
 func (a *App) OpenBrowserMusic(browser string) error {
@@ -183,15 +183,15 @@ func (a *App) OpenBrowserMusic(browser string) error {
 			for _, path := range locations {
 				exe := filepath.Join(base, filepath.FromSlash(path))
 				if _, err := os.Stat(exe); err == nil {
-					return startWindowsMusicBrowser(exe, target.url)
+					return startWindowsMusicBrowser(exe)
 				}
 			}
 		}
-		return errors.New("браузер не найден; откройте " + target.url + " вручную")
+		return errors.New("браузер не найден; откройте его вручную и вставьте скопированный адрес")
 	case "darwin":
-		return startBrowserMusicCommand("open", "-a", target.mac, target.url)
+		return startBrowserMusicCommand("open", "-a", target.mac)
 	default:
-		return startBrowserMusicCommand(target.command, target.url)
+		return startBrowserMusicCommand(target.command)
 	}
 }
 
