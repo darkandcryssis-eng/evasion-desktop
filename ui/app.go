@@ -29,6 +29,7 @@ import (
 // Управление — через stdin (--stop-on-stdin-eof), наблюдение — через stdout
 // (строка запуска) и stderr (slog JSON), плюс файлы state\.
 type App struct {
+	browserMusic    browserMusic
 	gameMu          sync.Mutex
 	tuner           networkTuner
 	quitRequested   atomic.Bool
@@ -98,6 +99,7 @@ func (a *App) startup(ctx context.Context) {
 	a.startUpdater(ctx)
 	a.startAutoReports(ctx)
 	go a.restoreYandexMusic()
+	go a.browserMusic.start()
 	if r, ok := parseResume(os.Args[1:]); ok {
 		var autoCtx context.Context
 		autoCtx, a.cancelAutoStart = context.WithCancel(ctx)
@@ -136,6 +138,7 @@ func (a *App) shutdown(context.Context) {
 	_ = a.StopGameFilter()
 	_ = a.StopEngine()
 	a.stopYandexMusic()
+	a.browserMusic.stop()
 	a.trayQuit()
 	if a.sessionPath != "" {
 		_ = markSession(a.sessionPath, true)

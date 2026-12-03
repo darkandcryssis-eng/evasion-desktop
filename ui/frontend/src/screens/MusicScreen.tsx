@@ -4,6 +4,7 @@ import { BrowserOpenURL } from "../../wailsjs/runtime/runtime";
 import { api, type YMAction, type YMHistoryItem, type YandexMusicView } from "../api";
 import { usePoll } from "../hooks";
 import { musicStatus, playedAgo } from "../musicStatus";
+import { BrowserMusicSection } from "./Pages";
 import { Badge, Button, Disclosure, Glass, Icon, Note, PageHead, Row, Ticker, Toggle } from "../ui";
 
 const HOLDERS_URL = "https://fcensor-data.github.io/";
@@ -79,6 +80,8 @@ export function MusicScreen() {
       )}
 
       {st && st.history.length > 0 && <History items={st.history} onClear={() => void run("clearHistory")} disabled={working} />}
+
+      <BrowserMusicSection />
 
       <Glass className="card">
         <header className="card-head"><span className="kicker">Как это работает</span></header>

@@ -34,6 +34,7 @@ import {
   StopEngine,
   SetAutoStart,
   GetYandexMusic, SetYandexMusicEnabled, YandexMusicAction, YandexMusicSetting, YandexMusicOpenReport, YandexMusicSelectFolder,
+  GetBrowserMusic, SetBrowserMusicEnabled, OpenBrowserMusic, OpenBrowserMusicFolder,
 } from "../wailsjs/go/main/App";
 
 export type EnginePhase = "stopped" | "starting" | "running" | "stopping" | "failed";
@@ -213,6 +214,7 @@ export type YMState = {
   settings: { enabled: boolean; restartYM: boolean; metrics: boolean; ymDir: string }; thanks: YMThanks | null; repoUrl: string; donateUrl: string;
 };
 export type YandexMusicView = { available: boolean; enabled: boolean; running: boolean; standalone: boolean; error: string; state: YMState | null; repo: string; ymDir?: string };
+export type BrowserMusicView = { enabled: boolean; connected: boolean; folder: string; error: string };
 export type YMAction = "toggle" | "install" | "remove" | "restartYM" | "reloadList" | "clearHistory" | "dismissError" | "findYM" | "thanksSeen" | "thanksHide" | "closeStandalone";
 const normYM = (v: YandexMusicView): YandexMusicView => {
   const st = v?.state;
@@ -271,6 +273,10 @@ export const api = {
   minimiseToTray: (): Promise<void> => MinimiseToTray(),
   openDataFolder: (): Promise<string> => OpenDataFolder(),
   getYandexMusic: (): Promise<YandexMusicView> => (GetYandexMusic() as Promise<unknown> as Promise<YandexMusicView>).then(normYM),
+  getBrowserMusic: (): Promise<BrowserMusicView> => GetBrowserMusic(),
+  setBrowserMusicEnabled: (on: boolean): Promise<void> => SetBrowserMusicEnabled(on),
+  openBrowserMusic: (browser: string): Promise<void> => OpenBrowserMusic(browser),
+  openBrowserMusicFolder: (): Promise<void> => OpenBrowserMusicFolder(),
   setYandexMusicEnabled: (on: boolean): Promise<YandexMusicView> => (SetYandexMusicEnabled(on) as Promise<unknown> as Promise<YandexMusicView>).then(normYM),
   yandexMusicAction: (action: YMAction): Promise<void> => YandexMusicAction(action),
   yandexMusicSetting: (key: "restartYM" | "metrics", value: boolean): Promise<void> => YandexMusicSetting(key, value),

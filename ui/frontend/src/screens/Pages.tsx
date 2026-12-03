@@ -4,10 +4,11 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { ClipboardSetText } from "../../wailsjs/runtime/runtime";
 import {
   api, type AppState, type CustomIPs, type DiagnosticItem, type DiagnosticTone, type DoctorCheck, type ErrorReportsState, type GameFilterSettings, type GameFilterView,
-  type NetworkTuningView, type ReportTelegramState, type ServiceDiagnostic, type SpeedSample, type TargetGroup, type TelegramRoute, type TelegramState,
+  type BrowserMusicView, type NetworkTuningView, type ReportTelegramState, type ServiceDiagnostic, type SpeedSample, type TargetGroup, type TelegramRoute, type TelegramState,
 } from "../api";
 import { loadOptions } from "../preferences";
 import { gameConnectionNote, gameStatus } from "../gameStatus";
+import { copyAddressAndOpenMusicBrowser, musicBrowsers, type MusicBrowser } from "../musicBrowserSetup";
 import { speedChart } from "../speedChart";
 import { telegramBadge } from "../telegramBadge";
 import { connectionLogs } from "../logFlow";
@@ -18,6 +19,45 @@ import type { Page, Theme } from "../types";
 
 // Автозапуск есть только в Windows-версии.
 const isMac = navigator.userAgent.includes("Mac");
+
+export function BrowserMusicSection() {
+  const poll = usePoll<BrowserMusicView>(api.getBrowserMusic, 1500);
+  const view = poll.value;
+  const [browser, setBrowser] = useState<MusicBrowser>("chrome");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const act = async (fn: () => Promise<void>) => {
+    setBusy(true); setError("");
+    try { await fn(); await poll.refresh(); } catch (e) { setError(String(e)); } finally { setBusy(false); }
+  };
+  return <Glass className="card">
+    <header className="card-head"><span className="kicker">Браузер</span>
+      <Badge tone={view?.connected ? "success" : "neutral"}>{view?.connected ? "Расширение подключено" : "Нет подключения"}</Badge>
+    </header>
+    <Row title="Заменять треки в браузере" note="Работает, пока открыт Evasion.">
+      <Toggle label="Заменять треки в браузере" checked={view?.enabled ?? false} disabled={!view || busy || Boolean(view.error)} onChange={(value) => void act(() => api.setBrowserMusicEnabled(value))} />
+    </Row>
+    <Row title="1. Открыть страницу расширений" note={musicBrowsers[browser].address}>
+      <div className="inline">
+        <select className="field" aria-label="Браузер" value={browser} onChange={(e) => setBrowser(e.target.value as MusicBrowser)}>
+          {Object.entries(musicBrowsers).map(([id, { name }]) => <option value={id} key={id}>{name}</option>)}
+        </select>
+        <Button kind="ghost" disabled={busy} onClick={() => void act(() => copyAddressAndOpenMusicBrowser(browser, ClipboardSetText, api.openBrowserMusic))}>Скопировать адрес и открыть браузер</Button>
+      </div>
+    </Row>
+    <Row title="2. Выбрать папку расширения">
+      <div className="inline">
+        <Button kind="ghost" disabled={!view?.folder || busy || Boolean(view.error)} onClick={() => void act(async () => {
+          if (!view?.folder || !await ClipboardSetText(view.folder)) throw new Error("Не удалось скопировать путь к расширению");
+        })}>Скопировать путь к папке</Button>
+        <Button kind="ghost" icon="folder" disabled={!view?.folder || busy || Boolean(view.error)} onClick={() => void act(api.openBrowserMusicFolder)}>Открыть папку</Button>
+      </div>
+    </Row>
+    <Note icon="info">Вставьте адрес в адресную строку → Enter → включите «Режим разработчика» → «Загрузить распакованное» → нажмите «Скопировать путь к папке» → Ctrl+V → Enter → Enter.</Note>
+    {view?.folder && <small className="path">{view.folder}</small>}
+    {(error || view?.error) && <Note tone="warn" icon="alert">{error || view?.error}</Note>}
+  </Glass>;
+}
 
 /* ═════════════ Сервисы ═════════════ */
 const RU_ZONES = [".ru", ".рф", ".su", ".москва", "yandex", "vk", "mail.ru", "sber", "gosuslugi", "tbank", "ozon", "wildberries", "avito", "rutube", "kinopoisk"];
