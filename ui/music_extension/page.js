@@ -9,7 +9,9 @@
             if (!legacy && !/\/(?:get-file-info|resources\/v2\/file-info|download-info)(?:\/batch)?\/?$/.test(url.pathname)) return null;
             const ids = (legacy?.[1] || url.searchParams.get('trackIds') || url.searchParams.get('trackId') || '')
                 .split(',').map((id) => id.split(':')[0]).filter((id) => /^\d+$/.test(id));
-            return ids.length && ids.length <= 100 ? {ids, quality: url.searchParams.get('quality')} : null;
+            const batch = /\/batch\/?$/.test(url.pathname) || ids.length > 1;
+            const field = /\/resources\/v2\/file-info/.test(url.pathname) ? 'fileInfo' : 'downloadInfo';
+            return ids.length && ids.length <= 100 ? {ids, batch, field, quality: url.searchParams.get('quality')} : null;
         } catch (_) { return null; }
     }
 
@@ -39,25 +41,52 @@
     function rewrite(body, request, tracks) {
         if (!tracks) return null;
         let changed = false;
-        function replace(item, defaultID) {
-            if (Array.isArray(item)) return item.map((info) => replace(info, defaultID));
-            if (!item || typeof item !== 'object') return item;
-            const columns = ['result', 'fileInfo', 'fileInfos', 'downloadInfo', 'downloadInfos'];
-            const found = columns.filter((key) => Object.hasOwn(item, key));
-            if (found.length) {
-                return Object.assign({}, item, Object.fromEntries(found.map((key) => [key, replace(item[key], defaultID)])));
-            }
-            const trackId = String(item.trackId || item.realId || defaultID || '').split(':')[0];
+        const defaultID = request.batch ? '' : request.ids[0];
+        const decodedID = (item) => String(item?.trackId || item?.realId || '').split(':')[0];
+        function info(item, trackId) {
             const url = Object.hasOwn(tracks, trackId) ? tracks[trackId] : null;
             if (typeof url !== 'string' || !url.startsWith('blob:' + location.origin + '/') ||
-                !request.ids.includes(trackId) || (!item.url && !Array.isArray(item.urls))) return item;
-            const info = {...item, trackId, realId: trackId, quality: item.quality || request.quality || 'nq',
+                !request.ids.includes(trackId)) return item;
+            const replacement = {...item, trackId, realId: trackId, quality: item?.quality || request.quality || 'nq',
                 codec: 'mp3', bitrate: 320, transport: 'raw', gain: false, url, urls: [url]};
-            delete info.key;
+            delete replacement.key;
+            delete replacement.error;
             changed = true;
-            return info;
+            return replacement;
         }
-        const output = replace(body, request.ids.length === 1 ? request.ids[0] : '');
+        function list(items) {
+            const entries = Array.isArray(items) ? items : [];
+            const seen = new Set(entries.map(decodedID));
+            const output = entries.map((item) => info(item, decodedID(item)));
+            for (const id of new Set(request.ids)) {
+                if (!seen.has(id)) {
+                    const replacement = info(null, id);
+                    if (replacement) output.push(replacement);
+                }
+            }
+            return output;
+        }
+        function replace(item) {
+            if (Array.isArray(item)) return list(item);
+            if (item && typeof item === 'object') {
+                const fields = ['result', 'fileInfo', 'fileInfos', 'downloadInfo', 'downloadInfos']
+                    .filter((key) => Object.hasOwn(item, key));
+                if (fields.length) {
+                    const output = {...item};
+                    for (const key of fields) {
+                        if (key === 'result') output[key] = replace(item[key]);
+                        else if (key.endsWith('s')) output[key] = list(item[key]);
+                        else output[key] = info(item[key], decodedID(item[key]) || defaultID);
+                    }
+                    if (changed) delete output.error;
+                    return output;
+                }
+                if (item.url || Array.isArray(item.urls)) return info(item, decodedID(item) || defaultID);
+            }
+            if (request.batch) return {[request.field + 's']: list(null)};
+            return {responseTime: 0, url: '', [request.field]: info(null, defaultID)};
+        }
+        const output = replace(body);
         return changed ? output : null;
     }
 
@@ -65,15 +94,20 @@
     window.fetch = async function(input, init) {
         const request = target(input);
         const response = await nativeFetch.apply(this, arguments);
-        if (!request || !response.ok || response.status === 204) return response;
+        if (!request || response.status === 0) return response;
         try {
             const tracks = await lookup(request.ids);
             if (!tracks) return response;
-            const result = rewrite(await response.clone().json(), request, tracks);
+            const original = await response.clone().json().catch(() => null);
+            const result = rewrite(original, request, tracks);
             if (!result) return response;
             const headers = new Headers(response.headers);
             for (const name of ['content-length', 'content-encoding', 'etag']) headers.delete(name);
-            const modified = new Response(JSON.stringify(result), {status: response.status, statusText: response.statusText, headers});
+            headers.set('content-type', 'application/json');
+            const keepStatus = response.ok && response.status !== 204 && response.status !== 205;
+            const modified = new Response(JSON.stringify(result), {
+                status: keepStatus ? response.status : 200, statusText: keepStatus ? response.statusText : 'OK', headers,
+            });
             for (const name of ['url', 'redirected', 'type']) Object.defineProperty(modified, name, {value: response[name]});
             return modified;
         } catch (_) { return response; }
@@ -85,6 +119,8 @@
     const nativeAbort = xhr.abort;
     const text = Object.getOwnPropertyDescriptor(xhr, 'responseText');
     const body = Object.getOwnPropertyDescriptor(xhr, 'response');
+    const status = Object.getOwnPropertyDescriptor(xhr, 'status');
+    const statusText = Object.getOwnPropertyDescriptor(xhr, 'statusText');
     const requests = new WeakMap();
     xhr.open = function(method, url, async = true) {
         requests.delete(this);
@@ -107,20 +143,34 @@
         requests.delete(this);
         return nativeAbort.apply(this, arguments);
     };
-    function xhrOutput(instance, raw, json) {
+    function xhrReplacement(instance) {
         const state = requests.get(instance);
-        if (!state?.tracks || instance.readyState !== 4 || instance.status < 200 || instance.status >= 300) return raw;
+        if (!state?.tracks || instance.readyState !== 4 || !['', 'text', 'json'].includes(instance.responseType)) return null;
+        if (!status.get.call(instance)) return null;
         if (!Object.hasOwn(state, 'output')) {
-            try { state.output = rewrite(json ? raw : JSON.parse(raw), state.request, state.tracks); }
-            catch (_) { state.output = null; }
+            const json = instance.responseType === 'json';
+            let original = null;
+            try { original = json ? body.get.call(instance) : JSON.parse(text.get.call(instance)); } catch (_) {}
+            state.output = rewrite(original, state.request, state.tracks);
         }
-        return state.output ? (json ? state.output : JSON.stringify(state.output)) : raw;
+        return state.output;
     }
     Object.defineProperty(xhr, 'responseText', {...text, get() {
-        return xhrOutput(this, text.get.call(this), false);
+        const raw = text.get.call(this);
+        const output = xhrReplacement(this);
+        return output ? JSON.stringify(output) : raw;
     }});
     Object.defineProperty(xhr, 'response', {...body, get() {
         const raw = body.get.call(this);
-        return ['', 'text', 'json'].includes(this.responseType) ? xhrOutput(this, raw, this.responseType === 'json') : raw;
+        const output = xhrReplacement(this);
+        return output ? (this.responseType === 'json' ? output : JSON.stringify(output)) : raw;
+    }});
+    Object.defineProperty(xhr, 'status', {...status, get() {
+        const code = status.get.call(this);
+        return (code < 200 || code >= 300 || code === 204 || code === 205) && xhrReplacement(this) ? 200 : code;
+    }});
+    Object.defineProperty(xhr, 'statusText', {...statusText, get() {
+        const code = status.get.call(this);
+        return (code < 200 || code >= 300 || code === 204 || code === 205) && xhrReplacement(this) ? 'OK' : statusText.get.call(this);
     }});
 })();

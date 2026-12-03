@@ -25,6 +25,7 @@ test("list respects compatible sources, storage priority and file revisions", ()
 test("page rewrites matched single and batch responses and preserves ordinary playback when off", async () => {
   const input = { trackId: "22", codec: "aac", key: "original", url: host + "/original" };
   let rawResponse = input;
+  let status = 200;
   const blob = "blob:" + host + "/audio";
   let tracks = {22: blob};
   let onMessage;
@@ -33,11 +34,17 @@ test("page rewrites matched single and batch responses and preserves ordinary pl
     postMessage(message) {
       onMessage({source: page, origin: host, data: {type: "evasion-music:reply", id: message.id, tracks}});
     },
-    fetch: async () => Response.json(rawResponse),
+    fetch: async () => Response.json(rawResponse, {status}),
   };
   class XHR {
-    get responseText() { return ""; }
-    get response() { return null; }
+    readyState = 0;
+    responseType = "";
+    open() { this.readyState = 1; }
+    send() { this.readyState = 4; this.onload(); }
+    get status() { return status; }
+    get statusText() { return status === 200 ? "OK" : "Not Found"; }
+    get responseText() { return JSON.stringify(rawResponse); }
+    get response() { return this.responseType === "json" ? rawResponse : JSON.stringify(rawResponse); }
   }
   vm.runInNewContext(source("page"), {
     window: page, URL, Response, Headers, XMLHttpRequest: XHR, setTimeout, clearTimeout,
@@ -57,4 +64,31 @@ test("page rewrites matched single and batch responses and preserves ordinary pl
   assert.deepEqual(await (await page.fetch(unrelated)).json(), input);
   tracks = null;
   assert.deepEqual(await (await page.fetch(endpoint + "?trackId=22")).json(), input);
+  rawResponse = {error: {name: "not-found"}};
+  status = 404;
+  const endpoint22 = endpoint + "?trackId=22&quality=hq";
+  const disabled = await page.fetch(endpoint22);
+  assert.equal(disabled.status, 404);
+  assert.deepEqual(await disabled.json(), rawResponse);
+  tracks = {22: blob};
+  const recovered = await page.fetch(endpoint22);
+  assert.equal(recovered.status, 200);
+  const recoveredBody = await recovered.json();
+  assert.equal(recoveredBody.fileInfo.url, blob);
+  assert.equal(recoveredBody.fileInfo.quality, "hq");
+  assert.equal(recoveredBody.error, undefined);
+  const failedBatch = await page.fetch(endpoint + "/batch?trackIds=22,23");
+  assert.equal(failedBatch.status, 200);
+  const failedBatchBody = await failedBatch.json();
+  assert.deepEqual(failedBatchBody.fileInfos.map((item) => item.trackId), ["22"]);
+  for (const responseType of ["text", "json"]) {
+    const xhr = new XHR();
+    xhr.open("GET", endpoint22);
+    xhr.responseType = responseType;
+    await new Promise((resolve) => { xhr.onload = resolve; xhr.send(); });
+    assert.equal(xhr.status, 200);
+    assert.equal(xhr.statusText, "OK");
+    const result = responseType === "json" ? xhr.response : JSON.parse(xhr.responseText);
+    assert.equal(result.fileInfo.url, blob);
+  }
 });
