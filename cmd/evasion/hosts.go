@@ -348,7 +348,7 @@ func replaceHostsContents(f hostsWriteFile, data, original []byte) error {
 	if err == nil {
 		return nil
 	}
-	if !mayHaveChanged && errors.Is(err, os.ErrPermission) {
+	if !mayHaveChanged && (errors.Is(err, os.ErrPermission) || isHostsLockError(err)) {
 		return &hostsUnavailableError{err}
 	}
 	if _, restoreErr := writeHostsContents(f, original); restoreErr != nil {
