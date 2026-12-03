@@ -15,11 +15,14 @@ func TestSpotifyWARP(t *testing.T) {
 	tunnel := &fakeWARP{}
 	route.tunnel = tunnel
 	pac := &fakePAC{}
-	s := newSitePAC(context.Background(), route, pac, "127.0.0.1:17659", logger, false, true)
+	if spotifyProxyListen == defaultTelegramTunnelListen {
+		t.Fatal("Spotify and Telegram must not share a listener address")
+	}
+	s := newSitePAC(context.Background(), route, pac, spotifyProxyListen, logger, false, true)
 	t.Cleanup(s.Close)
 	if !s.enableSpotify() || !strings.Contains(pac.url(), "/proxy.pac") ||
 		!strings.Contains(s.PAC(), `dnsDomainIs(host, ".scdn.co")`) ||
-		strings.Contains(s.PAC(), "PROXY 127.0.0.1:17659; DIRECT") {
+		strings.Contains(s.PAC(), "PROXY "+spotifyProxyListen+"; DIRECT") {
 		t.Fatalf("Spotify PAC not installed as a strict route: %s", s.PAC())
 	}
 	direct := false

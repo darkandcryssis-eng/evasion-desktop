@@ -10,7 +10,7 @@ import (
 	"github.com/fitting-1c/evasion/internal/discordproxy"
 )
 
-const spotifyProxyListen = "127.0.0.1:17659"
+const spotifyProxyListen = "127.0.0.1:17660"
 
 var spotifyDomains = [...]string{
 	"spotify.com", "spotifycdn.com", "spotifycdn.net", "spotifyedge.com",
