@@ -17,14 +17,29 @@
 
     let counter = 0;
     const pending = new Map();
+    const kinds = ['tracks', 'albums', 'artists'];
+    const emptyIDs = () => Object.fromEntries(kinds.map((kind) => [kind, []]));
+    const metadata = new Map();
+    let badgeFrame = 0;
+    let badgeObserver;
+    const patchedTitles = new Map();
+    const awaiting = new Set();
+    let active = false;
+    const idOf = (value) => /^\d+(?::\d+)?$/.test(String(value)) ? String(value).split(':')[0] : '';
+
     window.addEventListener('message', (event) => {
         const data = event.data;
-        if (event.source === window && event.origin === location.origin && data?.type === 'evasion-music:reply') {
-            pending.get(data.id)?.(data.tracks);
+        if (event.source !== window || event.origin !== location.origin) return;
+        if (data?.type === 'evasion-music:reply') pending.get(data.id)?.(data.tracks);
+        if (data?.type === 'evasion-music:metadata-reply') pending.get(data.id)?.(data.meta);
+        if (data?.type === 'evasion-music:status' && active !== data.enabled) {
+            active = data.enabled === true;
+            metadata.clear();
+            scheduleBadges();
         }
     });
 
-    function lookup(ids) {
+    function lookup(ids, type = 'evasion-music:request') {
         return new Promise((resolve) => {
             const id = ++counter;
             const done = (tracks) => {
@@ -34,8 +49,127 @@
             };
             const timer = setTimeout(done, 6500);
             pending.set(id, done);
-            window.postMessage({type: 'evasion-music:request', id, ids}, location.origin);
+            window.postMessage({type, id, ids}, location.origin);
         });
+    }
+
+    function scheduleBadges() {
+        if (typeof document === 'undefined' || badgeFrame) return;
+        badgeFrame = requestAnimationFrame(() => {
+            badgeFrame = 0;
+            const missing = new Set();
+            badgeObserver?.disconnect();
+            for (const [node, item] of patchedTitles) {
+                if (active && node.isConnected && idFromLink(item.link) === item.id) continue;
+                if (node.textContent === item.title) node.textContent = item.original;
+                item.badge?.remove();
+                patchedTitles.delete(node);
+            }
+            if (active) for (const link of document.querySelectorAll('a[data-test-id="TRACK_TITLE"], [class*="Meta_titleContainer"] a[href*="/track/"]')) {
+                const id = idFromLink(link);
+                if (!id) continue;
+                if (!metadata.has(id)) {
+                    if (!awaiting.has(id)) missing.add(id);
+                    continue;
+                }
+                const patch = metadata.get(id);
+                if (!patch || (!patch.audio && !Object.keys(patch).length)) continue;
+                const leaf = link.querySelector('[class*="Meta_title"], span') || link;
+                const old = patchedTitles.get(leaf);
+                const title = patch.title || leaf.textContent;
+                if (leaf.textContent !== title || !old || old.id !== id) {
+                    const original = leaf.textContent === old?.title ? old.original : leaf.textContent;
+                    if (leaf.textContent !== title) leaf.textContent = title;
+                    patchedTitles.set(leaf, {id, link, title, original, badge: old?.badge});
+                }
+                const item = patchedTitles.get(leaf);
+                if (!item.badge?.isConnected) {
+                    const badge = document.createElement('span');
+                    badge.setAttribute('data-evasion-replaced', '');
+                    badge.setAttribute('role', 'img');
+                    badge.setAttribute('aria-label', 'Трек подменён Evasion');
+                    badge.title = 'Трек подменён Evasion';
+                    badge.textContent = '✱';
+                    badge.style.cssText = 'display:inline-block;margin-inline-start:5px;font-size:.8em;white-space:nowrap;flex:none;opacity:.8';
+                    link.after(badge);
+                    item.badge = badge;
+                }
+            }
+            badgeObserver?.observe(document, {childList: true, characterData: true, attributes: true, attributeFilter: ['href'], subtree: true});
+            if (active && missing.size) {
+                const ids = emptyIDs();
+                ids.tracks = [...missing].slice(0, 100);
+                for (const id of ids.tracks) awaiting.add(id);
+                void lookup(ids, 'evasion-music:metadata').then((meta) => {
+                    for (const id of ids.tracks) {
+                        awaiting.delete(id);
+                        if (active && meta) metadata.set(id, meta.tracks?.[id] || null);
+                    }
+                    if (meta) scheduleBadges();
+                });
+            }
+        });
+    }
+
+    function idFromLink(link) {
+        try {
+            const url = new URL(link.getAttribute('href'), location.href);
+            return idOf(url.searchParams.get('trackId') || url.pathname.match(/\/track\/(\d+)(?:\/|$)/)?.[1]);
+        } catch (_) { return ''; }
+    }
+
+    if (typeof MutationObserver !== 'undefined') {
+        badgeObserver = new MutationObserver(scheduleBadges);
+        badgeObserver.observe(document, {childList: true, characterData: true, attributes: true, attributeFilter: ['href'], subtree: true});
+    }
+
+    function isMetadataRequest(input) {
+        try {
+            const url = new URL(typeof input === 'object' && input.url ? input.url : input, location.href);
+            return url.protocol === 'https:' && /^(?:api\.)?music\.yandex\.(ru|com|kz|by|net)$/.test(url.hostname) &&
+                /(?:^|\/)(?:api|handlers|tracks|albums|artists|landing3|search|playlist|playlists|rotor)(?:\/|\.|$)/i.test(url.pathname);
+        } catch (_) { return false; }
+    }
+
+    function visitMetadata(value, key, visit) {
+        if (Array.isArray(value)) {
+            for (const item of value) visitMetadata(item, key, visit);
+        } else if (value && typeof value === 'object') {
+            const id = idOf(value.id ?? value.trackId ?? value.albumId ?? value.artistId);
+            const kind = /(?:artist|artists)$/i.test(key) || (typeof value.name === 'string' && !value.title) ? 'artists'
+                : /(?:album|albums)$/i.test(key) || Array.isArray(value.volumes) || 'trackCount' in value ? 'albums'
+                : 'tracks';
+            if (id && (kind === 'artists' ? typeof value.name === 'string' : typeof value.title === 'string' &&
+                (kind === 'albums' || /tracks?|volumes/i.test(key) || value.trackId || 'durationMs' in value ||
+                    Array.isArray(value.artists) || Array.isArray(value.albums)))) visit(kind, id, value);
+            for (const [child, item] of Object.entries(value)) visitMetadata(item, /^\d+$/.test(child) ? key : child, visit);
+        }
+    }
+
+    async function metadataFor(original) {
+        const found = Object.fromEntries(kinds.map((kind) => [kind, new Set()]));
+        visitMetadata(original, '', (kind, id) => found[kind].add(id));
+        const ids = Object.fromEntries(kinds.map((kind) => [kind, [...found[kind]]]));
+        const meta = Object.fromEntries(kinds.map((kind) => [kind, {}]));
+        const count = Math.max(...kinds.map((kind) => ids[kind].length));
+        if (!count) return null;
+        const batches = await Promise.all(Array.from({length: Math.ceil(count / 100)}, (_, index) =>
+            lookup(Object.fromEntries(kinds.map((kind) => [kind, ids[kind].slice(index * 100, index * 100 + 100)])),
+                'evasion-music:metadata')));
+        for (const batch of batches) if (batch) for (const kind of kinds) Object.assign(meta[kind], batch[kind]);
+        let changed = false;
+        visitMetadata(original, '', (kind, id, item) => {
+            const patch = Object.hasOwn(meta[kind], id) && meta[kind][id];
+            if (!patch) return;
+            if (kind === 'tracks' && active) metadata.set(id, patch);
+            for (const key of ['title', 'name', 'coverUri', 'artists']) {
+                if (!Object.hasOwn(patch, key)) continue;
+                item[key] = patch[key];
+                changed = true;
+            }
+        });
+        scheduleBadges();
+        return changed ? original : null;
     }
 
     function rewrite(body, request, tracks) {
@@ -94,12 +228,11 @@
     window.fetch = async function(input, init) {
         const request = target(input);
         const response = await nativeFetch.apply(this, arguments);
-        if (!request || response.status === 0) return response;
+        if (response.status === 0 || (!request && (!response.ok || !isMetadataRequest(input) ||
+            !response.headers.get('content-type')?.includes('json')))) return response;
         try {
-            const tracks = await lookup(request.ids);
-            if (!tracks) return response;
             const original = await response.clone().json().catch(() => null);
-            const result = rewrite(original, request, tracks);
+            const result = request ? rewrite(original, request, await lookup(request.ids)) : await metadataFor(original);
             if (!result) return response;
             const headers = new Headers(response.headers);
             for (const name of ['content-length', 'content-encoding', 'etag']) headers.delete(name);

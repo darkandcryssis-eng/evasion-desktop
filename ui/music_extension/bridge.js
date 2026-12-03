@@ -1,5 +1,7 @@
 (() => {
-    const ping = () => chrome.runtime.sendMessage({type: 'status'}).catch(() => {});
+    const ping = () => chrome.runtime.sendMessage({type: 'status'})
+        .then((enabled) => window.postMessage({type: 'evasion-music:status', enabled: enabled === true}, location.origin))
+        .catch(() => window.postMessage({type: 'evasion-music:status', enabled: false}, location.origin));
     void ping();
     setInterval(ping, 3000);
     const cacheLimit = 64 * 1024 * 1024;
@@ -59,6 +61,13 @@
     }
     window.addEventListener('message', (event) => {
         const data = event.data;
+        if (event.source === window && event.origin === location.origin && data?.type === 'evasion-music:metadata' &&
+            Number.isSafeInteger(data.id)) {
+            chrome.runtime.sendMessage({type: 'metadata', ids: data.ids})
+                .then((meta) => window.postMessage({type: 'evasion-music:metadata-reply', id: data.id, meta}, location.origin))
+                .catch(() => {});
+            return;
+        }
         if (event.source !== window || event.origin !== location.origin || data?.type !== 'evasion-music:request' ||
             !Number.isSafeInteger(data.id) || !Array.isArray(data.ids) || data.ids.length > 100 ||
             !data.ids.every((id) => typeof id === 'string' && /^\d+$/.test(id))) return;

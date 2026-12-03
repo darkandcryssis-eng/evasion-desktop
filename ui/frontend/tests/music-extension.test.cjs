@@ -44,6 +44,57 @@ test("worker lookup returns all listed IDs in a batch larger than four", async (
   assert.deepEqual(Object.entries(result), ids.map((id) => [id, raw + id]));
 });
 
+test("metadata uses compatible list entries to restore nested track, album and artist fields", async () => {
+  const listeners = [];
+  let enabled = true;
+  const context = vm.createContext({
+    URL, AbortSignal,
+    fetch: async (url) => {
+      if (url.endsWith("/local-config.json")) return Response.json({token: "a".repeat(64)});
+      if (url.endsWith("/music/status")) return Response.json({enabled});
+      return Response.json({sources: [
+        {tracks: {22: {title: "Restored", coverUri: "restored/%%", artists: [{id: 44, name: "Artist"}]}},
+          albums: {33: {title: "Album restored"}}, artists: {44: {name: "Artist restored"}}},
+        {supportedVersions: "^3.0", tracks: {22: {title: "Incompatible"}}},
+      ]});
+    },
+    chrome: {runtime: {
+      getURL: (file) => "chrome-extension://test/" + file,
+      onMessage: {addListener: (listener) => listeners.push(listener)},
+    }},
+  });
+  vm.runInContext(source("worker"), context);
+  const input = {result: {tracks: [{id: 22, title: "Original", coverUri: "original/%%",
+    artists: [{id: 44, name: "Original artist"}], albums: [{id: 33, title: "Original album"}]},
+  {id: 99, title: "Unrelated"}]}};
+  let onMessage;
+  const page = {
+    addEventListener(_, cb) { onMessage = cb; },
+    postMessage({id, ids, type}) {
+      assert.equal(type, "evasion-music:metadata");
+      listeners[0]({type: "metadata", ids}, {tab: {}, url: host + "/"}, (meta) =>
+        onMessage({source: page, origin: host, data: {type: "evasion-music:metadata-reply", id, meta}}));
+    },
+    fetch: async () => Response.json(input),
+  };
+  class XHR {
+    get responseText() { return ""; }
+    get response() { return null; }
+  }
+  vm.runInNewContext(source("page"), {
+    window: page, URL, Response, Headers, XMLHttpRequest: XHR, setTimeout, clearTimeout,
+    location: {href: host, origin: host},
+  });
+  const output = await (await page.fetch(host + "/api/artists/44/tracks")).json();
+  assert.deepEqual(output.result.tracks, [
+    {id: 22, title: "Restored", coverUri: "restored/%%",
+      artists: [{id: 44, name: "Artist restored"}], albums: [{id: 33, title: "Album restored"}]},
+    input.result.tracks[1],
+  ]);
+  enabled = false;
+  assert.deepEqual(await (await page.fetch(host + "/api/artists/44/tracks")).json(), input);
+});
+
 test("bridge keeps every returned URL live when replacement audio exceeds the batch cache budget", async () => {
   const live = new Map();
   const allocated = [];
@@ -51,7 +102,7 @@ test("bridge keeps every returned URL live when replacement audio exceeds the ba
   let resolveReply;
   const page = {
     addEventListener(_, cb) { listener = cb; },
-    postMessage(message) { resolveReply(message.tracks); },
+    postMessage(message) { if (message.type === "evasion-music:reply") resolveReply(message.tracks); },
   };
   vm.runInNewContext(source("bridge"), {
     window: page, location: {origin: host}, setInterval() {}, atob: (value) => value,

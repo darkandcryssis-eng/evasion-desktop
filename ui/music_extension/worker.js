@@ -4,6 +4,7 @@ const LIST_URL = 'https://raw.githubusercontent.com/fcensor-data/FkCensorData/re
 const COMPAT_VERSION = '2.0.0';
 let config;
 let list;
+let metadata;
 let listRequest;
 let refreshAt = 0;
 
@@ -43,12 +44,22 @@ function versionSatisfies(actual, constraint) {
     }
 }
 
-function parseList(json) {
+function parseList(json, meta = {}) {
     let storages = [];
+    for (const kind of ['tracks', 'albums', 'artists']) meta[kind] = new Map();
     for (const source of json.sources || []) {
         const supported = source.supportedVersions;
         if (supported && !(Array.isArray(supported) ? supported : String(supported).split('&'))
             .every((c) => versionSatisfies(COMPAT_VERSION, c))) continue;
+        for (const kind of Object.keys(meta)) {
+            for (const [id, entry] of Object.entries(source[kind] || {})) {
+                if (!/^\d+$/.test(id) || !entry || typeof entry !== 'object' || meta[kind].has(id)) continue;
+                const fields = kind === 'artists' ? ['name', 'coverUri'] : ['title', 'coverUri', 'artists'];
+                const patch = Object.fromEntries(fields.filter((key) => typeof entry[key] === 'string' ||
+                    (key === 'artists' && Array.isArray(entry[key]))).map((key) => [key, entry[key]]));
+                meta[kind].set(id, patch);
+            }
+        }
         if (Array.isArray(source.tracksStorages)) storages = [...source.tracksStorages, ...storages];
     }
     const tracks = new Map();
@@ -95,7 +106,12 @@ function replacements() {
     if (Date.now() >= refreshAt && !listRequest) {
         listRequest = fetch(LIST_URL, {cache: 'no-cache', signal: AbortSignal.timeout(4500)})
             .then((r) => { if (!r.ok) throw new Error('List unavailable'); return r.json(); })
-            .then((json) => { list = parseList(json); refreshAt = Date.now() + 600000; })
+            .then((json) => {
+                const meta = {};
+                list = parseList(json, meta);
+                metadata = meta;
+                refreshAt = Date.now() + 600000;
+            })
             .catch(() => { refreshAt = Date.now() + 60000; })
             .finally(() => { listRequest = null; });
     }
@@ -127,12 +143,27 @@ async function audio(url) {
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (!sender.tab || !/^https:\/\/music\.yandex\.(ru|com|kz|by)(\/|$)/.test(sender.url || '')) return;
     const lookup = message?.type === 'lookup';
-    if (!lookup && message?.type !== 'status') return;
+    const meta = message?.type === 'metadata';
+    if (!lookup && !meta && message?.type !== 'status') return;
     void (async () => {
         if (!(await enabled())) return null;
         const pending = replacements();
-        if (!lookup) return null;
+        if (!lookup && !meta) return true;
         const tracks = await pending;
+        if (meta) {
+            const result = {};
+            for (const kind of ['tracks', 'albums', 'artists']) {
+                const ids = message.ids?.[kind];
+                if (!Array.isArray(ids) || ids.length > 100) return null;
+                result[kind] = Object.fromEntries([...new Set(ids)].flatMap((id) => {
+                    if (typeof id !== 'string' || !/^\d+$/.test(id)) return [];
+                    const patch = metadata?.[kind].get(id);
+                    const audio = kind === 'tracks' && tracks?.has(id);
+                    return patch || audio ? [[id, {...patch, ...(audio && {audio: true})}]] : [];
+                }));
+            }
+            return await enabled() ? result : null;
+        }
         if (!tracks || !Array.isArray(message.ids) || message.ids.length > 100) return null;
         const ids = [...new Set(message.ids)].filter((id) => tracks.has(id));
         if (!ids.length || !(await enabled())) return null;
