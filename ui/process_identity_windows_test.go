@@ -36,4 +36,7 @@ func TestEngineCleanupRequiresSameFile(t *testing.T) {
 	if sameEngineImage(root, root) || sameEngineImage(filepath.Join(root, "missing"), own) {
 		t.Fatal("invalid image accepted")
 	}
+	if engineJob() == 0 {
+		t.Fatal("failed to create Windows job object for engine processes")
+	}
 }

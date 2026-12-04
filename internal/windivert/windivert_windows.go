@@ -3,10 +3,13 @@
 package windivert
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/fitting-1c/evasion/internal/capture"
@@ -113,19 +116,34 @@ func openNetwork(filter string, priority int16, flags uint64) (*Handle, error) {
 	return api.openNetwork(filter, priority, flags)
 }
 
+var fwpInUseRetryBackoffs = []time.Duration{
+	250 * time.Millisecond,
+	500 * time.Millisecond,
+	time.Second,
+}
+
 func (api *winDivertAPI) openNetwork(filter string, priority int16, flags uint64) (*Handle, error) {
 	f, err := windows.BytePtrFromString(filter)
 	if err != nil {
 		return nil, fmt.Errorf("windivert: негодный фильтр: %w", err)
 	}
-	r, _, callErr := api.open.Call(
-		uintptr(unsafe.Pointer(f)),
-		uintptr(layerNetwork),
-		uintptr(priority), // приоритет
-		uintptr(flags),    // флаги
-	)
-	if r == invalidHandle {
-		return nil, newOpenError(callErr)
+	var r uintptr
+	var callErr error
+	for attempt := 0; ; attempt++ {
+		r, _, callErr = api.open.Call(
+			uintptr(unsafe.Pointer(f)),
+			uintptr(layerNetwork),
+			uintptr(priority), // приоритет
+			uintptr(flags),    // флаги
+		)
+		if r != invalidHandle {
+			break
+		}
+		var errno syscall.Errno
+		if !errors.As(callErr, &errno) || uint32(errno) != ErrFWPInUse || attempt >= len(fwpInUseRetryBackoffs) {
+			return nil, newOpenError(callErr)
+		}
+		time.Sleep(fwpInUseRetryBackoffs[attempt])
 	}
 	api.setParam.Call(r, uintptr(queueLengthParam), 8192)
 	api.setParam.Call(r, uintptr(queueTimeParam), 2000)

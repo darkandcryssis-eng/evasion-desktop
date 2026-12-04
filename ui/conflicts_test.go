@@ -66,6 +66,32 @@ func TestStaleDriver(t *testing.T) {
 	}
 }
 
+func TestShouldDeleteDriverService(t *testing.T) {
+	own := `C:\Users\Admin\AppData\Local\Evasion\runtime\WinDivert64.sys`
+	present := map[string]bool{
+		strings.ToLower(own):           true,
+		`c:\zapret\bin\windivert64.sys`: true,
+	}
+	exists := func(p string) bool { return present[strings.ToLower(p)] }
+	cases := []struct {
+		name, image string
+		disabled    bool
+		want        bool
+	}{
+		{"WinDivert14", `\??\C:\zapret\bin\WinDivert64.sys`, false, true},
+		{"WinDivert1.4", `\??\C:\zapret\bin\WinDivert64.sys`, false, true},
+		{"WinDivert", `\??\` + own, false, false},
+		{"WinDivert", `\??\` + own, true, true},
+		{"WinDivert", `\??\C:\zapret\bin\WinDivert64.sys`, false, true},
+		{"WinDivert", `\??\C:\missing\WinDivert64.sys`, false, true},
+	}
+	for _, c := range cases {
+		if got := shouldDeleteDriverService(c.name, c.image, own, c.disabled, `C:\Windows`, exists); got != c.want {
+			t.Errorf("shouldDeleteDriverService(%q, %q, disabled=%v) = %v, want %v", c.name, c.image, c.disabled, got, c.want)
+		}
+	}
+}
+
 func TestConflictSummary(t *testing.T) {
 	if s := (conflictReport{}).summary(); s != "" {
 		t.Fatalf("empty report = %q", s)

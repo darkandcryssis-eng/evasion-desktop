@@ -67,17 +67,10 @@ func servicePath(imagePath string) string {
 	return s
 }
 
-// staleDriver сообщает, что остановленная запись службы WinDivert осталась от
-// удалённой программы обхода: запуск отключён или файла драйвера уже нет. С
-// такой записью WinDivertOpen пытается поднять старую службу и отказывает
-// (коды 2, 1058), пока запись не удалить. Рабочую чужую запись не трогаем.
-func staleDriver(imagePath string, disabled bool, systemRoot string, exists func(string) bool) bool {
-	if disabled {
-		return true
-	}
+func resolveDriverPath(imagePath, systemRoot string) string {
 	path := servicePath(imagePath)
 	if path == "" {
-		return false
+		return ""
 	}
 	lower := strings.ToLower(path)
 	if strings.HasPrefix(lower, `%systemroot%`) {
@@ -90,11 +83,58 @@ func staleDriver(imagePath string, disabled bool, systemRoot string, exists func
 	case strings.HasPrefix(lower, `system32\`):
 		path = strings.TrimSuffix(systemRoot, `\`) + `\` + path
 	}
+	return path
+}
+
+// staleDriver сообщает, что остановленная запись службы WinDivert осталась от
+// удалённой программы обхода: запуск отключён или файла драйвера уже нет. С
+// такой записью WinDivertOpen пытается поднять старую службу и отказывает
+// (коды 2, 1058), пока запись не удалить. Рабочую чужую запись не трогаем.
+func staleDriver(imagePath string, disabled bool, systemRoot string, exists func(string) bool) bool {
+	if disabled {
+		return true
+	}
+	path := resolveDriverPath(imagePath, systemRoot)
+	if path == "" {
+		return false
+	}
 	// Путь, который не удалось разобрать до абсолютного, не повод удалять запись.
 	if len(path) < 3 || path[1] != ':' || strings.Contains(path, "%") {
 		return false
 	}
 	return !exists(path)
+}
+
+func driverPathMatches(imagePath, expectedPath, systemRoot string) bool {
+	if expectedPath == "" {
+		return false
+	}
+	path := resolveDriverPath(imagePath, systemRoot)
+	if path == "" {
+		return false
+	}
+	norm := func(p string) string {
+		return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(p), "/", `\`))
+	}
+	return norm(path) == norm(expectedPath)
+}
+
+// shouldDeleteDriverService решает, нужно ли удалить остановленную службу
+// драйвера WinDivert*. Устаревшие службы (WinDivert14 и др.) удаляются всегда;
+// основная служба WinDivert удаляется, если она битая/отключена или указывает
+// на чужой WinDivert64.sys, чтобы WinDivertOpen создал чистую запись для
+// проверенного файла из runtime\.
+func shouldDeleteDriverService(serviceName, imagePath, expectedSys string, disabled bool, systemRoot string, exists func(string) bool) bool {
+	if !strings.EqualFold(serviceName, "WinDivert") {
+		return true
+	}
+	if staleDriver(imagePath, disabled, systemRoot, exists) {
+		return true
+	}
+	if expectedSys != "" && imagePath != "" && !driverPathMatches(imagePath, expectedSys, systemRoot) {
+		return true
+	}
+	return false
 }
 
 func (r conflictReport) summary() string {

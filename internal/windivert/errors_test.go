@@ -9,7 +9,7 @@ import (
 )
 
 func TestOpenErrorPreservesCodesAndExplainsFailure(t *testing.T) {
-	for _, code := range []uint32{1058, 1072, 5, 2, 3, 126, 577, 1275, 1753, 1068, 87, 1234} {
+	for _, code := range []uint32{ErrFWPInUse, 1058, 1072, 5, 2, 3, 126, 577, 1275, 1753, 1068, 87, 1234} {
 		t.Run(fmt.Sprint(code), func(t *testing.T) {
 			cause := syscall.Errno(code)
 			err := newOpenError(fmt.Errorf("wrapped: %w", cause))

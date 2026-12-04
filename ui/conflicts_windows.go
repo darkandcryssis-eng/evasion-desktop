@@ -17,14 +17,14 @@ import (
 
 const servicesKey = `SYSTEM\CurrentControlSet\Services`
 
-// clearConflicts останавливает сторонние средства обхода и убирает битую
-// запись драйвера WinDivert. Службы идут первыми: иначе диспетчер служб
-// поднимет убитый процесс заново.
-func clearConflicts() conflictReport {
+// clearConflicts останавливает сторонние средства обхода и убирает битые
+// или зависшие службы драйвера WinDivert. Службы идут первыми: иначе диспетчер
+// служб поднимет убитый процесс заново.
+func clearConflicts(resetMainDriver bool, expectedSys string) conflictReport {
 	var r conflictReport
 	stopConflictServices(&r)
 	killConflictProcesses(&r)
-	dropStaleDriver(&r)
+	resetDriverServices(&r, resetMainDriver, expectedSys)
 	return r
 }
 
@@ -128,33 +128,94 @@ func killConflictProcesses(r *conflictReport) {
 	}
 }
 
-func dropStaleDriver(r *conflictReport) {
-	const name = "WinDivert"
-	k, err := registry.OpenKey(registry.LOCAL_MACHINE, servicesKey+`\`+name, registry.QUERY_VALUE)
-	if err != nil {
-		return
+func winDivertServiceNames() []string {
+	seen := map[string]bool{}
+	var names []string
+	add := func(name string) {
+		key := strings.ToLower(name)
+		if !seen[key] {
+			seen[key] = true
+			names = append(names, name)
+		}
 	}
-	path, _, _ := k.GetStringValue("ImagePath")
-	start, _, startErr := k.GetIntegerValue("Start")
-	k.Close()
-	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
-	if !staleDriver(path, startErr == nil && start == 4, os.Getenv("SystemRoot"), exists) {
-		return
+	add("WinDivert14")
+	if key, err := registry.OpenKey(registry.LOCAL_MACHINE, servicesKey, registry.ENUMERATE_SUB_KEYS); err == nil {
+		found, _ := key.ReadSubKeyNames(-1)
+		key.Close()
+		for _, name := range found {
+			if driverServiceName.MatchString(name) && !strings.EqualFold(name, "WinDivert") {
+				add(name)
+			}
+		}
 	}
+	add("WinDivert")
+	return names
+}
+
+func resetDriverServices(r *conflictReport, allowMain bool, expectedSys string) {
 	m, err := mgr.Connect()
 	if err != nil {
 		return
 	}
 	defer m.Disconnect()
-	s, err := m.OpenService(name)
+	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
+	systemRoot := os.Getenv("SystemRoot")
+	for _, name := range winDivertServiceNames() {
+		isMain := strings.EqualFold(name, "WinDivert")
+		if isMain && !allowMain {
+			continue
+		}
+		s, err := m.OpenService(name)
+		if err != nil {
+			continue
+		}
+		st, err := s.Query()
+		stoppedRunning := false
+		if err == nil && st.State != svc.Stopped {
+			if stopService(s) {
+				stoppedRunning = true
+				st, err = s.Query()
+			}
+		}
+		deleted := false
+		if err == nil && st.State == svc.Stopped {
+			var path string
+			var start uint64
+			var startErr error
+			if k, kerr := registry.OpenKey(registry.LOCAL_MACHINE, servicesKey+`\`+name, registry.QUERY_VALUE); kerr == nil {
+				path, _, _ = k.GetStringValue("ImagePath")
+				start, _, startErr = k.GetIntegerValue("Start")
+				k.Close()
+			}
+			if shouldDeleteDriverService(name, path, expectedSys, startErr == nil && start == 4, systemRoot, exists) {
+				if s.Delete() == nil {
+					deleted = true
+					r.Stopped = append(r.Stopped, "устаревшая запись драйвера "+name)
+				}
+			}
+		}
+		if stoppedRunning && !deleted {
+			r.Stopped = append(r.Stopped, "служба драйвера "+name)
+		}
+		s.Close()
+	}
+}
+
+// stopIdleWinDivert выгружает службу WinDivert при штатном выходе из Evasion,
+// когда ни один движок больше не работает. Если другой процесс держит открытый
+// дескриптор, Windows откажет в остановке, и это безопасно игнорируется.
+func stopIdleWinDivert() {
+	m, err := mgr.Connect()
+	if err != nil {
+		return
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService("WinDivert")
 	if err != nil {
 		return
 	}
 	defer s.Close()
-	if st, err := s.Query(); err != nil || st.State != svc.Stopped {
-		return
-	}
-	if s.Delete() == nil {
-		r.Stopped = append(r.Stopped, "устаревшая запись драйвера WinDivert")
+	if st, err := s.Query(); err == nil && st.State != svc.Stopped {
+		_ = stopService(s)
 	}
 }

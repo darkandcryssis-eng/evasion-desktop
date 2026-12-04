@@ -20,6 +20,7 @@ func TestDriverDiagnosisDistinguishesLoadedFromDisabled(t *testing.T) {
 		{"stale deletion", driverService{ID: "windivert", State: "stopped", Start: "disabled", PendingDeletion: true}, 0, "warn", 1072},
 		{"disabled", driverService{ID: "windivert", State: "stopped", Start: "disabled"}, 0, "warn", 1058},
 		{"failure overrides files", driverService{ID: "windivert", State: "missing"}, 1058, "warn", 1058},
+		{"fwp in use", driverService{ID: "windivert", State: "running", Start: "demand"}, 0x8032000A, "warn", 0x8032000A},
 		{"bfe stopped", driverService{ID: "bfe", State: "stopped", Start: "demand"}, 0, "warn", 0},
 		{"first launch", driverService{ID: "windivert", State: "missing"}, 0, "unknown", 0},
 	}

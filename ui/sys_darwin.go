@@ -26,11 +26,13 @@ const (
 
 var errWindowsOnly = errors.New("эта функция доступна только в Windows")
 
-func hideConsole(*exec.Cmd)          {}
-func isElevated() (bool, bool)       { return true, true }
-func beforeEngineStart()             {}
-func killStrayEngine(string)         {}
-func clearConflicts() conflictReport { return conflictReport{} }
+func hideConsole(*exec.Cmd)                       {}
+func assignEngineJob(*exec.Cmd)                   {}
+func isElevated() (bool, bool)                    { return true, true }
+func beforeEngineStart()                          {}
+func killStrayEngine(string)                      {}
+func clearConflicts(bool, string) conflictReport  { return conflictReport{} }
+func stopIdleWinDivert()                          {}
 func restartDiscord(string, bool) (discordStartResult, error) {
 	return discordStartResult{}, errWindowsOnly
 }

@@ -39,6 +39,8 @@ func summarizeDriver(services []driverService, code uint32) driverDiagnostic {
 		d.Advice = "Проверьте службы ниже и сообщение об ошибке запуска."
 		if code == 1058 || code == 1072 {
 			d.Advice = "Перезагрузите Windows, затем запустите только Evasion от имени администратора. Если ошибка повторится, сохраните отчёт для проверки состояния служб."
+		} else if code == 0x8032000A {
+			d.Advice = "Фильтр Windows (WFP) занят другим процессом или старой службой WinDivert. Закройте другие программы обхода и повторите запуск; если ошибка не исчезнет, перезагрузите Windows."
 		}
 		return d
 	}

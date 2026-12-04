@@ -14,12 +14,14 @@ import (
 
 var errWindowsOnly = errors.New("движок перехвата работает только в Windows")
 
-func hideConsole(*exec.Cmd)          {}
-func isElevated() (bool, bool)       { return false, false }
-func pidAlive(int) bool              { return false }
-func beforeEngineStart()             {}
-func killStrayEngine(string)         {}
-func clearConflicts() conflictReport { return conflictReport{} }
+func hideConsole(*exec.Cmd)                      {}
+func assignEngineJob(*exec.Cmd)                  {}
+func isElevated() (bool, bool)                   { return false, false }
+func pidAlive(int) bool                          { return false }
+func beforeEngineStart()                         {}
+func killStrayEngine(string)                     {}
+func clearConflicts(bool, string) conflictReport { return conflictReport{} }
+func stopIdleWinDivert()                         {}
 func restartDiscord(string, bool) (discordStartResult, error) {
 	return discordStartResult{}, errWindowsOnly
 }
