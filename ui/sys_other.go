@@ -21,6 +21,7 @@ func pidAlive(int) bool                          { return false }
 func beforeEngineStart()                         {}
 func killStrayEngine(string)                     {}
 func clearConflicts(bool, string) conflictReport { return conflictReport{} }
+func resetWinDivertDrivers(string)               {}
 func stopIdleWinDivert()                         {}
 func restartDiscord(string, bool) (discordStartResult, error) {
 	return discordStartResult{}, errWindowsOnly

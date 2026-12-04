@@ -28,6 +28,11 @@ func clearConflicts(resetMainDriver bool, expectedSys string) conflictReport {
 	return r
 }
 
+func resetWinDivertDrivers(expectedSys string) {
+	var r conflictReport
+	resetDriverServices(&r, true, expectedSys)
+}
+
 func serviceImagePath(name string) string {
 	k, err := registry.OpenKey(registry.LOCAL_MACHINE, servicesKey+`\`+name, registry.QUERY_VALUE)
 	if err != nil {

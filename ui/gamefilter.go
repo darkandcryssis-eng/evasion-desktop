@@ -346,7 +346,7 @@ func (a *App) startGameFilterLocked() error {
 	l = gameEngineLayout(l)
 	killStrayEngine(l.Engine)
 	if !a.engine.active() {
-		clearConflicts(true, filepath.Join(l.Runtime, payloadDivertSys))
+		resetWinDivertDrivers(filepath.Join(l.Runtime, payloadDivertSys))
 	}
 	if err = extractPayload(l); err != nil {
 		return err
