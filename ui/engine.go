@@ -176,6 +176,15 @@ func newEngineManager() *engineManager {
 	return &engineManager{phase: phaseStopped, strategies: map[string]string{}}
 }
 
+func (m *engineManager) active() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.phase == phaseStarting || m.phase == phaseRunning || m.phase == phaseStopping
+}
+
 // start поднимает движок. l должен быть уже распакован (extractPayload).
 func (m *engineManager) start(l layout, opts StartOptions, gameFlags ...string) error {
 	if err := opts.validate(); err != nil {
@@ -239,6 +248,7 @@ func (m *engineManager) start(l layout, opts StartOptions, gameFlags ...string) 
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("не удалось запустить движок: %w", err)
 	}
+	assignEngineJob(cmd)
 
 	m.cmd, m.stdin = cmd, stdin
 	m.phase = phaseStarting

@@ -429,7 +429,7 @@ func safeDriverReport(d driverDiagnostic) *reportDriver {
 }
 func safeDriverCode(code uint32) uint32 {
 	switch code {
-	case 2, 3, 5, 87, 126, 577, 1058, 1060, 1068, 1072, 1275, 1753:
+	case 2, 3, 5, 87, 126, 577, 1058, 1060, 1068, 1072, 1275, 1753, 0x8032000A:
 		return code
 	}
 	return 0

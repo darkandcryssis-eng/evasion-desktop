@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -13,12 +14,62 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+var (
+	engineJobOnce   sync.Once
+	engineJobHandle windows.Handle
+)
+
+// engineJob создаёт системный Job Object с флагом KILL_ON_JOB_CLOSE: если
+// оболочка Evasion.exe упадёт или будет принудительно снята, Windows сама
+// завершит все привязанные подпроцессы движка и освободит их дескрипторы WinDivert.
+func engineJob() windows.Handle {
+	engineJobOnce.Do(func() {
+		job, err := windows.CreateJobObject(nil, nil)
+		if err != nil {
+			return
+		}
+		info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{
+			BasicLimitInformation: windows.JOBOBJECT_BASIC_LIMIT_INFORMATION{
+				LimitFlags: windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+			},
+		}
+		if _, err := windows.SetInformationJobObject(
+			job,
+			windows.JobObjectExtendedLimitInformation,
+			uintptr(unsafe.Pointer(&info)),
+			uint32(unsafe.Sizeof(info)),
+		); err != nil {
+			_ = windows.CloseHandle(job)
+			return
+		}
+		engineJobHandle = job
+	})
+	return engineJobHandle
+}
+
+func assignEngineJob(cmd *exec.Cmd) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	job := engineJob()
+	if job == 0 {
+		return
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
+	if err != nil {
+		return
+	}
+	defer windows.CloseHandle(h)
+	_ = windows.AssignProcessToJobObject(job, h)
+}
 
 // hideConsole запускает консольный evasion.exe без окна консоли: оболочка —
 // GUI-приложение, вывод движка она читает через пайпы.
@@ -94,7 +145,7 @@ func killStrayEngine(expected string) {
 		}
 		if image, err := processHandleImage(h); err == nil && sameEngineImage(image, expected) {
 			if windows.TerminateProcess(h, 0) == nil {
-				_, _ = windows.WaitForSingleObject(h, 1000)
+				_, _ = windows.WaitForSingleObject(h, 5000)
 			}
 		}
 		windows.CloseHandle(h)
@@ -112,14 +163,17 @@ func processHandleImage(h windows.Handle) (string, error) {
 
 func sameEngineImage(actual, expected string) bool {
 	a, err := os.Stat(actual)
-	if err != nil {
+	if err != nil || a.IsDir() {
 		return false
 	}
 	b, err := os.Stat(expected)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return strings.EqualFold(filepath.Clean(actual), filepath.Clean(expected))
+		}
 		return false
 	}
-	return !a.IsDir() && !b.IsDir() && os.SameFile(a, b)
+	return !b.IsDir() && os.SameFile(a, b)
 }
 
 // restartDiscord закрывает Discord и запускает последнюю установленную версию

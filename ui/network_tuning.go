@@ -259,6 +259,7 @@ func (a *App) RunYouTubeTuning(opts StartOptions) (resultErr error) {
 	if err = cmd.Start(); err != nil {
 		return errors.New("не удалось запустить проверку YouTube")
 	}
+	assignEngineJob(cmd)
 	scanner := bufio.NewScanner(stderr)
 	for scanner.Scan() {
 		if text, ok := tuningPhases[scanner.Text()]; ok {

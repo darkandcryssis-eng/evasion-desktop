@@ -137,6 +137,7 @@ func (a *App) shutdown(context.Context) {
 	a.telegramMu.Unlock()
 	_ = a.StopGameFilter()
 	_ = a.StopEngine()
+	stopIdleWinDivert()
 	a.stopYandexMusic()
 	a.browserMusic.stop()
 	a.trayQuit()
@@ -251,8 +252,13 @@ func (a *App) startEngineLocked(opts StartOptions, suppressDiscordRestart bool) 
 	// за WinDivert handle и не дают обновить runtime. Свой процесс ещё не поднят.
 	began := time.Now()
 	killStrayEngine(l.Engine)
-	// Чужой перехват (zapret, GoodbyeDPI, byedpi) на том же трафике ломает десинк.
-	conflicts := clearConflicts()
+	gamesIdle := !a.games.active()
+	if gamesIdle {
+		killStrayEngine(gameEngineLayout(l).Engine)
+	}
+	// Чужой перехват (zapret, GoodbyeDPI, byedpi) и зависшие службы WinDivert
+	// на том же трафике ломают десинк и дают FWP_E_IN_USE (2150760458).
+	conflicts := clearConflicts(gamesIdle, filepath.Join(l.Runtime, payloadDivertSys))
 	cleaned := time.Now()
 	a.settingsMu.Lock()
 	a.conflicts = conflicts
@@ -554,7 +560,13 @@ func (a *App) RunDoctor() ([]DoctorCheck, error) {
 	hideConsole(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	runErr := cmd.Run() // код 1 при вердикте fail — отчёт всё равно на stdout
+	var runErr error
+	if startErr := cmd.Start(); startErr != nil {
+		runErr = startErr
+	} else {
+		assignEngineJob(cmd)
+		runErr = cmd.Wait()
+	} // код 1 при вердикте fail — отчёт всё равно на stdout
 	var rep struct {
 		Checks []DoctorCheck `json:"checks"`
 	}

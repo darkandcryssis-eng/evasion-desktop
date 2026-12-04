@@ -6,6 +6,12 @@ import (
 	"syscall"
 )
 
+const (
+	// ErrFWPInUse — FWP_E_IN_USE (0x8032000A, 2150760458): объект фильтра WFP
+	// ещё занят другим процессом или невыгруженным драйвером WinDivert.
+	ErrFWPInUse uint32 = 0x8032000A
+)
+
 type OpenError struct {
 	Code  uint32
 	Cause error
@@ -15,6 +21,8 @@ func (e *OpenError) Unwrap() error { return e.Cause }
 func (e *OpenError) Error() string {
 	message := "Windows не смогла открыть сетевой драйвер. Откройте раздел «Диагностика»."
 	switch e.Code {
+	case ErrFWPInUse:
+		message = "Фильтр Windows (WFP) занят другим процессом или зависшим драйвером WinDivert. Закройте другие программы обхода и повторите запуск; если ошибка повторится — перезагрузите Windows."
 	case 1058:
 		message = "Windows не разрешает запуск службы драйвера. Перезагрузите Windows и запустите Evasion от имени администратора без других программ обхода. Если ошибка повторится, откройте «Диагностика»."
 	case 1072:
