@@ -13,7 +13,8 @@ import (
 // проверяет Discord, YouTube и прокси Telegram. Если сервис не работает
 // дольше healthPersist, а обычный интернет при этом есть, уходит отчёт
 // reportKindBypassBroken с журналом — разработчик видит «бесконечное
-// подключение» без просьб к пользователю. Правила — в health_rules.go.
+// подключение» без просьб к пользователю. Сервис, к которому живой трафик
+// идёт удачно, сбоем не считается. Правила — в health_rules.go.
 
 // Контрольные сайты не блокируются: если не отвечают и они, пропал интернет.
 var healthControls = []netcheck.Endpoint{
@@ -26,6 +27,7 @@ func (a *App) watchHealth(ctx context.Context) {
 		tracker   healthTracker
 		runningAt time.Time
 		lastTG    *telegramCounters
+		lastLive  map[string]liveCount
 	)
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
@@ -41,7 +43,7 @@ func (a *App) watchHealth(ctx context.Context) {
 		}
 		now := time.Now()
 		if a.engine.snapshot().Phase != phaseRunning {
-			runningAt, lastTG, next = time.Time{}, nil, time.Time{}
+			runningAt, lastTG, lastLive, next = time.Time{}, nil, nil, time.Time{}
 			tracker.reset()
 			continue
 		}
@@ -58,6 +60,9 @@ func (a *App) watchHealth(ctx context.Context) {
 		if ctx.Err() != nil || a.engine.snapshot().Phase != phaseRunning {
 			continue
 		}
+		live := liveCounts(dataDir())
+		quietLiveServices(sample.Failing, lastLive, live)
+		lastLive = live
 		broken := tracker.observe(sample, healthPersist)
 		if len(broken) == 0 {
 			continue

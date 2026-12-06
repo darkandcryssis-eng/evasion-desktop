@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -99,5 +101,82 @@ func TestInstagramHealthRequiresKnownRoute(t *testing.T) {
 	failed.Route, failed.Steps[0] = netcheck.RouteEvasionProxy, netcheck.Step{ID: "tls", Code: "tls_timeout"}
 	if got := healthCheckFailed(failed); !strings.Contains(got, "tls_timeout") || !strings.Contains(got, netcheck.RouteEvasionProxy) {
 		t.Fatalf("routed failure lost stage or route: %s", got)
+	}
+}
+
+func TestLiveTrafficQuietsProbeFailure(t *testing.T) {
+	prev := map[string]liveCount{"Threads": {Connections: 10, OK: 8, Failed: 2}, "Discord": {Connections: 100, OK: 90, Failed: 10}}
+	cur := map[string]liveCount{"Threads": {Connections: 28, OK: 26, Failed: 2}, "Discord": {Connections: 110, OK: 92, Failed: 18}}
+	failing := map[string]string{"threads-web": "TLS: tls_error", "discord-api": "TLS: tls_timeout", "youtube": "unavailable"}
+	if got := quietLiveServices(failing, prev, cur); !reflect.DeepEqual(got, []string{"threads-web"}) {
+		t.Fatalf("quiet = %v", got)
+	}
+	if _, ok := failing["threads-web"]; ok {
+		t.Fatal("Threads с удачным живым трафиком остался сбоем")
+	}
+	if _, ok := failing["discord-api"]; !ok {
+		t.Fatal("Discord: сорвавшихся больше удачных — это сбой")
+	}
+	if _, ok := failing["youtube"]; !ok {
+		t.Fatal("YouTube не сверяется с диагностикой соединений")
+	}
+	gateway := map[string]string{"discord-gateway": "GATEWAY: no_hello"}
+	busy := map[string]liveCount{"Discord": {Connections: 200, OK: 190, Failed: 10}}
+	if got := quietLiveServices(gateway, prev, busy); got != nil {
+		t.Fatalf("удачный трафик API и CDN не скрывает сбой шлюза: %v", got)
+	}
+	if got := quietLiveServices(map[string]string{"threads-web": "x"}, nil, cur); got != nil {
+		t.Fatalf("первая проверка без прошлых счётчиков: %v", got)
+	}
+}
+
+func TestLiveTrafficWorks(t *testing.T) {
+	for _, tc := range []struct {
+		prev, cur liveCount
+		want      bool
+	}{
+		{liveCount{10, 8, 2}, liveCount{10, 8, 2}, false},  // трафика не было
+		{liveCount{10, 8, 2}, liveCount{12, 8, 4}, false},  // только срывы
+		{liveCount{10, 8, 2}, liveCount{14, 10, 4}, false}, // поровну
+		{liveCount{10, 8, 2}, liveCount{13, 10, 3}, true},
+		{liveCount{50, 45, 5}, liveCount{3, 3, 0}, true},  // движок перезапущен
+		{liveCount{50, 45, 5}, liveCount{3, 0, 3}, false}, // перезапущен, всё срывается
+	} {
+		if got := liveTrafficWorks(tc.prev, tc.cur, 0); got != tc.want {
+			t.Errorf("liveTrafficWorks(%+v, %+v) = %v, want %v", tc.prev, tc.cur, got, tc.want)
+		}
+	}
+}
+
+func TestLiveTrafficIgnoresWatcherProbes(t *testing.T) {
+	prev := liveCount{Connections: 10, OK: 8, Failed: 2}
+	// Единственное «удачное» соединение — проваленная проверка самого сторожа.
+	if liveTrafficWorks(prev, liveCount{Connections: 11, OK: 9, Failed: 2}, 1) {
+		t.Fatal("соединение проверки засчитано живым трафиком")
+	}
+	if !liveTrafficWorks(prev, liveCount{Connections: 13, OK: 11, Failed: 2}, 1) {
+		t.Fatal("живой трафик сверх проверки не засчитан")
+	}
+	failing := map[string]string{"discord-api": "HTTPS: таймаут"}
+	only := map[string]liveCount{"Discord": {Connections: 12, OK: 10, Failed: 2}}
+	if got := quietLiveServices(failing, map[string]liveCount{"Discord": prev}, only); got != nil {
+		t.Fatalf("две проверки Discord — не живой трафик: %v", got)
+	}
+}
+
+func TestLiveCountsReadsEngineDiagnostics(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "state"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data := `{"stats":{"Threads":{"connections":18,"ok":15,"noReply":1,"reset":1,"resetForged":1,"stalled":1}}}`
+	if err := os.WriteFile(filepath.Join(dir, "state", "conndiag.json"), []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := liveCounts(dir)["Threads"]; got != (liveCount{Connections: 18, OK: 15, Failed: 3}) {
+		t.Fatalf("liveCounts = %+v", got)
+	}
+	if liveCounts(t.TempDir()) != nil {
+		t.Fatal("без файла диагностики счётчиков нет")
 	}
 }

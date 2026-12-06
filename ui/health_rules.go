@@ -16,6 +16,10 @@ import (
 //   - один и тот же сервис не работает в нескольких проверках подряд
 //     дольше healthPersist.
 //
+//   - живой трафик к сервису за время между проверками не идёт удачно:
+//     если движок видит, что соединения браузера и приложений к сервису
+//     проходят, не прошла только фоновая проверка (liveTrafficWorks).
+//
 // Разовая ошибка, медленный ответ или пропавший интернет отчёта не дают.
 
 const (
@@ -120,6 +124,64 @@ func (t *healthTracker) healthDetails(broken []string, now time.Time) []string {
 		out = append(out, name+": "+t.detail[id]+" (не работает с "+t.since[id].Format("15:04:05")+", сейчас "+now.Format("15:04:05")+")")
 	}
 	return out
+}
+
+// healthLiveService — какому сервису в диагностике соединений движка
+// (state/conndiag.json) соответствует проверка. Шлюза событий Discord здесь
+// нет: в диагностике он не отделён от API и CDN, и их удачный трафик не
+// значит, что клиент может подключиться.
+var healthLiveService = map[string]string{
+	"discord-api":   "Discord",
+	"instagram-web": "Instagram",
+	"threads-web":   "Threads",
+}
+
+// liveCount — счётчики живых соединений сервиса с начала работы движка.
+type liveCount struct {
+	Connections int
+	OK          int
+	Failed      int // без ответа, сброшены или зависли
+}
+
+// healthProbeConns — сколько соединений к сервису за проверку открывает сам
+// сторож. Движок видит их как обычный трафик, и не сорвавшийся на пути
+// провал проверки (TLS alert, закрытый WebSocket) засчитывает удачным.
+var healthProbeConns = map[string]int{
+	"Discord":   2, // API и шлюз событий
+	"Instagram": 1,
+	"Threads":   1,
+}
+
+// liveTrafficWorks: с прошлой проверки к сервису прошли удачные соединения
+// помимо соединений самого сторожа (probes), и их больше, чем сорвавшихся.
+// Счётчики, ставшие меньше, значат перезапуск движка — тогда считаем с нуля.
+func liveTrafficWorks(prev, cur liveCount, probes int) bool {
+	if cur.Connections < prev.Connections || cur.OK < prev.OK || cur.Failed < prev.Failed {
+		prev = liveCount{}
+	}
+	ok, failed := cur.OK-prev.OK-probes, cur.Failed-prev.Failed
+	return ok > 0 && ok > failed
+}
+
+// quietLiveServices убирает из сбоев сервисы, к которым живой трафик идёт
+// удачно, и возвращает их id. prev == nil — первая проверка, сравнивать не с чем.
+func quietLiveServices(failing map[string]string, prev, cur map[string]liveCount) []string {
+	if prev == nil || cur == nil {
+		return nil
+	}
+	var quiet []string
+	for id := range failing {
+		svc, ok := healthLiveService[id]
+		if !ok {
+			continue
+		}
+		if liveTrafficWorks(prev[svc], cur[svc], healthProbeConns[svc]) {
+			delete(failing, id)
+			quiet = append(quiet, id)
+		}
+	}
+	sort.Strings(quiet)
+	return quiet
 }
 
 // telegramCounters — счётчики прокси Telegram между проверками.
