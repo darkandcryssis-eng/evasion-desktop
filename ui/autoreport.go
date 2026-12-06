@@ -510,24 +510,45 @@ func (a *App) SendErrorReport() error {
 	return a.reports.flush(ctx)
 }
 
+type connDiagSnapshot struct {
+	Stats map[string]struct {
+		Connections, OK, NoReply, Reset, ResetForged, Stalled int
+	} `json:"stats"`
+	Recent []struct {
+		At                          time.Time
+		SNI, Kind, Strategy, Detail string
+	} `json:"recent"`
+}
+
+func readConnDiag(dir string) (connDiagSnapshot, bool) {
+	var snap connDiagSnapshot
+	data, err := os.ReadFile(filepath.Join(dir, "state", "conndiag.json"))
+	if err != nil || json.Unmarshal(data, &snap) != nil {
+		return snap, false
+	}
+	return snap, true
+}
+
+// liveCounts — счётчики живых соединений по сервисам из диагностики движка;
+// nil, если её нет.
+func liveCounts(dir string) map[string]liveCount {
+	snap, ok := readConnDiag(dir)
+	if !ok {
+		return nil
+	}
+	out := make(map[string]liveCount, len(snap.Stats))
+	for name, st := range snap.Stats {
+		out[name] = liveCount{Connections: st.Connections, OK: st.OK, Failed: st.NoReply + st.Reset + st.Stalled}
+	}
+	return out
+}
+
 // connDiagLines — сводка диагностики соединений движка (state/conndiag.json):
 // по каждому сервису сколько подключений прошло, сколько осталось без ответа,
 // сколько сбросил провайдер, и последние срывы с подробностями.
 func connDiagLines(dir string) []string {
-	data, err := os.ReadFile(filepath.Join(dir, "state", "conndiag.json"))
-	if err != nil {
-		return nil
-	}
-	var snap struct {
-		Stats map[string]struct {
-			Connections, OK, NoReply, Reset, ResetForged, Stalled int
-		} `json:"stats"`
-		Recent []struct {
-			At                          time.Time
-			SNI, Kind, Strategy, Detail string
-		} `json:"recent"`
-	}
-	if json.Unmarshal(data, &snap) != nil {
+	snap, ok := readConnDiag(dir)
+	if !ok {
 		return nil
 	}
 	out := []string{"--- диагностика соединений ---"}
