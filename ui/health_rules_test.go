@@ -120,6 +120,11 @@ func TestLiveTrafficQuietsProbeFailure(t *testing.T) {
 	if _, ok := failing["youtube"]; !ok {
 		t.Fatal("YouTube не сверяется с диагностикой соединений")
 	}
+	gateway := map[string]string{"discord-gateway": "GATEWAY: no_hello"}
+	busy := map[string]liveCount{"Discord": {Connections: 200, OK: 190, Failed: 10}}
+	if got := quietLiveServices(gateway, prev, busy); got != nil {
+		t.Fatalf("удачный трафик API и CDN не скрывает сбой шлюза: %v", got)
+	}
 	if got := quietLiveServices(map[string]string{"threads-web": "x"}, nil, cur); got != nil {
 		t.Fatalf("первая проверка без прошлых счётчиков: %v", got)
 	}

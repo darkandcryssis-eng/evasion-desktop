@@ -127,12 +127,13 @@ func (t *healthTracker) healthDetails(broken []string, now time.Time) []string {
 }
 
 // healthLiveService — какому сервису в диагностике соединений движка
-// (state/conndiag.json) соответствует проверка.
+// (state/conndiag.json) соответствует проверка. Шлюза событий Discord здесь
+// нет: в диагностике он не отделён от API и CDN, и их удачный трафик не
+// значит, что клиент может подключиться.
 var healthLiveService = map[string]string{
-	"discord-api":     "Discord",
-	"discord-gateway": "Discord",
-	"instagram-web":   "Instagram",
-	"threads-web":     "Threads",
+	"discord-api":   "Discord",
+	"instagram-web": "Instagram",
+	"threads-web":   "Threads",
 }
 
 // liveCount — счётчики живых соединений сервиса с начала работы движка.
