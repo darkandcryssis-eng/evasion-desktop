@@ -142,9 +142,25 @@ func TestLiveTrafficWorks(t *testing.T) {
 		{liveCount{50, 45, 5}, liveCount{3, 3, 0}, true},  // движок перезапущен
 		{liveCount{50, 45, 5}, liveCount{3, 0, 3}, false}, // перезапущен, всё срывается
 	} {
-		if got := liveTrafficWorks(tc.prev, tc.cur); got != tc.want {
+		if got := liveTrafficWorks(tc.prev, tc.cur, 0); got != tc.want {
 			t.Errorf("liveTrafficWorks(%+v, %+v) = %v, want %v", tc.prev, tc.cur, got, tc.want)
 		}
+	}
+}
+
+func TestLiveTrafficIgnoresWatcherProbes(t *testing.T) {
+	prev := liveCount{Connections: 10, OK: 8, Failed: 2}
+	// Единственное «удачное» соединение — проваленная проверка самого сторожа.
+	if liveTrafficWorks(prev, liveCount{Connections: 11, OK: 9, Failed: 2}, 1) {
+		t.Fatal("соединение проверки засчитано живым трафиком")
+	}
+	if !liveTrafficWorks(prev, liveCount{Connections: 13, OK: 11, Failed: 2}, 1) {
+		t.Fatal("живой трафик сверх проверки не засчитан")
+	}
+	failing := map[string]string{"discord-api": "HTTPS: таймаут"}
+	only := map[string]liveCount{"Discord": {Connections: 12, OK: 10, Failed: 2}}
+	if got := quietLiveServices(failing, map[string]liveCount{"Discord": prev}, only); got != nil {
+		t.Fatalf("две проверки Discord — не живой трафик: %v", got)
 	}
 }
 

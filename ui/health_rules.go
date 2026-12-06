@@ -143,14 +143,23 @@ type liveCount struct {
 	Failed      int // без ответа, сброшены или зависли
 }
 
-// liveTrafficWorks: с прошлой проверки к сервису прошли удачные соединения,
-// и их больше, чем сорвавшихся. Счётчики, ставшие меньше, значат
-// перезапуск движка — тогда считаем с нуля.
-func liveTrafficWorks(prev, cur liveCount) bool {
+// healthProbeConns — сколько соединений к сервису за проверку открывает сам
+// сторож. Движок видит их как обычный трафик, и не сорвавшийся на пути
+// провал проверки (TLS alert, закрытый WebSocket) засчитывает удачным.
+var healthProbeConns = map[string]int{
+	"Discord":   2, // API и шлюз событий
+	"Instagram": 1,
+	"Threads":   1,
+}
+
+// liveTrafficWorks: с прошлой проверки к сервису прошли удачные соединения
+// помимо соединений самого сторожа (probes), и их больше, чем сорвавшихся.
+// Счётчики, ставшие меньше, значат перезапуск движка — тогда считаем с нуля.
+func liveTrafficWorks(prev, cur liveCount, probes int) bool {
 	if cur.Connections < prev.Connections || cur.OK < prev.OK || cur.Failed < prev.Failed {
 		prev = liveCount{}
 	}
-	ok, failed := cur.OK-prev.OK, cur.Failed-prev.Failed
+	ok, failed := cur.OK-prev.OK-probes, cur.Failed-prev.Failed
 	return ok > 0 && ok > failed
 }
 
@@ -166,7 +175,7 @@ func quietLiveServices(failing map[string]string, prev, cur map[string]liveCount
 		if !ok {
 			continue
 		}
-		if liveTrafficWorks(prev[svc], cur[svc]) {
+		if liveTrafficWorks(prev[svc], cur[svc], healthProbeConns[svc]) {
 			delete(failing, id)
 			quiet = append(quiet, id)
 		}
