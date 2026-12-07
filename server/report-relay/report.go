@@ -265,7 +265,7 @@ var (
 	pcRe        = regexp.MustCompile(`^PC=0x[0-9a-f]+$`)
 	funcRe      = regexp.MustCompile(`^([A-Za-z0-9_./*()\[\]{},:~-]{1,300})\([^()]*\)$`)
 	createdRe   = regexp.MustCompile(`^created by [A-Za-z0-9_./*()\[\]{},:~-]{1,300}( in goroutine \d+)?$`)
-	fileRe      = regexp.MustCompile(`^(\S{1,400}\.(go|s)):(\d{1,7})( \+0x[0-9a-f]+)?$`)
+	fileRe      = regexp.MustCompile(`^(\S{1,400}\.(go|s)):(\d{1,7})( \+0x[0-9a-f]+)?( fp=0x[0-9a-f]+ sp=0x[0-9a-f]+ pc=0x[0-9a-f]+)?$`)
 )
 
 // scrubStack оставляет из стека Go только форму: строки panic, заголовки

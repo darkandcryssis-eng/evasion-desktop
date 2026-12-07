@@ -103,7 +103,7 @@ var (
 	stackPCRe        = regexp.MustCompile(`^PC=0x[0-9a-f]+$`)
 	stackFuncRe      = regexp.MustCompile(`^([A-Za-z0-9_./*()\[\]{},:~-]{1,300})\([^()]*\)$`)
 	stackCreatedRe   = regexp.MustCompile(`^created by [A-Za-z0-9_./*()\[\]{},:~-]{1,300}( in goroutine \d+)?$`)
-	stackFileRe      = regexp.MustCompile(`^(\S{1,400}\.(go|s)):(\d{1,7})( \+0x[0-9a-f]+)?$`)
+	stackFileRe      = regexp.MustCompile(`^(\S{1,400}\.(go|s)):(\d{1,7})( \+0x[0-9a-f]+)?( fp=0x[0-9a-f]+ sp=0x[0-9a-f]+ pc=0x[0-9a-f]+)?$`)
 )
 
 const maxReportStack = 16 << 10
@@ -172,6 +172,9 @@ var reportDigitsRe = regexp.MustCompile(`\d+|0x[0-9a-f]+`)
 // reportFingerprint — для локального антиспама: одна и та же ошибка не
 // отправляется чаще раза в autoReportRepeat.
 func reportFingerprint(kind, summary, stack string) string {
+	if stackExceptionRe.MatchString(summary) {
+		summary = strings.Join(strings.Fields(summary)[:2], " ")
+	}
 	sig := kind + "\n" + reportDigitsRe.ReplaceAllString(summary, "N")
 	if stack != "" {
 		n := 0
