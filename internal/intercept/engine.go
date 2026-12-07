@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -194,7 +195,9 @@ type Engine struct {
 	// поднимается сторожем из другой горутины, а читается в цикле на каждый
 	// пакет.
 	transparent atomic.Bool
-	async       *asyncRun
+	// panicked — паника пакетного пути уже записана в журнал.
+	panicked atomic.Bool
+	async    *asyncRun
 }
 
 type FailureReporter interface {
@@ -245,6 +248,9 @@ type asyncRun struct {
 	active      map[uint64]*pendingFlow
 	workerCount int
 	workers     sync.WaitGroup
+	// onPanic вызывается, если задержанный план паникует в своей горутине;
+	// возвращает завершение, которое выполнит цикл вместо плана.
+	onPanic func(any) func()
 }
 
 func (r *asyncRun) start(flowID uint64, work func(context.Context) func()) bool {
@@ -262,7 +268,16 @@ func (r *asyncRun) start(flowID uint64, work func(context.Context) func()) bool 
 	r.workers.Add(1)
 	go func() {
 		defer r.workers.Done()
-		r.completions <- asyncCompletion{flowID: flowID, finish: work(r.ctx)}
+		finish := func() {}
+		func() {
+			defer func() {
+				if p := recover(); p != nil && r.onPanic != nil {
+					finish = r.onPanic(p)
+				}
+			}()
+			finish = work(r.ctx)
+		}()
+		r.completions <- asyncCompletion{flowID: flowID, finish: finish}
 	}()
 	return true
 }
@@ -329,6 +344,10 @@ func (e *Engine) Run(ctx context.Context) error {
 		cancel:      cancel,
 		completions: make(chan asyncCompletion, maxAsyncWorkers),
 		active:      make(map[uint64]*pendingFlow),
+		onPanic: func(p any) func() {
+			e.notePanic(p)
+			return func() {}
+		},
 	}
 	e.async = state
 	defer func() {
@@ -344,10 +363,7 @@ func (e *Engine) Run(ctx context.Context) error {
 		defer close(readerDone)
 		defer close(received)
 		for {
-			pkt, err := e.src.Recv()
-			if err == nil {
-				pkt = clonePacket(pkt)
-			}
+			pkt, err := e.recv()
 			select {
 			case received <- receiveEvent{pkt: pkt, err: err}:
 			case <-stopReader:
@@ -398,10 +414,10 @@ func (e *Engine) Run(ctx context.Context) error {
 			if state.queuePending(event.pkt) {
 				continue
 			}
-			e.handle(runCtx, event.pkt)
+			e.handleSafe(runCtx, event.pkt)
 		case result := <-state.completions:
 			state.workerCount--
-			result.finish()
+			e.finishSafe(result.finish)
 			e.drainPending(state, result.flowID)
 		}
 	}
@@ -424,9 +440,68 @@ func (e *Engine) drainPending(state *asyncRun, flowID uint64) {
 			return
 		}
 		state.mu.Unlock()
-		e.handle(state.ctx, pkt)
+		e.handleSafe(state.ctx, pkt)
 	}
 }
+
+// recv читает пакет из источника. Паника источника становится ошибкой
+// приёма: Run штатно завершится и откатит перехват, а не уронит процесс.
+func (e *Engine) recv() (pkt capture.Packet, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			pkt, err = capture.Packet{}, fmt.Errorf("паника источника пакетов: %v", p)
+		}
+	}()
+	pkt, err = e.src.Recv()
+	if err == nil {
+		pkt = clonePacket(pkt)
+	}
+	return pkt, err
+}
+
+// handleSafe — handle с защитой от паники. Пакет, на котором упала
+// обработка, пропускается как есть, а контур уходит в прозрачный режим:
+// дальше трафик идёт без десинка, процесс и откат системных правок живы.
+func (e *Engine) handleSafe(ctx context.Context, pkt capture.Packet) {
+	defer func() {
+		if p := recover(); p != nil {
+			e.notePanic(p)
+			e.forwardSafe(pkt)
+		}
+	}()
+	e.handle(ctx, pkt)
+}
+
+func (e *Engine) finishSafe(finish func()) {
+	defer func() {
+		if p := recover(); p != nil {
+			e.notePanic(p)
+		}
+	}()
+	finish()
+}
+
+func (e *Engine) forwardSafe(pkt capture.Packet) {
+	defer func() {
+		if p := recover(); p != nil {
+			e.log.Error("паника при пропуске пакета", "panic", fmt.Sprint(p))
+		}
+	}()
+	e.forward(pkt)
+}
+
+// notePanic переводит контур в прозрачный режим. Трасса пишется один раз:
+// повторные паники на каждом пакете не заливают журнал.
+func (e *Engine) notePanic(p any) {
+	e.transparent.Store(true)
+	if e.panicked.CompareAndSwap(false, true) {
+		e.log.Error("паника в пакетном пути: контур переведён в прозрачный режим",
+			"panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+	}
+}
+
+// Panicked сообщает, ловил ли контур панику в пакетном пути.
+func (e *Engine) Panicked() bool { return e.panicked.Load() }
 
 func (e *Engine) stopAsyncRun(state *asyncRun, received <-chan receiveEvent, readerDone <-chan struct{}, stopSource bool) {
 	state.cancel()
@@ -441,7 +516,7 @@ func (e *Engine) stopAsyncRun(state *asyncRun, received <-chan receiveEvent, rea
 		select {
 		case result := <-state.completions:
 			state.workerCount--
-			result.finish()
+			e.finishSafe(result.finish)
 			e.forwardPending(state, result.flowID)
 		case event, ok := <-received:
 			if !ok {
@@ -1066,7 +1141,13 @@ func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []
 		return false
 	}
 
-	if delayPlan && e.async.start(flowID, func(execCtx context.Context) func() {
+	if delayPlan && e.async.start(flowID, func(execCtx context.Context) (done func()) {
+		defer func() {
+			if p := recover(); p != nil {
+				e.notePanic(p)
+				done = fallback
+			}
+		}()
 		execErr, sent := execute(execCtx)
 		return func() {
 			if finish(execErr, sent) {

@@ -301,6 +301,14 @@ func brokerCommand(conn *net.UnixConn, exe string, app, uid, gid int) (*exec.Cmd
 		}
 		return nil, errors.New("неверный запрос")
 	}
+	// Root выполняет только то, что делает оболочка: белый список флагов,
+	// пути внутри рабочего каталога, прослушивание только на петле.
+	if err := checkBrokerArgs(req.Args, req.Dir); err != nil {
+		for _, f := range files {
+			_ = f.Close()
+		}
+		return nil, err
+	}
 	cmd := exec.Command(exe, req.Args...)
 	cmd.Dir = req.Dir
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = files[0], files[1], files[2]

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/netbind"
+	"github.com/fitting-1c/evasion/internal/safego"
 	"github.com/fitting-1c/evasion/internal/youtubeproxy"
 )
 
@@ -46,8 +47,9 @@ func startYouTubeBypass(parent context.Context, route netbind.Route, listen, sta
 	}
 	server := &youtubeproxy.Server{Router: b.Router, Logger: logger, PAC: youtubeproxy.PAC(b.Listen)}
 	go func() {
+		defer close(b.done)
+		defer safego.Recover(logger, "youtube-bypass")
 		_ = server.Serve(ctx, ln)
-		close(b.done)
 	}()
 	return b, nil
 }

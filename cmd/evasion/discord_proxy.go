@@ -27,6 +27,7 @@ import (
 	"github.com/fitting-1c/evasion/internal/gameproxy"
 	"github.com/fitting-1c/evasion/internal/netbind"
 	"github.com/fitting-1c/evasion/internal/proxy"
+	"github.com/fitting-1c/evasion/internal/safego"
 	"github.com/fitting-1c/evasion/internal/windivert"
 	xproxy "golang.org/x/net/proxy"
 )
@@ -89,11 +90,12 @@ func startDiscordTunnel(parent context.Context, profile, xray, listen string, lo
 	t := &discordTunnel{Listen: ln.Addr().String(), worker: worker, ln: ln, cancel: cancel, done: make(chan struct{})}
 	server := &discordproxy.Server{Dial: contextDialer.DialContext, Logger: logger, StatsFile: discordProxyStatsPath}
 	go func() {
+		defer close(t.done)
+		defer safego.Recover(logger, "discord-tunnel")
 		err := server.Serve(ctx, ln)
 		if ctx.Err() == nil {
 			t.err = err
 		}
-		close(t.done)
 	}()
 	go func() {
 		select {
@@ -140,10 +142,11 @@ func startDiscordDirectProxy(parent context.Context, route netbind.Route, listen
 		return server.Drop(isDiscordVoiceHost)
 	}, logger)
 	go func() {
+		defer close(p.done)
+		defer voice.Close()
+		defer stopVoice()
+		defer safego.Recover(logger, "discord-direct-proxy")
 		_ = server.Serve(ctx, ln)
-		stopVoice()
-		voice.Close()
-		close(p.done)
 	}()
 	return p, nil
 }

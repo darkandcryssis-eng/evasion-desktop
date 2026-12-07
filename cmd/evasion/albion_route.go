@@ -18,6 +18,7 @@ import (
 	"github.com/fitting-1c/evasion/internal/enginelock"
 	"github.com/fitting-1c/evasion/internal/gamefilter"
 	"github.com/fitting-1c/evasion/internal/gameproxy"
+	"github.com/fitting-1c/evasion/internal/safego"
 	"github.com/fitting-1c/evasion/internal/tunnel"
 )
 
@@ -112,6 +113,7 @@ func startAlbionRoute(ctx context.Context, dir string, logger *slog.Logger) func
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer safego.Recover(logger, "albion-route")
 		// Замок может временно держать диагностика (albion-watch --warp) или
 		// отдельный albion-route: ждём, пока он освободится, а не сдаёмся.
 		warned := false

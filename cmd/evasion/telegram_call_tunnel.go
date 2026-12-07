@@ -18,6 +18,7 @@ import (
 	"github.com/fitting-1c/evasion/internal/capture"
 	"github.com/fitting-1c/evasion/internal/core"
 	"github.com/fitting-1c/evasion/internal/packet"
+	"github.com/fitting-1c/evasion/internal/safego"
 	"github.com/fitting-1c/evasion/internal/tunnel"
 )
 
@@ -537,6 +538,7 @@ func (t *telegramCallTunnel) openVerifiedTunnel(ctx context.Context, deprioritiz
 
 func (t *telegramCallTunnel) activate(ctx context.Context, cancel context.CancelFunc, demandID uint64) {
 	defer t.wg.Done()
+	defer safego.Recover(t.logger, "telegram-call-activate")
 	defer cancel()
 
 	t.mu.Lock()
@@ -618,6 +620,7 @@ func (t *telegramCallTunnel) activate(ctx context.Context, cancel context.Cancel
 
 func (t *telegramCallTunnel) serve(handle tgTunnelConn, tn tgUDPTunnel) {
 	defer t.wg.Done()
+	defer safego.Recover(t.logger, "telegram-call-serve")
 
 	health := &tgRelayHealth{}
 	targets := &tgTargetStats{}

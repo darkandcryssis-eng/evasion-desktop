@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/fitting-1c/evasion/internal/safego"
 	"github.com/fitting-1c/evasion/internal/youtubetune"
 )
 
@@ -113,6 +114,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
+			defer safego.Recover(s.Logger, "youtubeproxy.handle")
 			s.handle(ctx, conn)
 		}()
 	}

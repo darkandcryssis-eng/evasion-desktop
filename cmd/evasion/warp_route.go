@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -353,6 +354,15 @@ func (r *warpRoute) ensure(ctx context.Context) {
 	r.opening = true
 	r.mu.Unlock()
 	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				r.log.Error("резерв WARP: паника при подъёме туннеля", "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+				r.mu.Lock()
+				r.opening = false
+				r.retryAt = r.now().Add(warpRetry)
+				r.mu.Unlock()
+			}
+		}()
 		tn, err := r.open(context.WithoutCancel(ctx))
 		r.mu.Lock()
 		r.opening = false

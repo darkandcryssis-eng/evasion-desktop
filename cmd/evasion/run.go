@@ -161,6 +161,9 @@ func runCommand(ctx context.Context, args []string) error {
 	}
 	// Переопределения флагами.
 	if *listen != "" {
+		if err := config.CheckListen(*listen); err != nil {
+			return err
+		}
 		cfg.Listen = *listen
 	}
 	if *observe {

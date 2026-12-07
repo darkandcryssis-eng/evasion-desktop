@@ -327,3 +327,16 @@ func TestParseStrategiesEmptyNoop(t *testing.T) {
 		t.Fatalf("ожидалось отсутствие переопределений, получили %d", len(cfg.Strategies))
 	}
 }
+
+func TestListenMustBeLoopback(t *testing.T) {
+	for _, addr := range []string{"127.0.0.1:1080", "127.0.0.2:1080", "[::1]:1080", "localhost:1080"} {
+		if _, err := parse([]byte(`{"listen": "` + addr + `"}`)); err != nil {
+			t.Errorf("listen %q: unexpected error %v", addr, err)
+		}
+	}
+	for _, addr := range []string{"0.0.0.0:1080", ":1080", "[::]:1080", "192.168.1.5:1080", "example.com:1080", "127.0.0.1"} {
+		if _, err := parse([]byte(`{"listen": "` + addr + `"}`)); err == nil {
+			t.Errorf("listen %q: expected error", addr)
+		}
+	}
+}

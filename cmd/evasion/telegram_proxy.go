@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/fitting-1c/evasion/internal/gameproxy"
+	"github.com/fitting-1c/evasion/internal/safego"
 	"github.com/fitting-1c/evasion/internal/telegramproxy"
 	xproxy "golang.org/x/net/proxy"
 )
@@ -73,11 +74,12 @@ func startTelegramTunnel(parent context.Context, profile, xray, listen string) (
 	t := &telegramTunnel{Listen: ln.Addr().String(), worker: worker, ln: ln, cancel: cancel, done: make(chan struct{})}
 	server := &telegramproxy.Server{Dial: contextDialer.DialContext}
 	go func() {
+		defer close(t.done)
+		defer safego.Recover(nil, "telegram-tunnel")
 		err := server.Serve(ctx, ln)
 		if ctx.Err() == nil {
 			t.err = err
 		}
-		close(t.done)
 	}()
 	go func() {
 		select {

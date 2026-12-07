@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"time"
@@ -585,8 +586,27 @@ func parse(data []byte) (*Config, error) {
 	return cfg, nil
 }
 
+// CheckListen требует, чтобы SOCKS5-прокси слушал только петлю: у прокси нет
+// аутентификации, и адрес вида 0.0.0.0 открыл бы его всей локальной сети.
+func CheckListen(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("config: listen %q: %w", addr, err)
+	}
+	if strings.EqualFold(host, "localhost") {
+		return nil
+	}
+	if ip, err := netip.ParseAddr(host); err == nil && ip.Unmap().IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("config: listen %q: разрешён только адрес петли (127.0.0.1, ::1, localhost)", addr)
+}
+
 // validate проверяет согласованность уже разобранного конфига.
 func (c *Config) validate() error {
+	if err := CheckListen(c.Listen); err != nil {
+		return err
+	}
 	for name, domains := range c.Groups {
 		if name == "" {
 			return fmt.Errorf("config: пустое имя группы")

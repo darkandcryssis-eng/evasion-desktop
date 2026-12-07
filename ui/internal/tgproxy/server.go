@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -245,6 +246,11 @@ func (s *Server) accept() {
 		go func() {
 			defer s.wg.Done()
 			defer func() { _ = client.Close(); s.mu.Lock(); delete(s.clients, client); s.mu.Unlock(); <-s.slots }()
+			defer func() {
+				if p := recover(); p != nil {
+					s.log("ERROR", "Сбой обработки соединения Telegram", fmt.Sprintf("%v\n%s", p, debug.Stack()))
+				}
+			}()
 			s.serve(client)
 		}()
 	}

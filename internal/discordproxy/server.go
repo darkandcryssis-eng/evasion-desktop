@@ -18,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/fitting-1c/evasion/internal/safego"
 )
 
 type DialContextFunc func(context.Context, string, string) (net.Conn, error)
@@ -324,6 +326,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
+			defer safego.Recover(s.Logger, "discordproxy.handle")
 			s.handle(ctx, conn)
 		}()
 	}

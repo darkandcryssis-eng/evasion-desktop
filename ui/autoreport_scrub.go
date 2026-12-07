@@ -19,15 +19,26 @@ var reportScrubbers = []struct {
 	with string
 }{
 	{regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]{1,15}://\S+`), "<url>"},
-	{regexp.MustCompile(`[\w.+-]+@[\w-]+(\.[\w-]+)+`), "<email>"},
+	{regexp.MustCompile(`[\p{L}\p{N}_.+-]+@[\p{L}\p{N}-]+(\.[\p{L}\p{N}-]+)+`), "<email>"},
 	{regexp.MustCompile(`\b(\d{1,3}\.){3}\d{1,3}(:\d{1,5})?\b`), "<ip>"},
 	{regexp.MustCompile(`\[?\b[0-9a-fA-F]{0,4}(:[0-9a-fA-F]{0,4}){3,7}\b\]?(:\d{1,5})?`), "<ip>"},
-	{regexp.MustCompile(`[A-Za-z]:\\[^\s"'<>|]*`), "<path>"},
-	{regexp.MustCompile(`/(Users|home|root|private|var/folders)/[^\s"'<>]*`), "<path>"},
+	// Имя пользователя бывает с пробелом: путь продолжается через пробел,
+	// пока следующее слово кончается разделителем каталога. Каталог
+	// пользователя без хвоста вычищается до кавычки или конца строки.
+	// Двоеточие в именах Windows запрещено: текст ошибки после «: » остаётся.
+	{regexp.MustCompile(`(?i)[A-Za-z]:\\Users\\[^\\/:"'<>|*?\r\n]+(["']|$)`), "<path>${1}"},
+	{regexp.MustCompile(`[A-Za-z]:\\[^\s:"'<>|*?]*(?: +[^\s:"'<>|*?\\/]+\\[^\s:"'<>|*?]*)*`), "<path>"},
+	{regexp.MustCompile(`/(?:Users|home)/[^/:"'<>|\r\n]+(["']|$)`), "<path>${1}"},
+	{regexp.MustCompile(`/(Users|home|root|private|var/folders)/[^\s:"'<>|]*(?: +[^\s:"'<>|/]+/[^\s:"'<>|]*)*`), "<path>"},
 	{regexp.MustCompile(`[A-Za-z0-9+/_=-]{40,}`), "<token>"},
 }
 
-var reportHostRe = regexp.MustCompile(`(?i)\b([a-z0-9-]{1,63}\.)+[a-z]{2,24}\b`)
+var reportHostRe = regexp.MustCompile(`(?i)\b([a-z0-9-]{1,63}\.)+([a-z]{2,24}|xn--[a-z0-9-]{1,59})\b`)
+
+// reportHostReIDN — имена с национальными символами (пример.рф). \b в RE2 знает
+// только ASCII, поэтому границы не нужны: из таких совпадений вычищаются
+// лишь те, где есть не-ASCII символ, остальные разбирает reportHostRe.
+var reportHostReIDN = regexp.MustCompile(`([\p{L}\p{N}-]{1,63}\.)+\p{L}{2,24}`)
 
 // reportServiceDomains — домены сервисов, ради которых работает обход. О
 // пользователе они ничего не говорят, а без них по журналу не понять, что
@@ -82,6 +93,14 @@ func scrubReportText(s string, limit int) string {
 	for _, x := range reportScrubbers {
 		s = x.re.ReplaceAllString(s, x.with)
 	}
+	s = reportHostReIDN.ReplaceAllStringFunc(s, func(h string) string {
+		for _, r := range h {
+			if r >= utf8.RuneSelf {
+				return "<host>"
+			}
+		}
+		return h
+	})
 	s = reportHostRe.ReplaceAllStringFunc(s, func(h string) string {
 		if strings.HasSuffix(strings.ToLower(h), ".go") || reportAllowedHost(h) {
 			return h

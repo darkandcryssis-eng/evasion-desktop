@@ -8,6 +8,7 @@ package ipc
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -130,7 +131,7 @@ func Serve(dir string, h Handler, mirrors ...string) (func(), error) {
 	})
 
 	auth := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get(tokenHeader) != inf.Token {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get(tokenHeader)), []byte(inf.Token)) != 1 {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}

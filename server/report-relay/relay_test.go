@@ -451,3 +451,24 @@ func TestScrubStackWindowsException(t *testing.T) {
 		t.Fatalf("стек:\n%s\nожидалось:\n%s", got, want)
 	}
 }
+
+func TestScrubPathsWithSpacesAndIDN(t *testing.T) {
+	in := `open C:\Users\Иван Петров\AppData\Roaming\Evasion\config.json: access denied; home /Users/Jane Doe/Library/x.log; site пример.рф and сайт.москва via xn--e1afmkfd.xn--p1ai mail иван@почта.рф`
+	out := scrub(in, 1000)
+	for _, leak := range []string{"Иван", "Петров", "AppData", "Jane", "Doe", "пример", "москва", "xn--", "почта"} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("leak %q in %q", leak, out)
+		}
+	}
+	for _, tail := range []string{`dir "C:\Users\Иван Петров"`, `dir C:\Users\Иван Петров`, `dir /home/Jane Doe`} {
+		if got := scrub(tail, 1000); strings.Contains(got, "Петров") || strings.Contains(got, "Doe") {
+			t.Fatalf("leak in user dir: %q", got)
+		}
+	}
+	if !strings.Contains(out, "<path>: access denied") {
+		t.Fatalf("error text after path lost: %q", out)
+	}
+	if got := scrub("Ошибка подключения к gateway.discord.gg", 1000); got != "Ошибка подключения к gateway.discord.gg" {
+		t.Fatalf("plain Russian text changed: %q", got)
+	}
+}

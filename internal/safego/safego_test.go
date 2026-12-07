@@ -157,3 +157,18 @@ func TestNoPanicLeavesFlagFalse(t *testing.T) {
 		t.Fatal("Panicked ложно true")
 	}
 }
+
+func TestRecoverStandalone(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer Recover(logger, "standalone")
+		panic("boom")
+	}()
+	<-done
+	if !strings.Contains(buf.String(), "standalone") || !strings.Contains(buf.String(), "boom") {
+		t.Fatalf("panic not logged: %s", buf.String())
+	}
+}

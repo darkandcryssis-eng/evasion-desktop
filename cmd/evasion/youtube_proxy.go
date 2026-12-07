@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/fitting-1c/evasion/internal/gameproxy"
+	"github.com/fitting-1c/evasion/internal/safego"
 	"github.com/fitting-1c/evasion/internal/youtubeproxy"
 	xproxy "golang.org/x/net/proxy"
 )
@@ -91,12 +92,13 @@ func startYouTubeTunnel(parent context.Context, profile, xray, listen, stateDir 
 	}
 	server := &youtubeproxy.Server{Router: t.Router, Logger: logger, PAC: youtubeproxy.PAC(t.Listen), Trace: trace}
 	go func() {
+		defer close(t.done)
+		defer t.restoreSettings()
+		defer safego.Recover(logger, "youtube-tunnel")
 		err := server.Serve(ctx, ln)
 		if ctx.Err() == nil {
 			t.err = err
 		}
-		t.restoreSettings()
-		close(t.done)
 	}()
 	go func() {
 		select {

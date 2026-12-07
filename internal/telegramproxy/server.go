@@ -10,6 +10,8 @@ import (
 	"net/netip"
 	"sync"
 	"time"
+
+	"github.com/fitting-1c/evasion/internal/safego"
 )
 
 type DialContextFunc func(context.Context, string, string) (net.Conn, error)
@@ -58,6 +60,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
+			defer safego.Recover(nil, "telegramproxy.handle")
 			s.handle(ctx, conn)
 		}()
 	}

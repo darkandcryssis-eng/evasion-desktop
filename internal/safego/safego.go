@@ -122,3 +122,20 @@ func (g *Group) Count() int {
 	defer g.mu.Unlock()
 	return g.count
 }
+
+// Recover гасит панику горутины, запущенной без группы, и пишет её в журнал.
+// Вызывать только через defer: `defer safego.Recover(logger, "имя")`.
+// logger == nil — пишет в slog.Default.
+func Recover(logger *slog.Logger, name string) {
+	r := recover()
+	if r == nil {
+		return
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger.Error("паника горутины",
+		"name", name,
+		"panic", fmt.Sprint(r),
+		"stack", string(debug.Stack()))
+}
