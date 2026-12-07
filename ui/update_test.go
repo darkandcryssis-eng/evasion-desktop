@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -36,7 +37,14 @@ func TestVersionNewer(t *testing.T) {
 	}
 }
 
+var testUpdateKey = ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+
 func releaseServer(t *testing.T, tag string, body []byte, sum string) *httptest.Server {
+	t.Helper()
+	return releaseServerWithSignature(t, tag, body, sum, ed25519.Sign(testUpdateKey, body))
+}
+
+func releaseServerWithSignature(t *testing.T, tag string, body []byte, sum string, sig []byte) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/releases/latest", func(w http.ResponseWriter, r *http.Request) {
@@ -47,6 +55,11 @@ func releaseServer(t *testing.T, tag string, body []byte, sum string) *httptest.
 	mux.HandleFunc("/releases/download/"+tag+"/Evasion.exe.sha256", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(sum + "  Evasion.exe\n"))
 	})
+	if sig != nil {
+		mux.HandleFunc("/releases/download/"+tag+"/Evasion.exe.sig", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(sig)
+		})
+	}
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv
@@ -59,6 +72,7 @@ func testUpdater(t *testing.T, srv *httptest.Server, exe string, launched *[]str
 	t.Cleanup(func() { appVersion = old })
 	u := newUpdater()
 	u.releases = srv.URL + "/releases"
+	u.publicKey = hex.EncodeToString(testUpdateKey.Public().(ed25519.PublicKey))
 	u.exePath = func() (string, error) { return exe, nil }
 	u.launch = func(exe string, args ...string) error { *launched = append([]string{exe}, args...); return nil }
 	return u
@@ -124,6 +138,44 @@ func TestUpdateInstallRejectsBadChecksum(t *testing.T) {
 	}
 	if st := u.snapshot(); st.Downloading || st.Error == "" {
 		t.Fatalf("state = %+v", st)
+	}
+}
+
+func TestUpdateInstallRejectsUntrustedSignature(t *testing.T) {
+	body := []byte("replacement with a matching checksum")
+	sum := sha256.Sum256(body)
+	wrongSeed := [ed25519.SeedSize]byte{1}
+	for _, tc := range []struct {
+		name string
+		sig  []byte
+		want string
+	}{
+		{"missing", nil, "404"},
+		{"oversized", make([]byte, ed25519.SignatureSize+1), "неверный размер подписи"},
+		{"different asset", ed25519.Sign(testUpdateKey, []byte("another build")), "подпись обновления недействительна"},
+		{"wrong key", ed25519.Sign(ed25519.NewKeyFromSeed(wrongSeed[:]), body), "подпись обновления недействительна"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := releaseServerWithSignature(t, "v0.1.2", body, hex.EncodeToString(sum[:]), tc.sig)
+			exe := filepath.Join(t.TempDir(), "Evasion.exe")
+			if err := os.WriteFile(exe, []byte("old build"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			var launched []string
+			u := testUpdater(t, srv, exe, &launched)
+			if _, err := u.check(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if err := u.install(context.Background(), nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("install error = %v, want %q", err, tc.want)
+			}
+			if b, err := os.ReadFile(exe); err != nil || string(b) != "old build" {
+				t.Fatalf("exe = %q, %v", b, err)
+			}
+			if files, err := os.ReadDir(filepath.Dir(exe)); err != nil || len(files) != 1 || launched != nil {
+				t.Fatalf("rejected update left files or launched: %v, %v, %v", files, launched, err)
+			}
+		})
 	}
 }
 

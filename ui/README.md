@@ -95,6 +95,29 @@ build-and-run.bat
 драйвер), и движок-подпроцесс их наследует. На Windows 11 WebView2 уже есть; на
 части Windows 10 его нужно установить отдельно.
 
+## Проверка обновлений Windows
+
+Релиз содержит `Evasion.exe`, `Evasion.exe.sha256` и `Evasion.exe.sig` — 64 байта
+подписи Ed25519 по содержимому EXE. Установщик отклоняет обновление без подписи.
+Для публикации нужен секрет GitHub Actions `UPDATE_SIGNING_KEY` с ключом Ed25519
+в формате PKCS#8 PEM. На macOS обновление по-прежнему устанавливается вручную.
+
+Для тестового сервера с GitHub-совместимыми путями нужен отдельный ключ. Например,
+в Bash из `ui/` (команды используют OpenSSL):
+
+```bash
+test_key=$(openssl genpkey -algorithm ED25519)
+test_pub=$(printf '%s\n' "$test_key" | openssl pkey -pubout -outform DER | tail -c 32 | xxd -p -c 32)
+UPDATE_SIGNING_KEY="$test_key" go run ./cmd/sign-update -public-key "$test_pub" Evasion.exe
+unset test_key
+sha256sum Evasion.exe > Evasion.exe.sha256
+```
+
+Сервер перенаправляет `/releases/latest` на `/releases/tag/vX` и отдаёт все три
+файла из `/releases/download/vX/`. Для проверки соберите клиент с флагами линковщика
+`-X main.appVersion=0.1.1 -X main.updateReleases=http://127.0.0.1:8765/releases -X main.updatePublicKey=$test_pub`
+и используйте на сервере тег новее `v0.1.1`.
+
 ## Разработка интерфейса
 
 ```bat
