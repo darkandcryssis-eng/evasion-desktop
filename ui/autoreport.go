@@ -339,7 +339,7 @@ func (r *autoReporter) loop(ctx context.Context) {
 
 // takeCrash возвращает текст прошлого падения оболочки, если о нём ещё не
 // сообщали. crash.previous.log хранит последнее падение, пока не случится
-// следующее, поэтому запоминаем, какое уже видели.
+// следующее, поэтому запоминаем время самого нового из уже отправленных.
 func (r *autoReporter) takeCrash(path string) string {
 	info, err := os.Stat(path)
 	if err != nil || info.Size() == 0 || r.now().Sub(info.ModTime()) > autoReportMaxAge {
@@ -347,7 +347,7 @@ func (r *autoReporter) takeCrash(path string) string {
 	}
 	seen := info.ModTime().UTC().Format(time.RFC3339Nano)
 	r.mu.Lock()
-	if r.settings.CrashSeen == seen {
+	if last, err := time.Parse(time.RFC3339Nano, r.settings.CrashSeen); err == nil && !info.ModTime().After(last) {
 		r.mu.Unlock()
 		return ""
 	}
@@ -376,15 +376,24 @@ func (a *App) startAutoReports(ctx context.Context) {
 	go a.reports.loop(ctx)
 	go a.watchHealth(ctx)
 	go func() {
-		if text := a.reports.takeCrash(filepath.Join(dataDir(), "crash.previous.log")); text != "" {
-			stack := panicStack(strings.Split(text, "\n"))
-			summary := firstLine(stack)
-			if stack == "" {
-				stack = text
-				summary = "Аварийное завершение без строки panic"
-			}
-			a.autoReport(reportKindAppCrash, summary, stack)
+		dir := dataDir()
+		text, native := a.reports.takeCrash(filepath.Join(dir, "crash.previous.log")), false
+		if text == "" && a.previousUnclean {
+			text, native = a.reports.takeCrash(filepath.Join(dir, "stderr.previous.log")), true
 		}
+		if text == "" {
+			return
+		}
+		stack := panicStack(strings.Split(text, "\n"))
+		summary := firstLine(stack)
+		if stack == "" {
+			if native {
+				return
+			}
+			stack = text
+			summary = "Аварийное завершение без строки panic"
+		}
+		a.autoReport(reportKindAppCrash, summary, stack)
 	}()
 }
 

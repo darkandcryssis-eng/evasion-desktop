@@ -55,6 +55,7 @@ func (a *App) startReliabilityLog() {
 		_ = debug.SetCrashOutput(f, debug.CrashOptions{})
 		_ = f.Close()
 	}
+	captureStderr(dir)
 	_ = markSession(a.sessionPath, false)
 }
 
