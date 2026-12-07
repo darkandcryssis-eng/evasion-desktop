@@ -94,6 +94,28 @@ func TestValidateAcceptsFakePreset(t *testing.T) {
 	}
 }
 
+func TestValidateCloneSNI(t *testing.T) {
+	for _, tc := range []struct {
+		preset, sni string
+		ok          bool
+	}{
+		{PresetTLSClone, "", true},
+		{PresetTLSClone, "www.bing.com", true},
+		{PresetTLSClone, "a.com\n!b.com", false},
+		{PresetTLSGoogle, "www.bing.com", false},
+	} {
+		s := validStrategy()
+		s.Rules[0].Action = &Action{
+			Kind:   core.ActionTamper,
+			Params: &TamperParams{Field: FieldPayload, Mode: TamperReplace, Preset: tc.preset, CloneSNI: tc.sni},
+			Left:   leaf(core.ActionSend),
+		}
+		if err := Validate(s, DefaultLimits()); (err == nil) != tc.ok {
+			t.Errorf("preset %q clone_sni %q: err = %v", tc.preset, tc.sni, err)
+		}
+	}
+}
+
 func TestValidateRejects(t *testing.T) {
 	cases := []struct {
 		name string

@@ -272,7 +272,11 @@ func (b *builder) walkTamper(a *strategy.Action, u unit, p *strategy.TamperParam
 		// длины. Пресет уже проверен валидацией; отказ здесь — защита от прямого
 		// вызова BuildPlan с несогласованным деревом.
 		u = u.clone()
-		if p.Preset != "" {
+		if p.Preset == strategy.PresetTLSClone {
+			// Клон берётся с целого ClientHello события, а не с куска: после
+			// разреза в куске может не оказаться ни заголовка, ни имени.
+			u.payload = strategy.ClonePreset(b.in.Payload, p.CloneSNI)
+		} else if p.Preset != "" {
 			b, ok := strategy.FakePreset(p.Preset)
 			if !ok {
 				return nil, ErrMalformedStrategy

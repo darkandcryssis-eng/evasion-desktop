@@ -222,6 +222,42 @@ func TestBuildPlanFakePreset(t *testing.T) {
 	}
 }
 
+// TestBuildPlanFakeClone: tls_clone строит фейк из самого ClientHello с
+// подменённым именем, а для нагрузки не-ClientHello берёт обычный пресет.
+func TestBuildPlanFakeClone(t *testing.T) {
+	ttl3 := strategy.TamperParams{Field: strategy.FieldIPv4TTL, Mode: strategy.TamperReplace, Value: 3}
+	s := clientHelloRule(duplicate(
+		tamper(ttl3, tamper(strategy.TamperParams{
+			Field:    strategy.FieldPayload,
+			Mode:     strategy.TamperReplace,
+			Preset:   strategy.PresetTLSClone,
+			CloneSNI: "ya.ru",
+		}, send())),
+		send(),
+	))
+	hello := tlsfake.BuildClientHello("discord.com")
+	plan, err := BuildPlan(s, outboundHello(string(hello)))
+	if err != nil {
+		t.Fatalf("BuildPlan: %v", err)
+	}
+	fake := plan.Ops[0]
+	if fake.Kind != OpSendFake || len(fake.Payload) != len(hello) {
+		t.Fatalf("фейк %s, %d байт при ClientHello %d", fake.Kind, len(fake.Payload), len(hello))
+	}
+	if bytes.Contains(fake.Payload, []byte("discord")) || !bytes.Contains(fake.Payload, []byte("ya.ru")) {
+		t.Fatal("в клоне не подменено имя")
+	}
+
+	plan, err = BuildPlan(s, outboundHello("NOT-A-CLIENT-HELLO"))
+	if err != nil {
+		t.Fatalf("BuildPlan: %v", err)
+	}
+	want, _ := strategy.FakePreset(strategy.PresetTLSGoogle)
+	if !tlsfake.EqualIgnoringRandom(plan.Ops[0].Payload, want) {
+		t.Fatal("без ClientHello фейк не равен запасному пресету")
+	}
+}
+
 // TestBuildPlanStreamOffset фиксирует положение каждой операции в потоке. Это
 // опора пакетного исполнителя: номер последовательности TCP считается по
 // StreamOffset, а не по порядку отправки, иначе дубль и обратный порядок дали

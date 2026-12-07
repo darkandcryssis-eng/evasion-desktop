@@ -44,7 +44,28 @@ const (
 	PresetTLSCover681Apple     = "tls_cover_681_apple"
 	PresetTLSCover681Microsoft = "tls_cover_681_microsoft"
 	PresetTLSCover681Yandex    = "tls_cover_681_yandex"
+
+	// PresetTLSClone — фейк из клона настоящего ClientHello соединения с
+	// подменённым SNI (TamperParams.CloneSNI, по умолчанию
+	// tlsfake.DefaultCloneSNI). В реестре fakePresets его нет: байты зависят
+	// от нагрузки и собираются при построении плана (ClonePreset).
+	PresetTLSClone = "tls_clone"
 )
+
+// ClonePreset собирает фейк PresetTLSClone из настоящего ClientHello hello.
+// Если hello не разбирается (не ClientHello, рукопожатие в нескольких
+// записях), фейк — обычный PresetTLSGoogle: соединение не должно остаться без
+// фейка из-за непривычного ClientHello.
+func ClonePreset(hello []byte, sni string) []byte {
+	if sni == "" {
+		sni = tlsfake.DefaultCloneSNI
+	}
+	if out, ok := tlsfake.CloneClientHello(hello, sni, fillRandom); ok {
+		return out
+	}
+	out, _ := FakePreset(PresetTLSGoogle)
+	return out
+}
 
 // fakePresets — реестр именованных нагрузок фейка. Это не настройка, а свойства
 // приёма: содержимое собрано в коде (tlsfake), а конфиг ссылается на него по

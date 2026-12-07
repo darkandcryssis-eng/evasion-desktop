@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/fitting-1c/evasion/internal/core"
+	"github.com/fitting-1c/evasion/internal/tlsfake"
 )
 
 // Params — параметры одного узла-преобразователя дерева.
@@ -114,6 +115,9 @@ type TamperParams struct {
 	// Нужно, чтобы DPI, разобрав фейк, отнёс соединение к безобидному домену, а
 	// настоящий SNI собрать не смог. Взаимоисключимо с Length.
 	Preset string `json:"preset,omitempty"`
+	// CloneSNI — имя в server_name фейка PresetTLSClone; пусто — имя по
+	// умолчанию. С другими пресетами не задаётся.
+	CloneSNI string `json:"clone_sni,omitempty"`
 }
 
 // validate проверяет параметры Tamper.
@@ -149,6 +153,15 @@ func (p *TamperParams) validate(limits Limits) error {
 		if hasPreset && p.Length != 0 {
 			return fmt.Errorf("подмена тела: заданы и preset %q, и length %d — нужно ровно одно", p.Preset, p.Length)
 		}
+		if p.Preset == PresetTLSClone {
+			if p.CloneSNI != "" && !tlsfake.ValidHostName(p.CloneSNI) {
+				return fmt.Errorf("clone_sni %q: нужно DNS-имя из строчных букв, цифр, точек и дефисов", p.CloneSNI)
+			}
+			return nil
+		}
+		if p.CloneSNI != "" {
+			return fmt.Errorf("clone_sni задаётся только с preset %q", PresetTLSClone)
+		}
 		if hasPreset {
 			b, ok := FakePreset(p.Preset)
 			if !ok {
@@ -169,7 +182,7 @@ func (p *TamperParams) validate(limits Limits) error {
 	}
 
 	// Числовое поле: ни длина фейка, ни пресет неприменимы.
-	if p.Preset != "" {
+	if p.Preset != "" || p.CloneSNI != "" {
 		return fmt.Errorf("поле %s не является телом, preset неприменим", p.Field)
 	}
 	if p.Length != 0 {
