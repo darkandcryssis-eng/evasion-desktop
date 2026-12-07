@@ -124,6 +124,9 @@ const (
 	ReasonHandshakeDone Reason = "handshake_done"
 	// ReasonReset — соединение сброшено.
 	ReasonReset Reason = "reset"
+	// ReasonDPIRedirect — вместо ответа сервера пришёл редирект на чужой
+	// домен (страница-заглушка), а сертификат не принадлежит цели.
+	ReasonDPIRedirect Reason = "dpi_redirect"
 	// ReasonTimeout — ответа не было до истечения срока.
 	ReasonTimeout Reason = "timeout"
 	// ReasonTLSRejected — сервер ответил на уровне TLS, но отказал. Значит до

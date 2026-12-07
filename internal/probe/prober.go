@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/core"
+	"github.com/fitting-1c/evasion/internal/dpisig"
 	"github.com/fitting-1c/evasion/internal/executor"
 	"github.com/fitting-1c/evasion/internal/socketexec"
 	"github.com/fitting-1c/evasion/internal/strategy"
@@ -288,9 +289,15 @@ func (p *Prober) Slow(ctx context.Context, req Request) Result {
 	res.Outcome = core.OutcomeOK
 	res.Reason = core.ReasonHandshakeDone
 
-	bytesDown, window, rerr := p.measureThroughput(ctx, conn, req.serverName())
+	bytesDown, window, head, rerr := p.measureThroughput(ctx, conn, req.serverName())
 	res.BytesDown = bytesDown
 	res.Elapsed = time.Since(res.Started)
+
+	if stubRedirect(conn, head, req.serverName()) {
+		res.Outcome = core.OutcomeFail
+		res.Reason = core.ReasonDPIRedirect
+		return res
+	}
 
 	// Скорость вычисляется только при достаточно длинном окне наблюдения.
 	//
@@ -390,7 +397,7 @@ func (p *Prober) handshake(ctx context.Context, req Request, res *Result) (net.C
 // Запрос намеренно простейший: нас интересует форма полосы, а не содержимое
 // ответа. Чтение идёт до истечения окна или до конца ответа; окно
 // ограничивается и контекстом, чтобы проба не продолжалась после отмены.
-func (p *Prober) measureThroughput(ctx context.Context, conn net.Conn, host string) (int64, time.Duration, error) {
+func (p *Prober) measureThroughput(ctx context.Context, conn net.Conn, host string) (int64, time.Duration, []byte, error) {
 	wctx, cancel := context.WithTimeout(ctx, p.cfg.SlowWindow)
 	defer cancel()
 
@@ -399,25 +406,49 @@ func (p *Prober) measureThroughput(ctx context.Context, conn net.Conn, host stri
 
 	req := "GET / HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: evasion-probe\r\nConnection: close\r\n\r\n"
 	if _, err := io.WriteString(conn, req); err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 
 	start := time.Now()
 	buf := make([]byte, defaultReadBuffer)
+	var head []byte
 	var total int64
 	for {
 		n, err := conn.Read(buf)
 		total += int64(n)
+		if len(head) < replyHeadLimit {
+			head = append(head, buf[:min(n, replyHeadLimit-len(head))]...)
+		}
 		if err != nil {
 			elapsed := time.Since(start)
 			// Конец ответа и истечение окна — не ошибки замера: данные
 			// получены, полосу посчитать можно.
 			if errors.Is(err, io.EOF) || isTimeout(err) {
-				return total, elapsed, nil
+				return total, elapsed, head, nil
 			}
-			return total, elapsed, err
+			return total, elapsed, head, err
 		}
 	}
+}
+
+// replyHeadLimit — сколько первых байт ответа хранится для разбора статуса.
+const replyHeadLimit = 4 << 10
+
+// stubRedirect сообщает, что вместо сайта ответила заглушка: редирект на чужой
+// домен при сертификате, который не принадлежит цели. Сертификат проверяется
+// здесь, а не в рукопожатии: проба меряет достижимость (InsecureSkipVerify), и
+// настоящий сайт с переходом на другой домен заглушкой не считается.
+func stubRedirect(conn net.Conn, head []byte, host string) bool {
+	h, ok := dpisig.ParseReplyHead(head)
+	if !ok || !dpisig.ForeignRedirect(h, host) {
+		return false
+	}
+	tc, ok := conn.(*tls.Conn)
+	if !ok {
+		return true
+	}
+	certs := tc.ConnectionState().PeerCertificates
+	return len(certs) == 0 || certs[0].VerifyHostname(host) != nil
 }
 
 // classifyDialError определяет причину неудачи установки соединения.

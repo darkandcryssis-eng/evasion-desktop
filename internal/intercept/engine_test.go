@@ -1056,6 +1056,37 @@ func TestOnInboundRSTReportsFreshDesyncOnce(t *testing.T) {
 	}
 }
 
+func TestOnInboundRSTFeedsPassiveReset(t *testing.T) {
+	provider := fakeProvider{
+		matchSNI: "youtube.com",
+		sel:      proxy.Selection{Strategy: fragStrategy(5), ID: core.StrategyID("sid1"), Target: "youtube.com"},
+	}
+	var got []PassiveEvent
+	engine, err := New(Options{
+		Source:    capture.NewSyntheticSource(),
+		Sink:      &capture.SyntheticSink{},
+		Flows:     flow.NewTable(16, time.Minute, testDetector),
+		Provider:  provider,
+		Exec:      packetexec.New(),
+		Parse:     fixedParser("youtube.com"),
+		OnPassive: func(ev PassiveEvent) { got = append(got, ev) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := packetV4(t, helloPayload, core.DirectionOutbound)
+	if engine.execDesync(context.Background(), tmpl, helloPayload, nil, baseSeq, "youtube.com", 50000, 1, false, 0, func() {}) {
+		t.Fatal("execDesync did not apply the strategy")
+	}
+	remote := netip.MustParseAddrPort("93.184.216.34:443")
+	engine.OnInboundRST(remote, 50000)
+	engine.OnInboundRST(remote, 50000)
+	want := PassiveEvent{SNI: "youtube.com", StrategyID: "sid1", Target: "youtube.com", Reason: core.ReasonReset}
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("passive events = %+v, want [%+v]", got, want)
+	}
+}
+
 // TestOnPassiveSkippedOutOfRadius: повтор ClientHello по имени вне радиуса не
 // атрибутируется — стратегия не выбрана, наказывать нечем.
 func TestOnPassiveSkippedOutOfRadius(t *testing.T) {

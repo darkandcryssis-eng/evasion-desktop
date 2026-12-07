@@ -63,6 +63,7 @@ const (
 	// измеримое время. Нужен медленному уровню: мгновенный ответ по петле
 	// укладывается в разрешение таймера, и скорость по нему не вычислить.
 	serveTrickle
+	serveRedirect
 )
 
 // trickleChunks, trickleChunkSize, trickleDelay задают форму медленной
@@ -113,6 +114,11 @@ func startServer(t *testing.T, behaviour serverBehaviour, bodySize int) string {
 				buf := make([]byte, 4096)
 				_ = tc.SetReadDeadline(time.Now().Add(5 * time.Second))
 				_, _ = tc.Read(buf)
+
+				if behaviour == serveRedirect {
+					_, _ = io.WriteString(tc, "HTTP/1.1 302 Found\r\nLocation: http://warning.stub.example/?id=1\r\nConnection: close\r\n\r\n")
+					return
+				}
 
 				size := bodySize
 				if behaviour == serveTrickle {
@@ -358,6 +364,25 @@ func TestSlowMeasuresThroughput(t *testing.T) {
 	}
 	if res.Throughput <= 0 {
 		t.Fatalf("скорость %d при измеренном окне", res.Throughput)
+	}
+}
+
+func TestSlowStubRedirectIsFail(t *testing.T) {
+	addr := startServer(t, serveRedirect, 0)
+	p := newProber(t, Config{SlowWindow: 2 * time.Second})
+	res := p.Slow(context.Background(), Request{Target: addr, SNI: "victim.example"})
+	if res.Outcome != core.OutcomeFail || res.Reason != core.ReasonDPIRedirect {
+		t.Fatalf("исход %v, причина %q, ошибка %q", res.Outcome, res.Reason, res.Err)
+	}
+}
+
+func TestSlowGenuineRedirectIsOK(t *testing.T) {
+	// Сертификат выдан на probe.test: редирект прислал сам сайт.
+	addr := startServer(t, serveRedirect, 0)
+	p := newProber(t, Config{SlowWindow: 2 * time.Second})
+	res := p.Slow(context.Background(), Request{Target: addr, SNI: "probe.test"})
+	if res.Outcome != core.OutcomeOK {
+		t.Fatalf("исход %v, причина %q, ошибка %q", res.Outcome, res.Reason, res.Err)
 	}
 }
 

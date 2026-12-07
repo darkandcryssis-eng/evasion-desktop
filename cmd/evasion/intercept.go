@@ -1131,6 +1131,11 @@ func runInterceptAuto(ctx context.Context, cfg *config.Config, domainSet *config
 	}
 	emitInterceptInfo(os.Stdout, info, jsonOut)
 
+	// Входящие SYN-ACK и RST: TTL для auto_ttl и быстрый сигнал срыва
+	// автопилоту по сбросу после десинка, без ожидания повтора ClientHello.
+	stopInbound := startInboundObserver(ctx, prodEngine, logger, nil)
+	defer stopInbound()
+
 	// Продуктовый цикл блокирует до отмены контекста. Отмена — штатное
 	// завершение, а не ошибка.
 	if err := prodEngine.Run(ctx); err != nil && ctx.Err() == nil {
@@ -1302,21 +1307,29 @@ func passiveObserver(engine *control.Engine, archive archiveSink, vantage core.V
 		})
 		if archive != nil {
 			archive.Enqueue(store.Observation{
-				At:         now,
-				StrategyID: ev.StrategyID,
-				Target:     ev.Target,
-				VantageID:  vantage,
-				Phase:      core.PhaseFast,
-				Outcome:    core.OutcomeFail,
-				// Повтор = первая попытка без ответа: ближе всего таймаут.
-				Reason:          core.ReasonTimeout,
+				At:              now,
+				StrategyID:      ev.StrategyID,
+				Target:          ev.Target,
+				VantageID:       vantage,
+				Phase:           core.PhaseFast,
+				Outcome:         core.OutcomeFail,
+				Reason:          passiveReason(ev),
 				Source:          store.SourcePassive,
 				StrategyApplied: true,
 			})
 		}
-		log.Debug("пассивный сигнал: повтор ClientHello (срыв)",
-			"sni", ev.SNI, "цель", ev.Target, "стратегия", ev.StrategyID.String())
+		log.Debug("пассивный сигнал срыва",
+			"sni", ev.SNI, "цель", ev.Target, "стратегия", ev.StrategyID.String(), "причина", passiveReason(ev))
 	}
+}
+
+// passiveReason — причина пассивного срыва; повтор ClientHello без причины
+// означает, что первая попытка осталась без ответа, ближе всего таймаут.
+func passiveReason(ev intercept.PassiveEvent) core.Reason {
+	if ev.Reason == "" {
+		return core.ReasonTimeout
+	}
+	return ev.Reason
 }
 
 // sleepCtx ждёт d или отмену; false — контекст отменён.

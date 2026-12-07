@@ -138,6 +138,9 @@ type PassiveEvent struct {
 	StrategyID core.StrategyID
 	// Target — цель радиуса, которой принадлежит имя.
 	Target string
+	// Reason — признак срыва: ReasonTimeout для повтора ClientHello,
+	// ReasonReset для входящего RST после десинка.
+	Reason core.Reason
 }
 
 // Engine — контур перехвата.
@@ -841,7 +844,7 @@ func (e *Engine) observePassive(hello []byte, flowID uint64, pkt capture.Packet)
 		return
 	}
 	if e.onPsv != nil {
-		e.onPsv(PassiveEvent{SNI: sni, StrategyID: sel.ID, Target: sel.Target})
+		e.onPsv(PassiveEvent{SNI: sni, StrategyID: sel.ID, Target: sel.Target, Reason: core.ReasonTimeout})
 	}
 	if e.obs != nil {
 		e.obs.OnPassiveRetransmit(flowID, sni, sel.Target, sel.ID)
@@ -1359,6 +1362,14 @@ func (e *Engine) OnInboundRST(remote netip.AddrPort, localPort uint16) {
 	}
 	if reporter, ok := e.prov.(FailureReporter); ok {
 		reporter.ReportFailure(record.sni, record.strategyID)
+	}
+	// RST — сигнал быстрее таймаута: контур получает провал сразу, а не
+	// после повтора ClientHello.
+	if e.onPsv != nil {
+		sel := e.prov.Select(proxy.ConnMeta{SNI: record.sni, IsClientHello: true})
+		if sel.Target != "" {
+			e.onPsv(PassiveEvent{SNI: record.sni, StrategyID: record.strategyID, Target: sel.Target, Reason: core.ReasonReset})
+		}
 	}
 	if e.log != nil {
 		e.log.Debug("RST после десинка, ротация стратегии", "sni", record.sni, "strategy", record.strategyID)

@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/core"
+	"github.com/fitting-1c/evasion/internal/dpisig"
 	"github.com/fitting-1c/evasion/internal/intercept"
 )
 
@@ -35,9 +36,6 @@ const (
 	connDiagMaxFlows = 4096
 	connDiagRecent   = 40
 	connDiagInterval = time.Minute
-	// connDiagForgedTTL — расхождение TTL сброса и ответа сервера, начиная с
-	// которого сброс считается подделанным на пути.
-	connDiagForgedTTL = 2
 )
 
 // connService — сервис по имени сервера, для сводки.
@@ -217,11 +215,7 @@ func (d *connDiag) reset(sni string, strategy core.StrategyID, remote netip.Addr
 	detail := fmt.Sprintf("TTL сброса %d", ttl)
 	kind := "сброс"
 	if want, ok := d.synTTL[remote.Unmap()]; ok {
-		diff := int(want) - int(ttl)
-		if diff < 0 {
-			diff = -diff
-		}
-		if diff >= connDiagForgedTTL {
+		if dpisig.ForgedReset(want, ttl) {
 			st.ResetForged++
 			kind = "сброс провайдером"
 			detail = fmt.Sprintf("TTL сброса %d, у сервера %d — сброс прислан фильтром на пути", ttl, want)
