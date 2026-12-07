@@ -208,7 +208,7 @@ func reportCode(value string) string {
 func buildSafeReport(phase string, telegram TelegramState, services []ServiceDiagnostic, routes []TelegramRoute, drivers ...driverDiagnostic) safeReport {
 	r := safeReport{Schema: 1, GeneratedAt: time.Now().UTC().Format(time.RFC3339Nano), Platform: runtime.GOOS + "/" + runtime.GOARCH, EnginePhase: allowed(phase, "stopped", "starting", "running", "stopping", "failed"), Services: []reportService{}, Routes: []reportRoute{}, Telegram: reportTraffic{Running: telegram.Running, Active: telegram.Active, Connections: telegram.Connections, BytesUp: telegram.BytesUp, BytesDown: telegram.BytesDown, Failures: telegram.Failures, Switches: telegram.Switches, Rejected: telegram.Rejected, Speeds: []SpeedSample{}}}
 	for _, s := range services {
-		id := allowed(s.ID, "telegram", "telegram-web", "discord-api", "discord-gateway", netcheck.InstagramWeb.ID, netcheck.ThreadsWeb.ID, discordClientDiagnostic)
+		id := allowed(s.ID, "telegram", "telegram-web", "discord-api", "discord-gateway", netcheck.InstagramWeb.ID, netcheck.ThreadsWeb.ID, discordClientDiagnostic, discordGatewayClientDiagnostic)
 		if id == "unknown" {
 			continue
 		}
@@ -220,7 +220,7 @@ func buildSafeReport(phase string, telegram TelegramState, services []ServiceDia
 		switch id {
 		case netcheck.DiscordAPI.ID:
 			v.Route = netcheck.RouteDirect
-		case discordClientDiagnostic:
+		case discordClientDiagnostic, discordGatewayClientDiagnostic:
 			v.Route = allowed(s.Route, netcheck.RouteDirect, netcheck.RouteEvasionProxy, netcheck.RouteSystemProxy, netcheck.RouteUnknown)
 		}
 		for _, step := range s.Steps {
@@ -401,6 +401,9 @@ func (a *App) collectSafeReport() safeReport {
 	report.Engine = safeEngineReport(engine)
 	report.TelegramCalls = engine.telegramCalls
 	report.DiscordProxy = engine.discordProxyStats
+	if report.DiscordProxy == nil {
+		report.DiscordProxy = discordProxyFileStats(dataDir())
+	}
 	a.settingsMu.Lock()
 	report.PreviousUnclean = a.previousUnclean
 	report.Conflicts = safeConflicts(a.conflicts)

@@ -126,7 +126,7 @@ func TestDiscordClientRouteUnavailableStopsBeforeNetwork(t *testing.T) {
 		{ErrDiscordNotRunning, "discord_not_running"},
 		{ErrDiscordUnsupported, "discord_unsupported"},
 	} {
-		result := CheckDiscordClient(context.Background(), func(context.Context, string) (ProxyRoute, error) {
+		result := CheckDiscordClient(context.Background(), DiscordAPI, func(context.Context, string) (ProxyRoute, error) {
 			return ProxyRoute{}, tc.err
 		})
 		if result.Route != RouteUnknown || len(result.Steps) != 1 || result.Steps[0].Code != tc.code {

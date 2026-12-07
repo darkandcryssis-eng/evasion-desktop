@@ -102,7 +102,7 @@ func (a *App) healthSample(ctx context.Context, lastTG **telegramCounters) healt
 		wg.Add(1)
 		go func(ep netcheck.Endpoint) {
 			defer wg.Done()
-			result := netcheck.Check(ctx, ep)
+			result := a.healthCheck(ctx, ep)
 			if detail := healthCheckFailed(result); detail != "" {
 				mu.Lock()
 				s.Failing[ep.ID] = detail
@@ -141,6 +141,28 @@ func (a *App) healthSample(ctx context.Context, lastTG **telegramCounters) healt
 
 // healthCheckFailed возвращает, что не прошло, или "" — сервис работает.
 // Ответ сервера с кодом HTTP (429, 403…) — это работающая сеть, не сбой обхода.
+// healthCheck проверяет сервис. Шлюз событий Discord — тем же путём, что
+// Discord.exe: через локальный прокси, который уводит недоступный напрямую
+// узел в WARP, так что прямой путь о работе клиента не говорит.
+func (a *App) healthCheck(ctx context.Context, ep netcheck.Endpoint) netcheck.Result {
+	if ep.ID != netcheck.DiscordGateway.ID {
+		return netcheck.Check(ctx, ep)
+	}
+	proxy, _ := a.engine.discordProxyAddress()
+	return clientRouteCheck(ctx, ep, func(ctx context.Context, target string) (netcheck.ProxyRoute, error) {
+		return discordClientRoute(ctx, proxy, target)
+	}, netcheck.Check)
+}
+
+// clientRouteCheck проверяет узел путём клиента Discord, а если путь не
+// определить (Discord не запущен), — прямым.
+func clientRouteCheck(ctx context.Context, ep netcheck.Endpoint, route func(context.Context, string) (netcheck.ProxyRoute, error), direct func(context.Context, netcheck.Endpoint) netcheck.Result) netcheck.Result {
+	if r := netcheck.CheckDiscordClient(ctx, ep, route); r.Route != netcheck.RouteUnknown {
+		return r
+	}
+	return direct(ctx, ep)
+}
+
 func healthCheckFailed(r netcheck.Result) string {
 	if r.Status != "fail" || len(r.Steps) == 0 {
 		return ""

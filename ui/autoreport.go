@@ -439,6 +439,8 @@ func (a *App) reportLogLines() []string {
 		}
 	}
 	out = append(out, connDiagLines(dataDir())...)
+	out = append(out, discordProxyLines(dataDir())...)
+	out = append(out, warpHostsLines(dataDir(), time.Now())...)
 	if tg := a.GetTelegramState().Logs; len(tg) > 0 {
 		out = append(out, "--- прокси Telegram ---")
 		for _, l := range tg[max(0, len(tg)-60):] {
@@ -578,6 +580,109 @@ func connDiagLines(dir string) []string {
 	}
 	for _, e := range snap.Recent[max(0, len(snap.Recent)-15):] {
 		out = append(out, strings.TrimSpace(e.At.Local().Format("15:04:05")+" "+e.Kind+" "+e.SNI+" "+e.Strategy+" "+e.Detail))
+	}
+	return out
+}
+
+type discordProxyFile struct {
+	At    time.Time
+	Hosts []struct {
+		Host                                   string
+		Connections, Active, Unreplied, Silent int
+		Replied, Down                          int64
+	}
+}
+
+// readDiscordProxyFile — последняя сводка локального прокси Discord
+// (state/discord-proxy.json). Файл переживает перезапуск движка, так что
+// отчёт сразу после перезапуска показывает прошлый запуск с его временем.
+func readDiscordProxyFile(dir string) (discordProxyFile, bool) {
+	var snap discordProxyFile
+	data, err := os.ReadFile(filepath.Join(dir, "state", "discord-proxy.json"))
+	return snap, err == nil && json.Unmarshal(data, &snap) == nil
+}
+
+// discordProxyLines — сколько соединений клиента Discord к каждому узлу
+// остались без ответа. Шлюз событий и API — первыми.
+func discordProxyLines(dir string) []string {
+	snap, ok := readDiscordProxyFile(dir)
+	if !ok {
+		return nil
+	}
+	rank := func(host string) int {
+		switch host {
+		case "gateway.discord.gg":
+			return 0
+		case "discord.com":
+			return 1
+		}
+		return 2
+	}
+	sort.SliceStable(snap.Hosts, func(i, j int) bool {
+		a, b := snap.Hosts[i], snap.Hosts[j]
+		if rank(a.Host) != rank(b.Host) {
+			return rank(a.Host) < rank(b.Host)
+		}
+		return a.Connections > b.Connections
+	})
+	out := []string{"--- прокси Discord (на " + snap.At.Local().Format("02.01 15:04:05") + ") ---"}
+	if len(snap.Hosts) == 0 {
+		out = append(out, "соединений клиента не было")
+	}
+	for _, h := range snap.Hosts[:min(len(snap.Hosts), 10)] {
+		out = append(out, fmt.Sprintf("%s: соединений %d, открыто %d, ответил %d, без ответа %d (на отправленные данные %d), получено %d КБ",
+			h.Host, h.Connections, h.Active, h.Replied, h.Unreplied, h.Silent, h.Down/1024))
+	}
+	return out
+}
+
+// discordProxyFileStats — счётчики шлюза и API для поля discordProxy, когда
+// движок после перезапуска их ещё не прислал.
+func discordProxyFileStats(dir string) *reportDiscordProxy {
+	snap, ok := readDiscordProxyFile(dir)
+	if !ok {
+		return nil
+	}
+	rows := make([]any, 0, len(snap.Hosts))
+	for _, h := range snap.Hosts {
+		rows = append(rows, map[string]any{"host": h.Host, "connections": float64(h.Connections), "replied": float64(h.Replied), "unreplied": float64(h.Unreplied)})
+	}
+	return readDiscordProxyStats(snap.At.UTC().Format(time.RFC3339), rows)
+}
+
+// warpHostsLines — узлы, которые резерв WARP сейчас ведёт через туннель
+// (state/warp-hosts.json). Узлы вне списка сервисов отчёт всё равно скрывает,
+// поэтому они только считаются.
+func warpHostsLines(dir string, now time.Time) []string {
+	data, err := os.ReadFile(filepath.Join(dir, "state", "warp-hosts.json"))
+	if err != nil {
+		return nil
+	}
+	var hosts map[string]time.Time
+	if json.Unmarshal(data, &hosts) != nil {
+		return nil
+	}
+	var discord, services []string
+	other := 0
+	for host, until := range hosts {
+		switch {
+		case !now.Before(until):
+		case strings.Contains(host, "discord"):
+			discord = append(discord, host)
+		case reportAllowedHost(host):
+			services = append(services, host)
+		default:
+			other++
+		}
+	}
+	sort.Strings(discord)
+	sort.Strings(services)
+	out := []string{"--- резерв WARP ---", fmt.Sprintf("через туннель: Discord %d, других сервисов %d, прочих узлов %d", len(discord), len(services), other)}
+	if len(discord) > 0 {
+		out = append(out, "Discord: "+strings.Join(discord, " "))
+	}
+	if len(services) > 0 {
+		out = append(out, "сервисы: "+strings.Join(services, " "))
 	}
 	return out
 }

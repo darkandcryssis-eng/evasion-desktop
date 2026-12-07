@@ -112,13 +112,13 @@ func Check(parent context.Context, endpoint Endpoint) Result {
 	return check(parent, endpoint, network)
 }
 
-// CheckDiscordClient probes the Discord API without falling back from the
+// CheckDiscordClient probes a Discord endpoint without falling back from the
 // route selected for Discord.exe.
-func CheckDiscordClient(parent context.Context, route func(context.Context, string) (ProxyRoute, error)) Result {
+func CheckDiscordClient(parent context.Context, endpoint Endpoint, route func(context.Context, string) (ProxyRoute, error)) Result {
 	network := defaultProbeNetwork()
 	network.route = route
 	network.requireProxy = true
-	return check(parent, DiscordAPI, network)
+	return check(parent, endpoint, network)
 }
 
 func defaultProbeNetwork() probeNetwork {

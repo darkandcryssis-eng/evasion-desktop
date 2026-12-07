@@ -126,14 +126,19 @@ func (a *App) GetServiceDiagnostics() []ServiceDiagnostic {
 	return append([]ServiceDiagnostic{}, a.serviceResults...)
 }
 
-const discordClientDiagnostic = "discord-api-client"
+const (
+	discordClientDiagnostic        = "discord-api-client"
+	discordGatewayClientDiagnostic = "discord-gateway-client"
+)
 
 func (a *App) reportServiceDiagnostics() []ServiceDiagnostic {
 	a.reportMu.Lock()
 	defer a.reportMu.Unlock()
 	results := append([]ServiceDiagnostic{}, a.serviceResults...)
-	if a.discordClientResult.ID != "" {
-		results = append(results, a.discordClientResult)
+	for _, r := range []ServiceDiagnostic{a.discordClientResult, a.discordGatewayClientResult} {
+		if r.ID != "" {
+			results = append(results, r)
+		}
 	}
 	return results
 }
@@ -158,13 +163,18 @@ func (a *App) runServiceDiagnostics() []ServiceDiagnostic {
 	endpoints := []netcheck.Endpoint{netcheck.TelegramWeb, netcheck.DiscordAPI, netcheck.DiscordGateway, netcheck.InstagramWeb, netcheck.ThreadsWeb}
 	results := make([]ServiceDiagnostic, len(endpoints)+1)
 	var wg sync.WaitGroup
-	var discordClient ServiceDiagnostic
+	var discordClient, discordGatewayClient ServiceDiagnostic
 	proxy, _ := a.engine.discordProxyAddress()
+	clientRoute := func(ctx context.Context, target string) (netcheck.ProxyRoute, error) {
+		return discordClientRoute(ctx, proxy, target)
+	}
 	wg.Go(func() {
-		discordClient = serviceView(netcheck.CheckDiscordClient(ctx, func(ctx context.Context, target string) (netcheck.ProxyRoute, error) {
-			return discordClientRoute(ctx, proxy, target)
-		}))
+		discordClient = serviceView(netcheck.CheckDiscordClient(ctx, netcheck.DiscordAPI, clientRoute))
 		discordClient.ID = discordClientDiagnostic
+	})
+	wg.Go(func() {
+		discordGatewayClient = serviceView(netcheck.CheckDiscordClient(ctx, netcheck.DiscordGateway, clientRoute))
+		discordGatewayClient.ID = discordGatewayClientDiagnostic
 	})
 	for i, endpoint := range endpoints {
 		wg.Add(1)
@@ -190,6 +200,7 @@ func (a *App) runServiceDiagnostics() []ServiceDiagnostic {
 	a.reportMu.Lock()
 	a.serviceResults = results
 	a.discordClientResult = discordClient
+	a.discordGatewayClientResult = discordGatewayClient
 	a.reportMu.Unlock()
 	return results
 }
