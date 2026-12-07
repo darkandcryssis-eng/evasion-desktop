@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"text/tabwriter"
 	"time"
 
@@ -27,9 +29,10 @@ import (
 //
 // Измерение на этапе 1: для каждого кандидата поднимается контур перехвата с
 // этой стратегией, затем своя проба — обычное рукопожатие TLS к цели (десинк
-// накладывает WinDivert), и смотрится исход. Параллельной песочницы (5.2) здесь
-// нет: перебор последовательный и запускается рукой, изоляция по портам нужна
-// фоновому генератору, а не этому.
+// накладывает WinDivert), и смотрится исход. Кандидаты идут по очереди (один
+// контур перехвата за раз), а пробы внутри кандидата — параллельно: заблокированная
+// цель отвечает только таймаутом, и последовательные пробы стоили бы
+// probes × timeout на каждого кандидата.
 
 // Параметры по умолчанию. Вынести в конфиг — когда понадобится настройка.
 const (
@@ -41,6 +44,9 @@ const (
 	// engineSettle — пауза после старта контура, чтобы он успел встать на
 	// перехват до первой пробы.
 	engineSettle = 400 * time.Millisecond
+	// blockParallelHosts — сколько доменов coverage пробует одновременно под
+	// одним кандидатом (у каждого ещё probes параллельных curl).
+	blockParallelHosts = 4
 )
 
 // blockCandidate — именованная стратегия-кандидат.
@@ -139,6 +145,9 @@ type measurer interface {
 // Оркестровка чистая: сетевое — в measurer. Прогресс пишется в log, потому что
 // перебор идёт минуты, а таблица печатается лишь в конце: без прогресса это
 // выглядело бы зависанием.
+//
+// Если голая цель открылась на всех пробах, кандидатов не меряем: обходить
+// нечего, а перебор занял бы минуты.
 func runBlockcheck(ctx context.Context, m measurer, cands []blockCandidate, host string, probes int, log *slog.Logger) []blockResult {
 	results := make([]blockResult, 0, len(cands)+1)
 	total := len(cands) + 1
@@ -153,6 +162,10 @@ func runBlockcheck(ctx context.Context, m measurer, cands []blockCandidate, host
 	}
 	results = append(results, base)
 	log.Info("готово", "что", "base", "успех", successCell(base))
+	if baseOpen(base) {
+		log.Info("цель открыта без обхода, кандидатов не меряю", "цель", host)
+		return results
+	}
 
 	for i, c := range cands {
 		if ctx.Err() != nil {
@@ -171,6 +184,11 @@ func runBlockcheck(ctx context.Context, m measurer, cands []blockCandidate, host
 		log.Info("готово", "что", c.Name, "успех", successCell(r))
 	}
 	return results
+}
+
+// baseOpen сообщает, что голая цель прошла на всех пробах.
+func baseOpen(r blockResult) bool {
+	return r.Err == "" && r.Total > 0 && r.Success == r.Total
 }
 
 // itoa — маленькая замена strconv для номеров шага в прогрессе.
@@ -200,6 +218,8 @@ func blockcheckCommand(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("blockcheck", flag.ContinueOnError)
 	var (
 		probes  = fs.Int("probes", blockProbesDefault, "сколько проб на кандидата")
+		timeout = fs.Duration("timeout", blockProbeTimeout, "предел одной пробы (например 5s)")
+		only    = fs.String("strategies", "", "через запятую: мерить только эти стратегии портфеля")
 		jsonOut = fs.Bool("json", false, "машинно-читаемый вывод")
 	)
 	if err := fs.Parse(args); err != nil {
@@ -207,10 +227,13 @@ func blockcheckCommand(ctx context.Context, args []string) error {
 	}
 	host := fs.Arg(0)
 	if host == "" {
-		return fmt.Errorf("укажите цель: evasion blockcheck <host> [--probes N] [--json]")
+		return fmt.Errorf("укажите цель: evasion blockcheck [--probes N] [--timeout 8s] [--strategies a,b] [--json] <host>")
 	}
 	if *probes < 1 {
 		return fmt.Errorf("число проб должно быть положительным, получено %d", *probes)
+	}
+	if *timeout < time.Second {
+		return fmt.Errorf("--timeout должен быть не меньше 1s, получено %s", *timeout)
 	}
 
 	// Перехват требует прав администратора (драйвер). Базовую линию измерить
@@ -228,9 +251,12 @@ func blockcheckCommand(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if cands, err = pickCandidates(cands, *only); err != nil {
+		return err
+	}
 
 	logger := newLogger(os.Stderr, *jsonOut)
-	m := &liveMeasurer{probeTimeout: blockProbeTimeout, logger: logger}
+	m := &liveMeasurer{probeTimeout: *timeout, logger: logger}
 
 	results := runBlockcheck(ctx, m, cands, host, *probes, logger)
 
@@ -267,6 +293,10 @@ func printBlockcheck(w *os.File, host string, results []blockResult) {
 	}
 	tw.Flush()
 
+	if baseOpen(base) {
+		fmt.Fprintf(w, "\nцель открывается без обхода — кандидаты не мерились.\n")
+		return
+	}
 	fmt.Fprintf(w, "\nдоля больше базовой линии = приём обходит DPI; base — голая цель.\n")
 }
 
@@ -302,6 +332,9 @@ func matchHost(name, target string) bool {
 type liveMeasurer struct {
 	probeTimeout time.Duration
 	logger       *slog.Logger
+	// probe делает одну пробу; nil — probeOnce (внешний curl). Подменяется в
+	// тестах.
+	probe func(ctx context.Context, host string, timeout time.Duration) bool
 }
 
 // Measure поднимает контур перехвата с кандидатом (nil = базовая линия без
@@ -321,12 +354,24 @@ func (m *liveMeasurer) Measure(ctx context.Context, cand *strategy.Strategy, hos
 func (m *liveMeasurer) MeasureHosts(ctx context.Context, cand *strategy.Strategy, hosts []string, probes int) ([]int, error) {
 	out := make([]int, len(hosts))
 	probeAll := func() {
+		sem := make(chan struct{}, blockParallelHosts)
+		var wg sync.WaitGroup
 		for i, h := range hosts {
-			if ctx.Err() != nil {
-				return
+			select {
+			case <-ctx.Done():
+			case sem <- struct{}{}:
 			}
-			out[i] = m.probeN(ctx, h, probes)
+			if ctx.Err() != nil {
+				break
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() { <-sem }()
+				out[i] = m.probeN(ctx, h, probes)
+			}()
 		}
+		wg.Wait()
 	}
 	if cand == nil {
 		probeAll()
@@ -385,24 +430,36 @@ func (h hostsMatcher) Matches(host, sni string) bool {
 	return false
 }
 
-// probeN шлёт probes рукопожатий и возвращает число удачных.
+// probeN шлёт probes проб параллельно и возвращает число удачных. Старты
+// разнесены на blockProbeGap, чтобы соединения не уходили одной пачкой, а общее
+// время — около одного таймаута вместо probes таймаутов подряд.
 func (m *liveMeasurer) probeN(ctx context.Context, host string, probes int) int {
-	success := 0
+	probe := m.probe
+	if probe == nil {
+		probe = probeOnce
+	}
+	var success atomic.Int32
+	var wg sync.WaitGroup
 	for i := 0; i < probes; i++ {
-		if ctx.Err() != nil {
-			break
-		}
-		if probeOnce(ctx, host, m.probeTimeout) {
-			success++
-		}
-		if i < probes-1 {
+		if i > 0 {
 			select {
 			case <-ctx.Done():
 			case <-time.After(blockProbeGap):
 			}
 		}
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if probe(ctx, host, m.probeTimeout) {
+				success.Add(1)
+			}
+		}()
 	}
-	return success
+	wg.Wait()
+	return int(success.Load())
 }
 
 // probeOnce делает одну пробу внешним curl и сообщает, прошло ли рукопожатие.

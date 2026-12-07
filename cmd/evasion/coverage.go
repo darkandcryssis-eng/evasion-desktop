@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/fitting-1c/evasion/internal/coverage"
 	"github.com/fitting-1c/evasion/internal/strategy"
@@ -31,6 +32,7 @@ func coverageCommand(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("coverage", flag.ContinueOnError)
 	var (
 		probes     = fs.Int("probes", 3, "сколько проб на домен под каждой стратегией")
+		timeout    = fs.Duration("timeout", blockProbeTimeout, "предел одной пробы (например 5s)")
 		domainFile = fs.String("domains", "", "файл со списком доменов, по одному в строке (# — комментарий)")
 		only       = fs.String("strategies", "", "через запятую: мерить только эти стратегии портфеля")
 		jsonOut    = fs.Bool("json", false, "машинно-читаемый вывод")
@@ -56,6 +58,9 @@ func coverageCommand(ctx context.Context, args []string) error {
 	if *probes < 1 {
 		return fmt.Errorf("число проб должно быть положительным, получено %d", *probes)
 	}
+	if *timeout < time.Second {
+		return fmt.Errorf("--timeout должен быть не меньше 1s, получено %s", *timeout)
+	}
 	cands, err := starterCandidates()
 	if err != nil {
 		return err
@@ -71,7 +76,7 @@ func coverageCommand(ctx context.Context, args []string) error {
 	}
 
 	logger := newLogger(os.Stderr, *jsonOut)
-	m := &liveMeasurer{probeTimeout: blockProbeTimeout, logger: logger}
+	m := &liveMeasurer{probeTimeout: *timeout, logger: logger}
 	rep := coverage.Build(runCoverage(ctx, m, cands, hosts, *probes, logger))
 	if *jsonOut {
 		return writeJSON(os.Stdout, struct {
