@@ -282,6 +282,8 @@ func (b *builder) walkTamper(a *strategy.Action, u unit, p *strategy.TamperParam
 				return nil, ErrMalformedStrategy
 			}
 			u.payload = b
+		} else if p.MatchLength {
+			u.payload = twinFakePayload(b.in.Payload, u.start, len(u.payload), p.CloneSNI)
 		} else {
 			u.payload = synthFakePayload(u.payload, p.Length)
 		}
@@ -509,6 +511,7 @@ func (b *builder) cutOffset(u unit, p *strategy.FragmentParams) (int, error) {
 	if !ok {
 		return 0, fmt.Errorf("%w: у события нет точки %s", ErrCutUnavailable, p.At)
 	}
+	abs += p.AtShift
 
 	rel := abs - u.start
 	// Границы включительно по обоим концам дали бы пустую часть, то есть

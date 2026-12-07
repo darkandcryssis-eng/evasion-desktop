@@ -1,5 +1,7 @@
 package desync
 
+import "github.com/fitting-1c/evasion/internal/strategy"
+
 // synthFakePayload формирует тело фейка заданной длины.
 //
 // Содержимое фейка почти не влияет на обход DPI: фейк всё равно отбраковывается
@@ -23,6 +25,24 @@ func synthFakePayload(src []byte, n int) []byte {
 	}
 	for i := range out {
 		out[i] = src[i%len(src)]
+	}
+	return out
+}
+
+// twinFakePayload собирает фейк-двойник части [start, start+n) нагрузки события:
+// байты с той же позиции клона ClientHello с именем sni. Хвост, не покрытый
+// клоном (клон короче или клонировать не удалось), заполняется нулями.
+//
+// Двойник похож на кусок настоящего ClientHello, а не на узор из его же байт:
+// копия собственных байт несла бы настоящее имя и ничего бы не скрывала.
+func twinFakePayload(event []byte, start, n int, sni string) []byte {
+	if n <= 0 {
+		return nil
+	}
+	out := make([]byte, n)
+	decoy := strategy.ClonePreset(event, sni)
+	if start >= 0 && start < len(decoy) {
+		copy(out, decoy[start:])
 	}
 	return out
 }

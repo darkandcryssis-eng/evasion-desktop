@@ -57,7 +57,11 @@ func (ch ClientHello) CutPoints(dst []core.CutPoint) []core.CutPoint {
 		dst = append(dst, core.CutPoint{Kind: core.CutHandshakeHeader, Offset: ch.HandshakeOff})
 	}
 	if ch.ExtensionsOff > 0 {
+		dst = append(dst, core.CutPoint{Kind: core.CutExtLen, Offset: ch.ExtensionsOff - 2})
 		dst = append(dst, core.CutPoint{Kind: core.CutExtensions, Offset: ch.ExtensionsOff})
+	}
+	if ch.SNIExtOff >= ch.ExtensionsOff && ch.ExtensionsOff > 0 {
+		dst = append(dst, core.CutPoint{Kind: core.CutSNIExt, Offset: ch.SNIExtOff})
 	}
 	if ch.SNILen > 0 {
 		dst = append(dst, core.CutPoint{Kind: core.CutBeforeSNI, Offset: ch.SNIOff})

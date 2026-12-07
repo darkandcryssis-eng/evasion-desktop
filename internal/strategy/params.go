@@ -118,6 +118,16 @@ type TamperParams struct {
 	// CloneSNI — имя в server_name фейка PresetTLSClone; пусто — имя по
 	// умолчанию. С другими пресетами не задаётся.
 	CloneSNI string `json:"clone_sni,omitempty"`
+	// MatchLength — фейк-двойник подменяемой части: та же длина, та же
+	// позиция в потоке, а байты взяты с той же позиции клона ClientHello с
+	// другим именем (CloneSNI или имя по умолчанию).
+	//
+	// Для DPI двойник неотличим от ретрансмиссии: два сегмента одной длины с
+	// одним номером последовательности, оба похожи на кусок настоящего
+	// ClientHello, но имя в них разное. Длина части известна только при
+	// построении плана, поэтому задаётся признаком, а не числом.
+	// Взаимоисключимо с Length и Preset.
+	MatchLength bool `json:"match_length,omitempty"`
 }
 
 // validate проверяет параметры Tamper.
@@ -150,6 +160,15 @@ func (p *TamperParams) validate(limits Limits) error {
 		// (Length) ЛИБО готовой нагрузкой по имени (Preset). И то, и другое —
 		// бессмысленный ввод; ничего — тоже (нечего подставить).
 		hasPreset := p.Preset != ""
+		if p.MatchLength {
+			if hasPreset || p.Length != 0 {
+				return fmt.Errorf("подмена тела: match_length исключает preset и length")
+			}
+			if p.CloneSNI != "" && !tlsfake.ValidHostName(p.CloneSNI) {
+				return fmt.Errorf("clone_sni %q: нужно DNS-имя из строчных букв, цифр, точек и дефисов", p.CloneSNI)
+			}
+			return nil
+		}
 		if hasPreset && p.Length != 0 {
 			return fmt.Errorf("подмена тела: заданы и preset %q, и length %d — нужно ровно одно", p.Preset, p.Length)
 		}
@@ -182,6 +201,9 @@ func (p *TamperParams) validate(limits Limits) error {
 	}
 
 	// Числовое поле: ни длина фейка, ни пресет неприменимы.
+	if p.MatchLength {
+		return fmt.Errorf("поле %s не является телом, match_length неприменим", p.Field)
+	}
 	if p.Preset != "" || p.CloneSNI != "" {
 		return fmt.Errorf("поле %s не является телом, preset неприменим", p.Field)
 	}
@@ -355,6 +377,10 @@ type FragmentParams struct {
 	Offset int `json:"offset,omitempty"`
 	// At — структурная точка разреза. Задаётся, если не задан Offset.
 	At core.CutKind `json:"at,omitempty"`
+	// AtShift — знаковый сдвиг в байтах от точки At («на байт позже начала
+	// имени»). Сдвиг привязан к структуре, поэтому означает одно и то же в
+	// любом соединении — в отличие от абсолютного Offset. Без At не задаётся.
+	AtShift int `json:"at_shift,omitempty"`
 	// Order — порядок отправки частей.
 	Order FragOrder `json:"order,omitempty"`
 	// DelayMs — пауза перед отправкой второй по порядку части, в миллисекундах.
@@ -401,7 +427,13 @@ func (p *FragmentParams) validate(limits Limits) error {
 		if !p.At.Valid() {
 			return fmt.Errorf("недопустимая точка разреза %d", uint8(p.At))
 		}
+		if p.AtShift > limits.MaxCutShift || p.AtShift < -limits.MaxCutShift {
+			return fmt.Errorf("сдвиг от точки разреза %d вне предела ±%d", p.AtShift, limits.MaxCutShift)
+		}
 	default:
+		if p.AtShift != 0 {
+			return fmt.Errorf("сдвиг от точки разреза задаётся только вместе с at")
+		}
 		if p.Offset < 0 {
 			return fmt.Errorf("смещение разреза должно быть > 0, получено %d", p.Offset)
 		}

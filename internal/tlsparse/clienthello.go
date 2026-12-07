@@ -59,6 +59,11 @@ type ClientHello struct {
 	// server_name. Нулевая длина означает, что имени нет.
 	SNIOff, SNILen int
 
+	// SNIExtOff — смещение начала расширения server_name (его двухбайтного
+	// типа). Ноль означает, что расширения нет. Нужно как структурная точка
+	// разреза: граница расширения устойчива, в отличие от числа байт.
+	SNIExtOff int
+
 	// HasECH — в сообщении присутствует расширение encrypted_client_hello.
 	HasECH bool
 }
@@ -229,8 +234,10 @@ func parseExtensions(ch *ClientHello, exts *cursor, base int) error {
 		if !ok {
 			return ErrMalformed
 		}
-		// Смещение данных расширения до продвижения курсора.
+		// Смещение данных расширения до продвижения курсора. Заголовок
+		// расширения (тип и длина) занимает четыре байта перед данными.
 		dataOff := base + exts.pos
+		extOff := dataOff - 4
 		data, ok := exts.sub(int(extLen))
 		if !ok {
 			return ErrMalformed
@@ -238,6 +245,9 @@ func parseExtensions(ch *ClientHello, exts *cursor, base int) error {
 
 		switch extType {
 		case extServerName:
+			if ch.SNIExtOff == 0 {
+				ch.SNIExtOff = extOff
+			}
 			if err := parseServerName(ch, &data, dataOff); err != nil {
 				return err
 			}
