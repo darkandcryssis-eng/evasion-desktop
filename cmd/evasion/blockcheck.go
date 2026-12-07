@@ -76,6 +76,22 @@ var candidateDefs = []struct {
 	{"fake-disorder-sni", `{"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"duplicate","left":{"kind":"tamper","params":{"field":"tcp_checksum","mode":"corrupt"},"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","length":200},"left":{"kind":"send"}}},"right":{"kind":"fragment","params":{"proto":"tcp","at":"inside_sni","order":"reverse"},"left":{"kind":"send"},"right":{"kind":"send"}}}}]}`},
 	{"fake-ttl-2", `{"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"duplicate","left":{"kind":"tamper","params":{"field":"ipv4_ttl","mode":"replace","value":2},"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","length":200},"left":{"kind":"send"}}},"right":{"kind":"send"}}}]}`},
 	{"fake-ttl-6", `{"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"duplicate","left":{"kind":"tamper","params":{"field":"ipv4_ttl","mode":"replace","value":6},"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","length":200},"left":{"kind":"send"}}},"right":{"kind":"send"}}}]}`},
+	// fake-twin-split-sni — свой вариант fakedsplit: каждую часть разрезанного
+	// по имени ClientHello сопровождает двойник той же длины на той же позиции
+	// потока, вырезанный из клона с именем www.google.com, с seq за окном. DPI
+	// видит для каждой части две равноправные копии и не знает, какую собирать.
+	{"fake-twin-split-sni", `{"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"fragment","params":{"proto":"tcp","at":"inside_sni","order":"forward"},"left":{"kind":"duplicate","left":{"kind":"tamper","params":{"field":"tcp_seq","mode":"add","value":4294957296},"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","match_length":true,"clone_sni":"www.google.com"},"left":{"kind":"send"}}},"right":{"kind":"send"}},"right":{"kind":"duplicate","left":{"kind":"tamper","params":{"field":"tcp_seq","mode":"add","value":4294957296},"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","match_length":true,"clone_sni":"www.google.com"},"left":{"kind":"send"}}},"right":{"kind":"send"}}}}]}`},
+	// hostfake-split — имя вырезается в отдельный сегмент, и перед ним уходит
+	// фейк той же длины с чужим именем (seq за окном): DPI, собирающий имя по
+	// первому увиденному сегменту, читает подменное.
+	{"hostfake-split", `{"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"fragment","params":{"proto":"tcp","at":"before_sni","order":"forward"},"left":{"kind":"send"},"right":{"kind":"fragment","params":{"proto":"tcp","at":"after_sni","order":"forward"},"left":{"kind":"duplicate","left":{"kind":"tamper","params":{"field":"tcp_seq","mode":"add","value":4294957296},"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","match_length":true,"clone_sni":"www.google.com"},"left":{"kind":"send"}}},"right":{"kind":"send"}},"right":{"kind":"send"}}}}]}`},
+	// split-sni-ext-disorder — разрез ровно перед расширением server_name,
+	// хвост с именем уходит первым.
+	{"split-sni-ext-disorder", `{"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"fragment","params":{"proto":"tcp","at":"sni_ext","order":"reverse"},"left":{"kind":"send"},"right":{"kind":"send"}}}]}`},
+	// fake-autottl-split-sld — фейк-клон с TTL, посчитанным по измеренному
+	// числу переходов (умирает за DPI, но до сервера), плюс разрез на байт
+	// позже середины домена второго уровня.
+	{"fake-autottl-split-sld", `{"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"duplicate","left":{"kind":"tamper","params":{"field":"ipv4_ttl","mode":"auto_ttl","value":1},"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","preset":"tls_clone"},"left":{"kind":"send"}}},"right":{"kind":"fragment","params":{"proto":"tcp","at":"inside_sld","at_shift":1,"order":"forward"},"left":{"kind":"send"},"right":{"kind":"send"}}}}]}`},
 }
 
 // starterCandidates разбирает встроенный портфель. Ошибка разбора — дефект
