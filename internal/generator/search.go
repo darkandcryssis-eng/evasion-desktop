@@ -62,6 +62,16 @@ type SearchParams struct {
 	// идёт мимо возможностей). Если засева меньше популяции, остаток добирается
 	// случайными особями.
 	Seeds []*strategy.Strategy
+
+	// FitnessCache — сколько уже измеренных стратегий помнить между
+	// поколениями; 0 выключает память.
+	//
+	// В пределах поколения повторы отсеиваются всегда. Память между
+	// поколениями экономит живые пробы: мутация и скрещивание то и дело
+	// заново выводят стратегию, измеренную несколько поколений назад, и мерить
+	// её ещё раз — это минуты сети ради уже известного ответа. Цена — шумная
+	// оценка не уточняется повтором, поэтому память включается явно.
+	FitnessCache int
 }
 
 // validate проверяет согласованность параметров.
@@ -79,6 +89,8 @@ func (p SearchParams) validate() error {
 		return fmt.Errorf("generator: размер турнира %d меньше одного", p.TournamentK)
 	case p.Generations < 0:
 		return fmt.Errorf("generator: число поколений %d отрицательно", p.Generations)
+	case p.FitnessCache < 0:
+		return fmt.Errorf("generator: размер памяти оценок %d отрицателен", p.FitnessCache)
 	}
 	return nil
 }
@@ -90,6 +102,11 @@ type Searcher struct {
 	gen  *Generator
 	eval Evaluator
 	p    SearchParams
+
+	// cache — измеренные стратегии по идентификатору (при FitnessCache > 0).
+	cache map[string]float64
+	// evaluations — сколько раз вызван оценщик; виден тестам и отчётам.
+	evaluations int
 }
 
 // NewSearcher собирает поиск.
@@ -103,7 +120,46 @@ func NewSearcher(gen *Generator, eval Evaluator, p SearchParams) (*Searcher, err
 	if err := p.validate(); err != nil {
 		return nil, err
 	}
-	return &Searcher{gen: gen, eval: eval, p: p}, nil
+	s := &Searcher{gen: gen, eval: eval, p: p}
+	if p.FitnessCache > 0 {
+		s.cache = make(map[string]float64, p.FitnessCache)
+	}
+	return s, nil
+}
+
+// Evaluations сообщает, сколько раз поиск вызвал оценщик.
+func (s *Searcher) Evaluations() int { return s.evaluations }
+
+// fitness оценивает стратегию, беря ответ из памяти, если он там есть.
+func (s *Searcher) fitness(ctx context.Context, st *strategy.Strategy) (float64, error) {
+	id := st.ID.String()
+	if s.cache != nil {
+		if fit, ok := s.cache[id]; ok {
+			return fit, nil
+		}
+	}
+	fit, err := s.eval.Fitness(ctx, st)
+	if err != nil {
+		return 0, err
+	}
+	s.evaluations++
+	if s.cache != nil {
+		if len(s.cache) >= s.p.FitnessCache {
+			// Память переполнена — забываем четверть произвольных записей.
+			// Порядок обхода карты случаен, но выбор жертв не влияет на
+			// результат поиска: забытая стратегия будет просто измерена снова.
+			drop := s.p.FitnessCache/4 + 1
+			for k := range s.cache {
+				delete(s.cache, k)
+				drop--
+				if drop == 0 {
+					break
+				}
+			}
+		}
+		s.cache[id] = fit
+	}
+	return fit, nil
 }
 
 // Run ведёт поиск до исчерпания бюджета поколений или отмены контекста (5.6) и
@@ -162,7 +218,7 @@ func (s *Searcher) seed(ctx context.Context) ([]Individual, error) {
 		if seen[id] {
 			return nil
 		}
-		fit, err := s.eval.Fitness(ctx, st)
+		fit, err := s.fitness(ctx, st)
 		if err != nil {
 			return err
 		}
@@ -256,16 +312,21 @@ func (s *Searcher) evolve(ctx context.Context, parents []Individual) ([]Individu
 		if ctx.Err() != nil {
 			return next, ctx.Err()
 		}
-		child, err := s.breed(parents)
+		child, origin, err := s.breed(parents)
 		if err != nil {
 			return next, err
 		}
 		if seen[child.ID.String()] {
 			continue // дубликат не добавляем: разнообразие важнее заполнения впритык
 		}
-		fit, err := s.eval.Fitness(ctx, child)
+		fit, err := s.fitness(ctx, child)
 		if err != nil {
 			return next, err
+		}
+		if origin.mutated {
+			// Исход возвращается генератору: так он учится, какие виды
+			// мутаций на этой сети двигают поиск.
+			s.gen.RewardMutation(origin.op, fit > origin.parentFitness)
 		}
 		seen[child.ID.String()] = true
 		next = append(next, Individual{Strategy: child, Fitness: fit})
@@ -286,14 +347,24 @@ func (s *Searcher) evolve(ctx context.Context, parents []Individual) ([]Individu
 
 // breed порождает одного потомка: скрещиванием двух отобранных родителей или
 // мутацией копии одного.
-func (s *Searcher) breed(parents []Individual) (*strategy.Strategy, error) {
+func (s *Searcher) breed(parents []Individual) (*strategy.Strategy, breedOrigin, error) {
 	if s.gen.rng.Float64() < s.p.CrossoverRate {
 		a := s.tournament(parents)
 		b := s.tournament(parents)
-		return s.gen.Crossover(a.Strategy, b.Strategy)
+		child, err := s.gen.Crossover(a.Strategy, b.Strategy)
+		return child, breedOrigin{}, err
 	}
 	a := s.tournament(parents)
-	return s.gen.Mutate(a.Strategy)
+	child, op, err := s.gen.MutateOp(a.Strategy)
+	return child, breedOrigin{mutated: true, op: op, parentFitness: a.Fitness}, err
+}
+
+// breedOrigin — откуда взялся потомок: нужен, чтобы вернуть генератору исход
+// мутации.
+type breedOrigin struct {
+	mutated       bool
+	op            MutationOp
+	parentFitness float64
 }
 
 // tournament выбирает родителя турниром: берёт TournamentK случайных особей и

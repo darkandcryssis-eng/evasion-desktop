@@ -33,8 +33,11 @@ const (
 	searchEliteDefault       = 2
 	searchTournamentDefault  = 3
 	searchCrossoverDefault   = 0.6
-	searchProbesDefault      = 4
-	searchTopDefault         = 5
+	// searchFitnessCacheDefault — сколько измеренных стратегий поиск помнит между
+	// поколениями: повторно выведенную стратегию не меряем живыми пробами снова.
+	searchFitnessCacheDefault = 1024
+	searchProbesDefault       = 4
+	searchTopDefault          = 5
 	// searchProbeTimeout — таймаут пробы поиска. Короче, чем у автопилота (5 с):
 	// при поиске большинство проб — к заблокированной цели или неприменимого
 	// кандидата, и они висят ровно до таймаута, съедая время. Успешное
@@ -218,6 +221,7 @@ func searchCommand(ctx context.Context, args []string) error {
 		TournamentK:   searchTournamentDefault,
 		Generations:   *generations,
 		Seeds:         seeds,
+		FitnessCache:  searchFitnessCacheDefault,
 	})
 	if err != nil {
 		return err
