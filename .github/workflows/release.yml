@@ -104,7 +104,7 @@ jobs:
         working-directory: ui
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-        run: go run ./cmd/sign-update build/bin/Evasion.exe
+        run: go run ./cmd/sign-update -tag "v$VERSION" build/bin/Evasion.exe
 
       # Ручной запуск с другой ветки — тестовая сборка: релиз не публикуется,
       # Evasion.exe выкладывается файлом этого запуска (Actions → запуск → Artifacts).

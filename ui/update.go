@@ -302,16 +302,12 @@ func (u *updater) fetchSignature(ctx context.Context, tag string) ([]byte, error
 	return sig, nil
 }
 
-func verifyUpdateSignature(publicKey, file string, sig []byte) error {
+func verifyUpdateSignature(publicKey, tag, digest string, sig []byte) error {
 	key, err := hex.DecodeString(publicKey)
 	if err != nil || len(key) != ed25519.PublicKeySize {
 		return errors.New("неверный публичный ключ обновлений")
 	}
-	body, err := os.ReadFile(file)
-	if err != nil {
-		return err
-	}
-	if !ed25519.Verify(key, body, sig) {
+	if !ed25519.Verify(key, updatesign.Message(tag, digest), sig) {
 		return errors.New("подпись обновления недействительна")
 	}
 	return nil
@@ -382,11 +378,13 @@ func (u *updater) download(ctx context.Context, tag, dst string) error {
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if err == nil && hex.EncodeToString(sum.Sum(nil)) != want {
-		err = errors.New("скачанный файл повреждён: контрольная сумма не совпала")
-	}
 	if err == nil {
-		err = verifyUpdateSignature(u.publicKey, dst, sig)
+		digest := hex.EncodeToString(sum.Sum(nil))
+		if digest != want {
+			err = errors.New("скачанный файл повреждён: контрольная сумма не совпала")
+		} else {
+			err = verifyUpdateSignature(u.publicKey, tag, digest, sig)
+		}
 	}
 	if err != nil {
 		_ = os.Remove(dst)

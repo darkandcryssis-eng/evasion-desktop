@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/fitting-1c/evasion-ui/internal/updatesign"
 )
 
 func TestVersionNewer(t *testing.T) {
@@ -39,9 +41,14 @@ func TestVersionNewer(t *testing.T) {
 
 var testUpdateKey = ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
 
+func signTestUpdate(key ed25519.PrivateKey, tag string, body []byte) []byte {
+	sum := sha256.Sum256(body)
+	return ed25519.Sign(key, updatesign.Message(tag, hex.EncodeToString(sum[:])))
+}
+
 func releaseServer(t *testing.T, tag string, body []byte, sum string) *httptest.Server {
 	t.Helper()
-	return releaseServerWithSignature(t, tag, body, sum, ed25519.Sign(testUpdateKey, body))
+	return releaseServerWithSignature(t, tag, body, sum, signTestUpdate(testUpdateKey, tag, body))
 }
 
 func releaseServerWithSignature(t *testing.T, tag string, body []byte, sum string, sig []byte) *httptest.Server {
@@ -142,6 +149,7 @@ func TestUpdateInstallRejectsBadChecksum(t *testing.T) {
 }
 
 func TestUpdateInstallRejectsUntrustedSignature(t *testing.T) {
+	const tag = "v0.1.2"
 	body := []byte("replacement with a matching checksum")
 	sum := sha256.Sum256(body)
 	wrongSeed := [ed25519.SeedSize]byte{1}
@@ -152,11 +160,12 @@ func TestUpdateInstallRejectsUntrustedSignature(t *testing.T) {
 	}{
 		{"missing", nil, "404"},
 		{"oversized", make([]byte, ed25519.SignatureSize+1), "неверный размер подписи"},
-		{"different asset", ed25519.Sign(testUpdateKey, []byte("another build")), "подпись обновления недействительна"},
-		{"wrong key", ed25519.Sign(ed25519.NewKeyFromSeed(wrongSeed[:]), body), "подпись обновления недействительна"},
+		{"different asset", signTestUpdate(testUpdateKey, tag, []byte("another build")), "подпись обновления недействительна"},
+		{"wrong key", signTestUpdate(ed25519.NewKeyFromSeed(wrongSeed[:]), tag, body), "подпись обновления недействительна"},
+		{"older tag", signTestUpdate(testUpdateKey, "v0.1.0", body), "подпись обновления недействительна"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := releaseServerWithSignature(t, "v0.1.2", body, hex.EncodeToString(sum[:]), tc.sig)
+			srv := releaseServerWithSignature(t, tag, body, hex.EncodeToString(sum[:]), tc.sig)
 			exe := filepath.Join(t.TempDir(), "Evasion.exe")
 			if err := os.WriteFile(exe, []byte("old build"), 0o755); err != nil {
 				t.Fatal(err)
