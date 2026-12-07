@@ -99,6 +99,13 @@ jobs:
           sha256sum Evasion.exe > Evasion.exe.sha256
           cat Evasion.exe.sha256
 
+      - name: Sign Evasion.exe
+        if: github.ref == 'refs/heads/main'
+        working-directory: ui
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: go run ./cmd/sign-update -tag "v$VERSION" build/bin/Evasion.exe
+
       # Ручной запуск с другой ветки — тестовая сборка: релиз не публикуется,
       # Evasion.exe выкладывается файлом этого запуска (Actions → запуск → Artifacts).
       - name: Upload test build
@@ -127,7 +134,7 @@ jobs:
             title=$(grep -m1 '^## ' CHANGELOG.md | sed 's/^## *//')
             notes=(--notes-file "$RUNNER_TEMP/notes.md")
           fi
-          gh release create "v$VERSION" ui/build/bin/Evasion.exe ui/build/bin/Evasion.exe.sha256 \
+          gh release create "v$VERSION" ui/build/bin/Evasion.exe ui/build/bin/Evasion.exe.sha256 ui/build/bin/Evasion.exe.sig \
             --target "$GITHUB_SHA" --title "Evasion $VERSION${title:+ — $title}" "${notes[@]}" --generate-notes --latest
 
   # Сборка для macOS добавляется к уже опубликованному релизу: её сбой не

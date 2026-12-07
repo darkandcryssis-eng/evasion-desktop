@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -20,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/fitting-1c/evasion-ui/internal/updatesign"
 )
 
 // appVersion задаёт сборка релиза: -ldflags "-X main.appVersion=0.1.7".
@@ -31,6 +34,8 @@ var updateFirstCheck = 10 * time.Second
 // updateReleases — страница релизов; проверочная сборка может подменить её
 // через -X main.updateReleases=... и обновляться с тестового сервера.
 var updateReleases = "https://github.com/darkandcryssis-eng/evasion-desktop/releases"
+
+var updatePublicKey = updatesign.ReleasePublicKey
 
 const (
 	updateAsset           = "Evasion.exe"
@@ -61,22 +66,24 @@ type UpdateState struct {
 // пользователя. Версию берёт из адреса, на который ведёт releases/latest:
 // у этого запроса нет лимита, в отличие от api.github.com.
 type updater struct {
-	mu       sync.Mutex
-	state    UpdateState
-	releases string
-	client   *http.Client
-	exePath  func() (string, error)
-	launch   func(exe string, args ...string) error
-	announce func(latest string) // найдена новая версия: показать уведомление
+	mu        sync.Mutex
+	state     UpdateState
+	releases  string
+	publicKey string
+	client    *http.Client
+	exePath   func() (string, error)
+	launch    func(exe string, args ...string) error
+	announce  func(latest string) // найдена новая версия: показать уведомление
 }
 
 func newUpdater() *updater {
 	return &updater{
-		state:    UpdateState{Current: appVersion},
-		releases: updateReleases,
-		client:   &http.Client{CheckRedirect: checkUpdateRedirect},
-		exePath:  currentExecutable,
-		launch:   launchUpdatedCopy,
+		state:     UpdateState{Current: appVersion},
+		releases:  updateReleases,
+		publicKey: updatePublicKey,
+		client:    &http.Client{CheckRedirect: checkUpdateRedirect},
+		exePath:   currentExecutable,
+		launch:    launchUpdatedCopy,
 	}
 }
 
@@ -270,11 +277,51 @@ func (u *updater) expectedSum(ctx context.Context, tag string) (string, error) {
 	return strings.ToLower(fields[0]), nil
 }
 
-// download пишет Evasion.exe релиза в dst и сверяет SHA-256 с файлом релиза.
+func (u *updater) fetchSignature(ctx context.Context, tag string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.releases+"/download/"+tag+"/"+updateAsset+".sig", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := u.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("подпись обновления: GitHub ответил %s", resp.Status)
+	}
+	sig, err := io.ReadAll(io.LimitReader(resp.Body, ed25519.SignatureSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(sig) != ed25519.SignatureSize {
+		return nil, errors.New("неверный размер подписи обновления")
+	}
+	return sig, nil
+}
+
+func verifyUpdateSignature(publicKey, tag, digest string, sig []byte) error {
+	key, err := hex.DecodeString(publicKey)
+	if err != nil || len(key) != ed25519.PublicKeySize {
+		return errors.New("неверный публичный ключ обновлений")
+	}
+	if !ed25519.Verify(key, updatesign.Message(tag, digest), sig) {
+		return errors.New("подпись обновления недействительна")
+	}
+	return nil
+}
+
+// download пишет Evasion.exe релиза в dst, проверяет SHA-256 и подпись.
 func (u *updater) download(ctx context.Context, tag, dst string) error {
 	ctx, cancel := context.WithTimeout(ctx, updateDownloadTimeout)
 	defer cancel()
 	want, err := u.expectedSum(ctx, tag)
+	if err != nil {
+		return err
+	}
+	sig, err := u.fetchSignature(ctx, tag)
 	if err != nil {
 		return err
 	}
@@ -331,8 +378,13 @@ func (u *updater) download(ctx context.Context, tag, dst string) error {
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if err == nil && hex.EncodeToString(sum.Sum(nil)) != want {
-		err = errors.New("скачанный файл повреждён: контрольная сумма не совпала")
+	if err == nil {
+		digest := hex.EncodeToString(sum.Sum(nil))
+		if digest != want {
+			err = errors.New("скачанный файл повреждён: контрольная сумма не совпала")
+		} else {
+			err = verifyUpdateSignature(u.publicKey, tag, digest, sig)
+		}
 	}
 	if err != nil {
 		_ = os.Remove(dst)
