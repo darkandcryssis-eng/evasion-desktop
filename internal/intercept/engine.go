@@ -19,6 +19,7 @@ import (
 	"github.com/fitting-1c/evasion/internal/desync"
 	"github.com/fitting-1c/evasion/internal/executor"
 	"github.com/fitting-1c/evasion/internal/flow"
+	"github.com/fitting-1c/evasion/internal/hops"
 	"github.com/fitting-1c/evasion/internal/packet"
 	"github.com/fitting-1c/evasion/internal/packetexec"
 	"github.com/fitting-1c/evasion/internal/proxy"
@@ -66,6 +67,10 @@ type Options struct {
 	// не меняет. Вешается только на продуктовый путь: трафик песочницы
 	// синтетический и к признаку QUIC-only отношения не имеет.
 	OnClientHello func(sni string)
+	// Names — кэш «IP → имя»: ClientHello с SNI пополняют его, ClientHello без
+	// SNI получают имя, под которым на тот же адрес ходили раньше. nil —
+	// без кэша.
+	Names *hops.Names
 	// OnPassive — необязательный приёмник пассивных наблюдений срыва (5.10):
 	// вызывается при повторной отправке ClientHello на уже решённом потоке.
 	// Повтор означает, что первая попытка осталась без ответа, — бесплатный
@@ -157,6 +162,7 @@ type Engine struct {
 	log                   *slog.Logger
 	now                   func() time.Time
 	onCH                  func(sni string)
+	names                 *hops.Names
 	onPsv                 func(PassiveEvent)
 	onStall               func(sni string, desynced bool)
 	plainFlows            map[desyncKey]string
@@ -314,6 +320,7 @@ func New(opts Options) (*Engine, error) {
 		log:                   opts.Logger,
 		now:                   opts.Now,
 		onCH:                  opts.OnClientHello,
+		names:                 opts.Names,
 		onPsv:                 opts.OnPassive,
 		onStall:               opts.OnStall,
 		obs:                   opts.Observer,
@@ -1008,6 +1015,8 @@ func strategyCutsSLD(s *strategy.Strategy) bool {
 }
 
 func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []byte, cuts []core.CutPoint, baseSeq uint32, sni string, localPort uint16, flowID uint64, assembled bool, segmentLimit int, fallback func()) (forwardRaw bool) {
+	sni = e.resolveName(tmpl, sni)
+
 	// Наблюдатель QUIC-only: факт TCP ClientHello по имени — признак того, что
 	// приложение на TCP работает (откат после блокировки QUIC состоялся).
 	// Зовётся ВСЕГДА, до выбора стратегии: трекер сам игнорирует имена, к
@@ -1163,6 +1172,28 @@ func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []
 
 	err, sent := execute(ctx)
 	return finish(err, sent)
+}
+
+// resolveName пополняет кэш имён по SNI и подставляет имя из кэша, если в
+// ClientHello имени нет.
+func (e *Engine) resolveName(tmpl capture.Packet, sni string) string {
+	if e.names == nil {
+		return sni
+	}
+	key, ok := desyncKeyForPacket(tmpl)
+	if !ok {
+		return sni
+	}
+	addr := key.remote.Addr()
+	if sni != "" {
+		e.names.Observe(addr, sni)
+		return sni
+	}
+	if name, ok := e.names.Name(addr); ok {
+		e.log.Debug("ClientHello без SNI, имя взято по адресу", "addr", addr, "sni", name)
+		return name
+	}
+	return sni
 }
 
 func (e *Engine) rememberDesync(tmpl capture.Packet, sni string, strategyID core.StrategyID, localPort uint16) {

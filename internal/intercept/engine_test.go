@@ -17,6 +17,7 @@ import (
 	"github.com/fitting-1c/evasion/internal/core"
 	"github.com/fitting-1c/evasion/internal/executor"
 	"github.com/fitting-1c/evasion/internal/flow"
+	"github.com/fitting-1c/evasion/internal/hops"
 	"github.com/fitting-1c/evasion/internal/packet"
 	"github.com/fitting-1c/evasion/internal/packetexec"
 	"github.com/fitting-1c/evasion/internal/proxy"
@@ -1054,6 +1055,44 @@ func TestOnInboundRSTReportsFreshDesyncOnce(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNoSNIHelloUsesCachedName(t *testing.T) {
+	provider := &recordingProvider{}
+	calls := 0
+	engine, err := New(Options{
+		Source:   capture.NewSyntheticSource(),
+		Sink:     &capture.SyntheticSink{},
+		Flows:    flow.NewTable(16, time.Minute, testDetector),
+		Provider: provider,
+		Exec:     packetexec.New(),
+		Names:    hops.NewNames(16, time.Minute),
+		Parse: func([]byte) (string, []core.CutPoint, bool) {
+			calls++
+			if calls == 1 {
+				return "youtube.com", nil, true
+			}
+			return "", nil, true
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := packetV4(t, helloPayload, core.DirectionOutbound)
+	for range 2 {
+		sni, cuts, _ := engine.parse(helloPayload)
+		engine.execDesync(context.Background(), tmpl, helloPayload, cuts, baseSeq, sni, 50000, 1, false, 0, func() {})
+	}
+	if len(provider.snis) != 2 || provider.snis[1] != "youtube.com" {
+		t.Fatalf("SNI при выборе стратегии: %q", provider.snis)
+	}
+}
+
+type recordingProvider struct{ snis []string }
+
+func (p *recordingProvider) Select(m proxy.ConnMeta) proxy.Selection {
+	p.snis = append(p.snis, m.SNI)
+	return proxy.Selection{}
 }
 
 func TestOnInboundRSTFeedsPassiveReset(t *testing.T) {
