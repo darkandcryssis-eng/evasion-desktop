@@ -148,6 +148,18 @@ func (g *Generator) allowedInternalKinds() []core.ActionKind {
 			if g.caps.Has(core.CapTCPOverlap) {
 				out = append(out, k)
 			}
+		case core.ActionMD5Sig:
+			// Опция MD5 делает сегмент фейком для сервера (RFC 2385: без
+			// согласованного ключа он отбрасывается), а DPI её не проверяет.
+			if g.caps.Has(core.CapMD5Sig) {
+				out = append(out, k)
+			}
+		case core.ActionIPv6Ext:
+			// Заголовок расширения IPv6 есть только у IPv6: на IPv4-трафике
+			// узел заведомо неисполним.
+			if g.caps.Has(core.CapIPv6ExtHeader) && g.ipVersion != 4 {
+				out = append(out, k)
+			}
 		}
 	}
 	return out
@@ -236,8 +248,11 @@ func (g *Generator) randomAction(depthBudget int) *strategy.Action {
 			Kind:   core.ActionTCPOverlap,
 			Params: g.randomTCPOverlapParams(),
 		}
+	case core.ActionMD5Sig, core.ActionIPv6Ext:
+		// Однодетные метки: помечают всё, что отправит поддерево, фейком.
+		return &strategy.Action{Kind: kind, Left: g.randomAction(depthBudget - 1)}
 	default:
-		// Недостижимо: internalKinds содержит только три вида выше.
+		// Недостижимо: internalKinds содержит только виды выше.
 		return g.randomLeaf()
 	}
 }
@@ -249,79 +264,6 @@ func (g *Generator) randomLeaf() *strategy.Action {
 		return &strategy.Action{Kind: core.ActionDrop}
 	}
 	return &strategy.Action{Kind: core.ActionSend}
-}
-
-// randomTamperParams собирает валидные параметры правки: поле из разрешённых,
-// режим и значение — по правилам поля.
-func (g *Generator) randomTamperParams() *strategy.TamperParams {
-	f := g.tamperFields[g.rng.IntN(len(g.tamperFields))]
-	if f.IsPayload() {
-		// Тело правится только подменой на фейк заданной длины.
-		return &strategy.TamperParams{
-			Field:  f,
-			Mode:   strategy.TamperReplace,
-			Length: 1 + g.rng.IntN(g.fakeLenCap()),
-		}
-	}
-	switch g.rng.IntN(3) {
-	case 0:
-		// Замена константой в пределах ширины поля.
-		p := &strategy.TamperParams{Field: f, Mode: strategy.TamperReplace}
-		if max, ok := f.MaxValue(); ok {
-			p.Value = g.boundedValue(max)
-		}
-		return p
-	case 1:
-		// Прибавление небольшой знаковой дельты (трактуется по модулю ширины).
-		return &strategy.TamperParams{Field: f, Mode: strategy.TamperAdd, Value: uint64(1 + g.rng.IntN(8))}
-	default:
-		// Порча: значение не используется.
-		return &strategy.TamperParams{Field: f, Mode: strategy.TamperCorrupt}
-	}
-}
-
-// randomTCPOverlapParams выбирает cover-пресет для tcp_overlap из набора
-// пресетов фиксированного размера (CoverPresetNames). Перебираются только
-// они, а не все пресеты фейка: механика overlap завязана на единую длину
-// cover'а, и пресет переменного размера сломал бы расчёт смещения. Разные
-// имена дают разный SNI прикрытия — именно это и есть полезная степень
-// свободы для поиска.
-func (g *Generator) randomTCPOverlapParams() *strategy.TCPOverlapParams {
-	names := strategy.CoverPresetNames()
-	return &strategy.TCPOverlapParams{Preset: names[g.rng.IntN(len(names))]}
-}
-
-// randomFragmentParams собирает валидные параметры разреза: ровно один способ
-// задания места (вид точки или смещение), допустимые уровень и порядок.
-func (g *Generator) randomFragmentParams() *strategy.FragmentParams {
-	p := &strategy.FragmentParams{Proto: g.randomFragProto(), Order: g.randomFragOrder()}
-	// Место разреза — ровно одно из двух (строгое требование validate).
-	cuts := core.CutKinds()
-	if len(cuts) > 0 && g.rng.Float64() < pCutByKind {
-		p.At = cuts[g.rng.IntN(len(cuts))]
-	} else {
-		// Смещение от 1: ноль означал бы «не задано» и отвергался бы валидацией.
-		p.Offset = 1 + g.rng.IntN(g.offsetCap())
-	}
-	return p
-}
-
-// randomFragProto выбирает уровень фрагментации из доступных возможностями.
-// Предпочитает TCP (этап 1 всегда его умеет); IP берёт, только если TCP нет.
-func (g *Generator) randomFragProto() strategy.FragProto {
-	if g.caps.Has(core.CapFragmentTCP) {
-		return strategy.FragTCP
-	}
-	return strategy.FragIP
-}
-
-// randomFragOrder выбирает порядок отправки: обратный только если исполнитель
-// умеет переупорядочивать (4.7).
-func (g *Generator) randomFragOrder() strategy.FragOrder {
-	if g.caps.Has(core.CapReorder) && g.rng.Float64() < 0.5 {
-		return strategy.FragReverse
-	}
-	return strategy.FragForward
 }
 
 // finalize валидирует стратегию, проверяет её исполнимость при возможностях и
@@ -339,34 +281,4 @@ func (g *Generator) finalize(s *strategy.Strategy) (*strategy.Strategy, bool) {
 	}
 	s.ID = id
 	return s, true
-}
-
-// fakeLenCap — верхняя граница длины фейка тела: не больше предела и не
-// абсурдно большая (типичный ClientHello — сотни байт).
-func (g *Generator) fakeLenCap() int {
-	const typical = 512
-	if g.limits.MaxFakePayload < typical {
-		return g.limits.MaxFakePayload
-	}
-	return typical
-}
-
-// offsetCap — верхняя граница числового смещения разреза: небольшая, чтобы
-// разрез попадал в начало сообщения, где и лежат значимые границы.
-func (g *Generator) offsetCap() int {
-	const typical = 256
-	if g.limits.MaxFragmentOffset < typical {
-		return g.limits.MaxFragmentOffset
-	}
-	return typical
-}
-
-// boundedValue возвращает случайное значение в [0, max], не раздувая его до
-// полной ширины широких полей (для seq/ack полная ширина не нужна поиску).
-func (g *Generator) boundedValue(max uint64) uint64 {
-	const cap64 = 1 << 16
-	if max > cap64 {
-		max = cap64
-	}
-	return g.rng.Uint64N(max + 1)
 }
