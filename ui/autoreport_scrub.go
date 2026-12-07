@@ -96,10 +96,14 @@ func scrubReportText(s string, limit int) string {
 }
 
 var (
-	stackGoroutineRe = regexp.MustCompile(`^goroutine \d+ \[[^\]]{1,80}\]:$`)
+	stackGoroutineRe = regexp.MustCompile(`^goroutine \d+( gp=0x[0-9a-f]+ m=(\d+ mp=0x[0-9a-f]+|nil))? \[[^\]]{1,80}\]:$`)
+	// Исключение Windows (обычно в системной DLL или WebView2): Go печатает
+	// его без строки panic/fatal error.
+	stackExceptionRe = regexp.MustCompile(`^Exception 0x[0-9a-f]+ 0x[0-9a-f]+ 0x[0-9a-f]+ 0x[0-9a-f]+$`)
+	stackPCRe        = regexp.MustCompile(`^PC=0x[0-9a-f]+$`)
 	stackFuncRe      = regexp.MustCompile(`^([A-Za-z0-9_./*()\[\]{},:~-]{1,300})\([^()]*\)$`)
 	stackCreatedRe   = regexp.MustCompile(`^created by [A-Za-z0-9_./*()\[\]{},:~-]{1,300}( in goroutine \d+)?$`)
-	stackFileRe      = regexp.MustCompile(`^(\S{1,400}\.(go|s)):(\d{1,7})( \+0x[0-9a-f]+)?$`)
+	stackFileRe      = regexp.MustCompile(`^(\S{1,400}\.(go|s)):(\d{1,7})( \+0x[0-9a-f]+)?( fp=0x[0-9a-f]+ sp=0x[0-9a-f]+ pc=0x[0-9a-f]+)?$`)
 )
 
 const maxReportStack = 16 << 10
@@ -118,7 +122,9 @@ func scrubStack(s string) string {
 			continue
 		case strings.HasPrefix(line, "panic:") || strings.HasPrefix(line, "fatal error:"):
 			keep = scrubReportText(line, 300)
-		case stackGoroutineRe.MatchString(line), stackCreatedRe.MatchString(line):
+		case stackGoroutineRe.MatchString(line), stackCreatedRe.MatchString(line),
+			stackExceptionRe.MatchString(line), stackPCRe.MatchString(line),
+			line == "signal arrived during external code execution":
 			keep = line
 		case stackFileRe.MatchString(line):
 			m := stackFileRe.FindStringSubmatch(line)
@@ -154,7 +160,7 @@ func trimStackPath(p string) string {
 func panicStack(lines []string) string {
 	for i, l := range lines {
 		t := strings.TrimSpace(l)
-		if strings.HasPrefix(t, "panic:") || strings.HasPrefix(t, "fatal error:") {
+		if strings.HasPrefix(t, "panic:") || strings.HasPrefix(t, "fatal error:") || stackExceptionRe.MatchString(t) {
 			return strings.Join(lines[i:], "\n")
 		}
 	}
@@ -166,11 +172,16 @@ var reportDigitsRe = regexp.MustCompile(`\d+|0x[0-9a-f]+`)
 // reportFingerprint — для локального антиспама: одна и та же ошибка не
 // отправляется чаще раза в autoReportRepeat.
 func reportFingerprint(kind, summary, stack string) string {
+	if stackExceptionRe.MatchString(summary) {
+		summary = strings.Join(strings.Fields(summary)[:2], " ")
+	}
 	sig := kind + "\n" + reportDigitsRe.ReplaceAllString(summary, "N")
 	if stack != "" {
 		n := 0
 		for _, l := range strings.Split(stack, "\n") {
-			if strings.HasPrefix(l, "panic:") || strings.HasPrefix(l, "fatal error:") || (strings.HasSuffix(l, "(...)") && n < 5) {
+			if stackExceptionRe.MatchString(l) {
+				sig += "\n" + strings.Join(strings.Fields(l)[:2], " ")
+			} else if strings.HasPrefix(l, "panic:") || strings.HasPrefix(l, "fatal error:") || (strings.HasSuffix(l, "(...)") && n < 5) {
 				sig += "\n" + reportDigitsRe.ReplaceAllString(l, "N")
 				n++
 			}

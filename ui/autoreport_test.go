@@ -204,3 +204,45 @@ func TestScrubStack(t *testing.T) {
 		t.Fatal("без паники стека нет")
 	}
 }
+
+func TestScrubWindowsException(t *testing.T) {
+	crash := "Exception 0xc0000005 0x0 0x18 0x7ffb1c2d3e4f\nPC=0x7ffb1c2d3e4f\n\n" +
+		"syscall.SyscallN(0x7ffb1c2d0000, {0xc000123456, 0x3, 0x3})\n" +
+		"\t/usr/local/go/src/runtime/syscall_windows.go:519 +0xd8 fp=0xc00012fe10 sp=0xc00012fd88 pc=0x7ff6a1234567\n" +
+		"main.trayCall(0xc000010000, {0x1, 0x2}, {0xc000123456, 0x3, 0x3})\n" +
+		"\tC:/Users/Ivan/src/evasion/ui/tray_popup_windows.go:94 +0x7d fp=0xc00012fe80 sp=0xc00012fe10 pc=0x7ff6a1239abc\n" +
+		"goroutine 1 gp=0xc000002380 m=0 mp=0x7ff6a1b2c3d0 [syscall, locked to thread]:\n" +
+		"rax     0x0\nrip     0x7ffb1c2d3e4f\n"
+	stack := panicStack(strings.Split(crash, "\n"))
+	got := scrubStack(stack)
+	want := "Exception 0xc0000005 0x0 0x18 0x7ffb1c2d3e4f\nPC=0x7ffb1c2d3e4f\nsyscall.SyscallN(...)\n\truntime/syscall_windows.go:519\nmain.trayCall(...)\n\tevasion/ui/tray_popup_windows.go:94\ngoroutine 1 gp=0xc000002380 m=0 mp=0x7ff6a1b2c3d0 [syscall, locked to thread]:"
+	if got != want {
+		t.Fatalf("стек:\n%s\nожидалось:\n%s", got, want)
+	}
+	if a, b := reportFingerprint(reportKindAppCrash, "", got), reportFingerprint(reportKindAppCrash, "", strings.Replace(got, "0xc0000005", "0xc0000374", 1)); a == b {
+		t.Fatal("разные коды исключения дают один отпечаток")
+	}
+	summary := firstLine(got)
+	if reportFingerprint(reportKindEngineCrash, summary, got) != reportFingerprint(reportKindEngineCrash, strings.ReplaceAll(summary, "7ffb1c2d3e4f", "7ffa0b0c0d0e"), got) {
+		t.Fatal("адрес исключения меняет отпечаток")
+	}
+}
+
+func TestTakeCrashSkipsOlder(t *testing.T) {
+	r, _ := newTestReporter(t)
+	dir := t.TempDir()
+	older, newer := filepath.Join(dir, "crash.previous.log"), filepath.Join(dir, "stderr.previous.log")
+	for _, p := range []string{older, newer} {
+		if err := os.WriteFile(p, []byte("panic: boom\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := r.now().Add(-time.Hour)
+	_ = os.Chtimes(older, at, at)
+	if r.takeCrash(newer) == "" {
+		t.Fatal("новое падение не прочитано")
+	}
+	if r.takeCrash(older) != "" {
+		t.Fatal("старое падение отправлено повторно")
+	}
+}

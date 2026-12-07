@@ -441,3 +441,13 @@ func TestScrub(t *testing.T) {
 		t.Fatal("allowedHost: неверная граница домена")
 	}
 }
+
+func TestScrubStackWindowsException(t *testing.T) {
+	in := "Exception 0xc0000005 0x0 0x18 0x7ffb1c2d3e4f\nPC=0x7ffb1c2d3e4f\nsignal arrived during external code execution\n" +
+		"main.trayCall(0xc000010000)\n\tC:/Users/Ivan/src/evasion/ui/tray_popup_windows.go:94 +0x7d fp=0xc00012fe80 sp=0xc00012fe10 pc=0x7ff6a1239abc\n" +
+		"goroutine 1 gp=0xc000002380 m=nil [syscall]:\nrax     0x0\n"
+	want := "Exception 0xc0000005 0x0 0x18 0x7ffb1c2d3e4f\nPC=0x7ffb1c2d3e4f\nsignal arrived during external code execution\nmain.trayCall(...)\n\tevasion/ui/tray_popup_windows.go:94\ngoroutine 1 gp=0xc000002380 m=nil [syscall]:"
+	if got := scrubStack(in); got != want {
+		t.Fatalf("стек:\n%s\nожидалось:\n%s", got, want)
+	}
+}

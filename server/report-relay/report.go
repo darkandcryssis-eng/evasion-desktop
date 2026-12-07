@@ -260,10 +260,12 @@ func scrub(s string, limit int) string {
 }
 
 var (
-	goroutineRe = regexp.MustCompile(`^goroutine \d+ \[[^\]]{1,80}\]:$`)
+	goroutineRe = regexp.MustCompile(`^goroutine \d+( gp=0x[0-9a-f]+ m=(\d+ mp=0x[0-9a-f]+|nil))? \[[^\]]{1,80}\]:$`)
+	exceptionRe = regexp.MustCompile(`^Exception 0x[0-9a-f]+ 0x[0-9a-f]+ 0x[0-9a-f]+ 0x[0-9a-f]+$`)
+	pcRe        = regexp.MustCompile(`^PC=0x[0-9a-f]+$`)
 	funcRe      = regexp.MustCompile(`^([A-Za-z0-9_./*()\[\]{},:~-]{1,300})\([^()]*\)$`)
 	createdRe   = regexp.MustCompile(`^created by [A-Za-z0-9_./*()\[\]{},:~-]{1,300}( in goroutine \d+)?$`)
-	fileRe      = regexp.MustCompile(`^(\S{1,400}\.(go|s)):(\d{1,7})( \+0x[0-9a-f]+)?$`)
+	fileRe      = regexp.MustCompile(`^(\S{1,400}\.(go|s)):(\d{1,7})( \+0x[0-9a-f]+)?( fp=0x[0-9a-f]+ sp=0x[0-9a-f]+ pc=0x[0-9a-f]+)?$`)
 )
 
 // scrubStack оставляет из стека Go только форму: строки panic, заголовки
@@ -279,7 +281,9 @@ func scrubStack(s string) string {
 			continue
 		case strings.HasPrefix(line, "panic:") || strings.HasPrefix(line, "fatal error:"):
 			keep = scrub(line, 300)
-		case goroutineRe.MatchString(line), createdRe.MatchString(line):
+		case goroutineRe.MatchString(line), createdRe.MatchString(line),
+			exceptionRe.MatchString(line), pcRe.MatchString(line),
+			line == "signal arrived during external code execution":
 			keep = line
 		case fileRe.MatchString(line):
 			m := fileRe.FindStringSubmatch(line)
@@ -324,6 +328,8 @@ func (r *Report) legacyFingerprint() string {
 		funcs := 0
 		for _, l := range strings.Split(r.Stack, "\n") {
 			switch {
+			case exceptionRe.MatchString(l):
+				sig += strings.Join(strings.Fields(l)[:2], " ") + "\n"
 			case strings.HasPrefix(l, "panic:") || strings.HasPrefix(l, "fatal error:"):
 				sig += digitsRe.ReplaceAllString(l, "N") + "\n"
 			case strings.HasSuffix(l, "(...)") && funcs < 5 && !strings.HasPrefix(l, "runtime.") && !strings.HasPrefix(l, "panic("):
