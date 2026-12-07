@@ -275,6 +275,7 @@ type interceptOptions struct {
 	youtubeProfile, telegramProfile, ipListPath string
 	siteReserve                                 bool
 	albionRoute                                 bool
+	wssize                                      int
 }
 
 // runIntercept запускает системный перехват этапа 1 через WinDivert.
@@ -296,6 +297,8 @@ func runIntercept(opts interceptOptions) error {
 	if !auto {
 		domainSet, _ = prepareYouTubeAuto(cfg, domainSet, groupNames)
 	}
+	stopWSSize := startWSSize(ctx, opts.wssize, domainSet, logger)
+	defer stopWSSize()
 	// Права администратора на этапе 1 обязательны: WinDivert при первом
 	// обращении ставит драйвер. Проверяем заранее, чтобы отказать внятно, а не
 	// падать внутри WinDivertOpen.
@@ -754,6 +757,7 @@ func startInboundObserver(ctx context.Context, engine *intercept.Engine, logger 
 			}
 		}()
 		onRST := func(remote netip.AddrPort, localPort uint16, ttl uint8) {
+			activeClamp.Load().OnReset(remote.Addr())
 			if sni, strategy, ok := engine.DesyncSNI(remote, localPort); ok {
 				diag.reset(sni, strategy, remote.Addr(), ttl)
 			}

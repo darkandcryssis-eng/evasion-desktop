@@ -105,6 +105,7 @@ func runCommand(ctx context.Context, args []string) error {
 		youtubeProfile  = fs.String("youtube-tunnel-profile", "", "intercept: зашифрованный VLESS-профиль автоматического резерва YouTube")
 		telegramProfile = fs.String("telegram-tunnel-profile", "", "intercept: зашифрованный VLESS-профиль резервного маршрута Telegram")
 		ipListFlag      = fs.String("ip-list", "", "intercept: файл со своими IP и подсетями, к которым обход применяется по адресу назначения")
+		wssizeFlag      = fs.Int("wssize", 0, "intercept (Windows): занижать окно в SYN-ACK серверов радиуса до N байт, чтобы ClientHello уходил частями; 0 — выкл")
 		redirectF       = fs.Bool("rtc-redirect", false, "intercept: переклеивать душимые RTC-порты Discord (2053/2083/2087/2096) на живой 8443")
 		jsonOut         = fs.Bool("json", false, "машинно-читаемый вывод")
 		stdinStop       = fs.Bool("stop-on-stdin-eof", false, "штатно остановиться, когда закроется stdin (запуск из оболочки Evasion UI)")
@@ -116,6 +117,12 @@ func runCommand(ctx context.Context, args []string) error {
 	games := gamefilter.Options{Mode: *gameModeFlag, Protocol: *gameProtocolFlag, Executables: gameExes}
 	if err := games.Validate(); err != nil {
 		return err
+	}
+	if *wssizeFlag < 0 || *wssizeFlag > 65535 {
+		return fmt.Errorf("--wssize %d: нужно от 1 до 65535 байт или 0", *wssizeFlag)
+	}
+	if *wssizeFlag > 0 && *mode != "intercept" {
+		return errors.New("--wssize работает только в режиме intercept")
 	}
 	if games.Enabled() && !*gameOnlyFlag {
 		return errors.New("игровой фильтр запускается отдельно: --game-only")
@@ -235,6 +242,7 @@ func runCommand(ctx context.Context, args []string) error {
 			ipListPath:      *ipListFlag,
 			siteReserve:     *siteReserveFlag,
 			albionRoute:     *albionRouteFlag,
+			wssize:          *wssizeFlag,
 		})
 	}
 
