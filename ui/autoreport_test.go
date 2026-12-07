@@ -204,3 +204,22 @@ func TestScrubStack(t *testing.T) {
 		t.Fatal("без паники стека нет")
 	}
 }
+
+func TestScrubWindowsException(t *testing.T) {
+	crash := "Exception 0xc0000005 0x0 0x18 0x7ffb1c2d3e4f\nPC=0x7ffb1c2d3e4f\n\n" +
+		"syscall.SyscallN(0x7ffb1c2d0000, {0xc000123456, 0x3, 0x3})\n" +
+		"\t/usr/local/go/src/runtime/syscall_windows.go:519 +0xd8\n" +
+		"main.trayCall(0xc000010000, {0x1, 0x2}, {0xc000123456, 0x3, 0x3})\n" +
+		"\tC:/Users/Ivan/src/evasion/ui/tray_popup_windows.go:94 +0x7d\n" +
+		"goroutine 1 gp=0xc000002380 m=0 mp=0x7ff6a1b2c3d0 [syscall, locked to thread]:\n" +
+		"rax     0x0\nrip     0x7ffb1c2d3e4f\n"
+	stack := panicStack(strings.Split(crash, "\n"))
+	got := scrubStack(stack)
+	want := "Exception 0xc0000005 0x0 0x18 0x7ffb1c2d3e4f\nPC=0x7ffb1c2d3e4f\nsyscall.SyscallN(...)\n\truntime/syscall_windows.go:519\nmain.trayCall(...)\n\tevasion/ui/tray_popup_windows.go:94\ngoroutine 1 gp=0xc000002380 m=0 mp=0x7ff6a1b2c3d0 [syscall, locked to thread]:"
+	if got != want {
+		t.Fatalf("стек:\n%s\nожидалось:\n%s", got, want)
+	}
+	if a, b := reportFingerprint(reportKindAppCrash, "", got), reportFingerprint(reportKindAppCrash, "", strings.Replace(got, "0xc0000005", "0xc0000374", 1)); a == b {
+		t.Fatal("разные коды исключения дают один отпечаток")
+	}
+}

@@ -378,7 +378,12 @@ func (a *App) startAutoReports(ctx context.Context) {
 	go func() {
 		if text := a.reports.takeCrash(filepath.Join(dataDir(), "crash.previous.log")); text != "" {
 			stack := panicStack(strings.Split(text, "\n"))
-			a.autoReport(reportKindAppCrash, firstLine(stack), stack)
+			summary := firstLine(stack)
+			if stack == "" {
+				stack = text
+				summary = "Аварийное завершение без строки panic"
+			}
+			a.autoReport(reportKindAppCrash, summary, stack)
 		}
 	}()
 }
