@@ -30,6 +30,7 @@ const usage = `Evasion — движок обхода DPI (этап 0, режим
   evasion cleanup [флаги]    откат всех системных изменений (hosts, firewall)
   evasion events [флаги]     поток событий жизненного цикла (events.jsonl)
   evasion blockcheck <host>  перебор портфеля стратегий по одной цели (2.3)
+  evasion coverage <host>... какие домены открывает каждая стратегия и наименьший набор на все
   evasion search [флаги]     генетический поиск стратегий в песочнице (5.6)
   evasion albion-check       доступность регионов Albion Online из этой сети
   evasion albion-route       держать регионы Albion Online, закрытые провайдером, через WARP
@@ -89,6 +90,8 @@ func main() {
 		err = eventsCommand(ctx, args)
 	case "blockcheck":
 		err = blockcheckCommand(ctx, args)
+	case "coverage":
+		err = coverageCommand(ctx, args)
 	case "search":
 		err = searchCommand(ctx, args)
 	case "hosts":

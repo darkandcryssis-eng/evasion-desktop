@@ -72,6 +72,7 @@ var candidateDefs = []struct {
 	// отбрасывает по правилам TCP ещё до декодера, независимо от суммы.
 	// Эта форма стоит в стратегии голоса discord_voice.
 	{"fake-tls-google-badseq", `{"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"duplicate","left":{"kind":"tamper","params":{"field":"tcp_seq","mode":"add","value":4294957296},"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","preset":"tls_clienthello_google"},"left":{"kind":"send"}}},"right":{"kind":"fragment","params":{"proto":"tcp","at":"inside_sni","order":"forward"},"left":{"kind":"send"},"right":{"kind":"send"}}}}]}`},
+	{"fake-clone-badseq", `{"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"duplicate","left":{"kind":"tamper","params":{"field":"tcp_seq","mode":"add","value":4294957296},"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","preset":"tls_clone"},"left":{"kind":"send"}}},"right":{"kind":"fragment","params":{"proto":"tcp","at":"inside_sni","order":"forward"},"left":{"kind":"send"},"right":{"kind":"send"}}}}]}`},
 	{"fake-disorder-sni", `{"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"duplicate","left":{"kind":"tamper","params":{"field":"tcp_checksum","mode":"corrupt"},"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","length":200},"left":{"kind":"send"}}},"right":{"kind":"fragment","params":{"proto":"tcp","at":"inside_sni","order":"reverse"},"left":{"kind":"send"},"right":{"kind":"send"}}}}]}`},
 	{"fake-ttl-2", `{"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"duplicate","left":{"kind":"tamper","params":{"field":"ipv4_ttl","mode":"replace","value":2},"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","length":200},"left":{"kind":"send"}}},"right":{"kind":"send"}}}]}`},
 	{"fake-ttl-6", `{"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"duplicate","left":{"kind":"tamper","params":{"field":"ipv4_ttl","mode":"replace","value":6},"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","length":200},"left":{"kind":"send"}}},"right":{"kind":"send"}}}]}`},
@@ -290,18 +291,39 @@ type liveMeasurer struct {
 // Measure поднимает контур перехвата с кандидатом (nil = базовая линия без
 // десинка), затем шлёт probes рукопожатий TLS к цели и считает удачные.
 func (m *liveMeasurer) Measure(ctx context.Context, cand *strategy.Strategy, host string, probes int) (int, int, error) {
-	// Базовая линия: без десинка — просто пробуем цель, перехват не поднимаем.
-	if cand == nil {
-		return m.probeN(ctx, host, probes), probes, nil
-	}
-
-	provider, err := proxy.NewGroupProvider(cand, hostMatcher{host: strings.ToLower(host)})
+	got, err := m.MeasureHosts(ctx, cand, []string{host}, probes)
 	if err != nil {
 		return 0, 0, err
+	}
+	return got[0], probes, nil
+}
+
+// MeasureHosts меряет все hosts под одним запуском перехвата: движок со
+// стратегией поднимается один раз на кандидата, а не на каждый домен. cand ==
+// nil — голые цели без перехвата. Возвращает число удачных проб по каждому
+// хосту в порядке hosts.
+func (m *liveMeasurer) MeasureHosts(ctx context.Context, cand *strategy.Strategy, hosts []string, probes int) ([]int, error) {
+	out := make([]int, len(hosts))
+	probeAll := func() {
+		for i, h := range hosts {
+			if ctx.Err() != nil {
+				return
+			}
+			out[i] = m.probeN(ctx, h, probes)
+		}
+	}
+	if cand == nil {
+		probeAll()
+		return out, nil
+	}
+
+	provider, err := proxy.NewGroupProvider(cand, hostsMatcher(hosts))
+	if err != nil {
+		return nil, err
 	}
 	handle, err := windivert.Open(interceptFilter)
 	if err != nil {
-		return 0, 0, err
+		return nil, err
 	}
 
 	engine, err := intercept.New(intercept.Options{
@@ -315,7 +337,7 @@ func (m *liveMeasurer) Measure(ctx context.Context, cand *strategy.Strategy, hos
 	})
 	if err != nil {
 		_ = handle.Close()
-		return 0, 0, err
+		return nil, err
 	}
 
 	ectx, cancel := context.WithCancel(ctx)
@@ -325,16 +347,26 @@ func (m *liveMeasurer) Measure(ctx context.Context, cand *strategy.Strategy, hos
 		_ = engine.Run(ectx)
 	}()
 
-	// Даём контуру встать на перехват до первой пробы.
+	// Даём движку встать на приём до первой пробы.
 	time.Sleep(engineSettle)
-	success := m.probeN(ctx, host, probes)
+	probeAll()
 
-	// Останавливаем: отмена плюс закрытие дескриптора разблокирует Recv.
 	cancel()
 	_ = handle.Close()
 	<-done
+	return out, nil
+}
 
-	return success, probes, nil
+// hostsMatcher — радиус из нескольких целей: стратегия применяется к любой.
+type hostsMatcher []string
+
+func (h hostsMatcher) Matches(host, sni string) bool {
+	for _, t := range h {
+		if (hostMatcher{host: strings.ToLower(t)}).Matches(host, sni) {
+			return true
+		}
+	}
+	return false
 }
 
 // probeN шлёт probes рукопожатий и возвращает число удачных.
