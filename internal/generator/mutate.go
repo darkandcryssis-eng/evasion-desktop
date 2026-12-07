@@ -20,8 +20,16 @@ const maxVariationAttempts = 64
 // случайным. Что именно — решает жребий. Результат валиден и исполним при
 // заданных возможностях (как и всё, что порождает генератор).
 func (g *Generator) Mutate(s *strategy.Strategy) (*strategy.Strategy, error) {
+	child, _, err := g.MutateOp(s)
+	return child, err
+}
+
+// MutateOp делает то же, что Mutate, и дополнительно сообщает применённый вид
+// мутации. Вид нужен тому, кто мерит потомков: передав исход обратно через
+// RewardMutation, он учит генератор выбирать удачные приёмы чаще.
+func (g *Generator) MutateOp(s *strategy.Strategy) (*strategy.Strategy, MutationOp, error) {
 	if s == nil || len(s.Rules) == 0 {
-		return nil, errors.New("generator: нечего мутировать — пустая стратегия")
+		return nil, 0, errors.New("generator: нечего мутировать — пустая стратегия")
 	}
 	for attempt := 0; attempt < maxVariationAttempts; attempt++ {
 		cs := cloneStrategy(s)
@@ -31,36 +39,45 @@ func (g *Generator) Mutate(s *strategy.Strategy) (*strategy.Strategy, error) {
 		if root == nil {
 			continue
 		}
-		g.mutateTree(root)
-		if finalized, ok := g.finalize(cs); ok {
-			return finalized, nil
+		op, ok := g.mutateTree(root)
+		if !ok {
+			continue
+		}
+		finalized, ok := g.finalize(cs)
+		if !ok {
+			continue
+		}
+		if finalized.ID == s.ID {
+			// Мутация не изменила стратегию (например, сдвиг упёрся в предел):
+			// такого потомка незачем мерить, пробуем ещё раз.
+			continue
+		}
+		return finalized, op, nil
+	}
+	return nil, 0, errors.New("generator: мутация не дала валидной стратегии за отведённые попытки")
+}
+
+// mutateTree применяет одну мутацию к дереву с корнем root (на месте) и
+// возвращает её вид. Второй результат — удалось ли вообще что-то изменить:
+// вид мутации может не подойти выпавшему узлу (снятие обёртки с листа,
+// сдвиг параметра у узла без параметров).
+func (g *Generator) mutateTree(root *strategy.Action) (MutationOp, bool) {
+	nodes := collectNodes(root)
+	// Несколько попыток: вид выбирается до узла, и неподходящая пара
+	// «вид + узел» не должна стоить целой пересборки стратегии.
+	for i := 0; i < mutateNodeAttempts; i++ {
+		op := g.selectOp()
+		nr := nodes[g.rng.IntN(len(nodes))]
+		if g.applyOp(op, nr) {
+			return op, true
 		}
 	}
-	return nil, errors.New("generator: мутация не дала валидной стратегии за отведённые попытки")
+	return 0, false
 }
 
-// mutateTree применяет одну мутацию к дереву с корнем root (на месте).
-func (g *Generator) mutateTree(root *strategy.Action) {
-	nodes := collectNodes(root)
-	nr := nodes[g.rng.IntN(len(nodes))]
-
-	// Если у узла есть параметры (Tamper/Fragment) — с равной вероятностью
-	// переписываем их, не трогая ветви: это самый мелкий шаг, двигающий
-	// числовую/структурную часть гена, не меняя формы дерева.
-	if hasParams(nr.node) && g.rng.Float64() < 0.5 {
-		g.remakeParams(nr.node)
-		return
-	}
-
-	// Иначе заменяем узел целым новым случайным поддеревом в пределах
-	// оставшейся глубины: корень поддерева на глубине nr.depth, значит запас —
-	// maxDepth − depth + 1.
-	budget := g.maxDepth - nr.depth + 1
-	if budget < 1 {
-		budget = 1
-	}
-	*nr.node = *g.randomAction(budget)
-}
+// mutateNodeAttempts — сколько пар «вид мутации + узел» пробуется за одну
+// попытку мутации.
+const mutateNodeAttempts = 8
 
 // remakeParams переписывает параметры узла-преобразователя, сохраняя его вид и
 // ветви.

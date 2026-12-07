@@ -77,6 +77,11 @@ type Generator struct {
 	// при создании: пространство выбора от пакета к пакету не меняется.
 	internalKinds []core.ActionKind
 	tamperFields  []strategy.FieldID
+
+	// opStats — наблюдённая успешность видов мутаций (MutationOp). Живёт в
+	// генераторе, а не в поиске: выбор оператора — его дело, а поиск лишь
+	// сообщает исход через RewardMutation.
+	opStats [numMutationOps]opStat
 }
 
 // New собирает генератор, проверив, что из заданных возможностей вообще есть
