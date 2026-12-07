@@ -87,7 +87,7 @@ func startDiscordTunnel(parent context.Context, profile, xray, listen string, lo
 		return nil, fmt.Errorf("не удалось открыть локальный прокси Discord: %w", err)
 	}
 	t := &discordTunnel{Listen: ln.Addr().String(), worker: worker, ln: ln, cancel: cancel, done: make(chan struct{})}
-	server := &discordproxy.Server{Dial: contextDialer.DialContext, Logger: logger}
+	server := &discordproxy.Server{Dial: contextDialer.DialContext, Logger: logger, StatsFile: discordProxyStatsPath}
 	go func() {
 		err := server.Serve(ctx, ln)
 		if ctx.Err() == nil {
@@ -130,8 +130,9 @@ func startDiscordDirectProxy(parent context.Context, route netbind.Route, listen
 		// Сигнальные соединения голосовых серверов остаются в VPN всегда:
 		// проверка прямого пути их не покрывает, а на прямом пути провайдер
 		// душит их после рукопожатия — клиент виснет на аутентификации.
-		Reroute: func(host string) bool { return isDiscordVoiceHost(host) || !discordDirectProven.Load() },
-		Logger:  logger,
+		Reroute:   func(host string) bool { return isDiscordVoiceHost(host) || !discordDirectProven.Load() },
+		Logger:    logger,
+		StatsFile: discordProxyStatsPath,
 	}
 	voice := newVoiceRouter(route.Physical, logger)
 	voice.Preload()
@@ -171,7 +172,7 @@ func startDiscordWatchProxy(parent context.Context, listen string, sites bool, l
 		siteList = newSiteReserve(ctx, reserve, windowsPACSettings{}, p.Listen, logger)
 		passthrough = reserve.Dial
 	}
-	server := &discordproxy.Server{Dial: reserve.Dial, Passthrough: passthrough, NoReply: discordNoReply, Logger: logger, OnStall: func(host string) {
+	server := &discordproxy.Server{Dial: reserve.Dial, Passthrough: passthrough, NoReply: discordNoReply, Logger: logger, StatsFile: discordProxyStatsPath, OnStall: func(host string) {
 		if report := discordStallReport.Load(); report != nil {
 			(*report)(host)
 		}
@@ -190,6 +191,9 @@ func startDiscordWatchProxy(parent context.Context, listen string, sites bool, l
 	}()
 	return p, nil
 }
+
+// discordProxyStatsPath — сводка соединений клиента Discord для отчёта об ошибке.
+var discordProxyStatsPath = filepath.Join(defaultStateDir, "discord-proxy.json")
 
 // discordNoReply — сколько ждать первого байта ответа узла Discord. Рукопожатие
 // у живого соединения укладывается в сотни миллисекунд.

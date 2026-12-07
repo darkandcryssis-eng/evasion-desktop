@@ -3,12 +3,15 @@ package discordproxy
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -42,7 +45,10 @@ type Server struct {
 	// прокси, по которому браузер приводит сюда выбранные сайты.
 	PAC    func() string
 	Logger *slog.Logger
-	wg     sync.WaitGroup
+	// StatsFile, если задан, — куда при изменениях (не чаще раза в 10 с)
+	// пишется сводка соединений клиента по узлам: её берёт отчёт об ошибке.
+	StatsFile string
+	wg        sync.WaitGroup
 
 	connMu sync.Mutex
 	conns  map[net.Conn]activeConn
@@ -131,7 +137,48 @@ func (s *Server) Summary() string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
+// HostStats — соединения клиента к одному узлу, как их видел прокси.
+type HostStats struct {
+	Host        string `json:"host"`
+	Connections int    `json:"connections"`
+	Active      int    `json:"active"`
+	Replied     int64  `json:"replied"`
+	Unreplied   int    `json:"unreplied"`
+	Silent      int    `json:"silent"`
+	Up          int64  `json:"up"`
+	Down        int64  `json:"down"`
+}
+
+// StatsSnapshot — содержимое StatsFile.
+type StatsSnapshot struct {
+	At    time.Time   `json:"at"`
+	Hosts []HostStats `json:"hosts"`
+}
+
+func (s *Server) writeStats() {
+	if s.StatsFile == "" {
+		return
+	}
+	s.statsMu.Lock()
+	snap := StatsSnapshot{At: time.Now(), Hosts: make([]HostStats, 0, len(s.stats))}
+	for host, st := range s.stats {
+		snap.Hosts = append(snap.Hosts, HostStats{host, st.opened, st.active, st.replied.Load(), st.unreplied, st.silent, st.up.Load(), st.down.Load()})
+	}
+	s.statsMu.Unlock()
+	sort.Slice(snap.Hosts, func(i, j int) bool { return snap.Hosts[i].Host < snap.Hosts[j].Host })
+	data, err := json.Marshal(snap)
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(s.StatsFile), 0o755)
+	tmp := s.StatsFile + ".tmp"
+	if os.WriteFile(tmp, data, 0o644) == nil {
+		_ = os.Rename(tmp, s.StatsFile)
+	}
+}
+
 func (s *Server) reportLoop(ctx context.Context) {
+
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -139,7 +186,12 @@ func (s *Server) reportLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if summary := s.Summary(); summary != "" && s.Logger != nil {
+			summary := s.Summary()
+			if summary == "" {
+				continue
+			}
+			s.writeStats()
+			if s.Logger != nil {
 				s.Logger.Info("прокси Discord: соединения клиента", "узлы", summary)
 				if stats := s.reportStats(); len(stats) != 0 {
 					s.Logger.Info("discord_proxy_diagnostics", "hosts", stats)

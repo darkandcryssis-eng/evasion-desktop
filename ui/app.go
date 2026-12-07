@@ -61,7 +61,8 @@ type App struct {
 	reports         *autoReporter
 	ymusic          ymusicModule
 
-	discordClientResult ServiceDiagnostic
+	discordClientResult        ServiceDiagnostic
+	discordGatewayClientResult ServiceDiagnostic
 }
 
 func NewApp() *App {
