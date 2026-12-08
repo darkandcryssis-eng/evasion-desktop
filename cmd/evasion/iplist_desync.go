@@ -29,7 +29,7 @@ func ipListDesyncFilter(set *iplist.Set) string {
 		return ""
 	}
 	return "outbound and not loopback and not impostor and " + dst +
-		" and ((udp and udp.DstPort != 53 and udp.DstPort != 443) or (tcp and not " + interceptPorts + "))"
+		" and ((udp and udp.DstPort != 53 and udp.DstPort != 443) or (tcp and " + makePortExclusion("tcp.DstPort", interceptPortList) + "))"
 }
 
 // sinkFunc — PacketSink из функции.

@@ -46,7 +46,7 @@ func TestIPListDesyncFilter(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := ipListDesyncFilter(set)
-	for _, want := range []string{"outbound", "not impostor", "ip.DstAddr == 50.19.208.10", "ip.DstAddr == 3.233.193.180", "udp.DstPort != 53", "tcp.DstPort == 443"} {
+	for _, want := range []string{"outbound", "not impostor", "ip.DstAddr == 50.19.208.10", "ip.DstAddr == 3.233.193.180", "udp.DstPort != 53", "tcp.DstPort != 443", "tcp.DstPort != 8443"} {
 		if !strings.Contains(f, want) {
 			t.Fatalf("filter %q lacks %q", f, want)
 		}
