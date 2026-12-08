@@ -145,7 +145,25 @@ type youtubeMux struct {
 	// flakyStreak — сколько окон подряд набрали долю повторов выше порога.
 	liveSince   time.Time
 	flakyStreak int
+	// deadMedia — узлы видео, которые не открываются напрямую, когда другие
+	// узлы идут на том же профиле. Проверки их обходят: виноват адрес узла,
+	// а не способ обхода, и новые способы из-за него не выводятся.
+	deadMedia map[string]*youtubeDeadNode
 }
+
+// youtubeDeadNode — узел видео на паузе: до какого времени и когда плеер
+// последний раз в него стучался.
+type youtubeDeadNode struct{ until, seen time.Time }
+
+const (
+	// youtubeDeadNodePause — сколько узел видео не проверяется после того,
+	// как признан сломанным.
+	youtubeDeadNodePause = 10 * time.Minute
+	// youtubeDeadNodeInUse — плеер ещё сидит на сломанном узле, если стучался
+	// в него не раньше этого: тогда YouTube остаётся в WARP.
+	youtubeDeadNodeInUse = time.Minute
+	youtubeDeadNodeLimit = 32
+)
 
 func newYouTubeMux(base proxy.StrategyProvider, scope *config.DomainSet) (*youtubeMux, error) {
 	p := &youtubeMux{base: base, scope: scope, active: "current", choices: map[string]proxy.Selection{}, leases: map[youtubeLease]string{}, wake: make(chan struct{}, 1)}
@@ -340,6 +358,13 @@ func (p *youtubeMux) flaky() (hellos, stalls int, bad bool) {
 func (p *youtubeMux) noteMediaLocked(sni string, now time.Time) context.CancelFunc {
 	var cancelRound context.CancelFunc
 	host := strings.ToLower(sni)
+	if dead := p.deadMedia[host]; dead != nil {
+		if now.Before(dead.until) {
+			dead.seen = now
+			return nil
+		}
+		delete(p.deadMedia, host)
+	}
 	changed := host != p.media
 	if changed {
 		p.media = host
@@ -370,6 +395,38 @@ func (p *youtubeMux) NoteTunneledMedia(host string) {
 	if cancelRound != nil {
 		cancelRound()
 	}
+}
+
+// markDeadMedia ставит узел видео на паузу и снимает его с проверок:
+// следующие проверки идут к другому узлу, который откроет плеер.
+func (p *youtubeMux) markDeadMedia(host string, now time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.deadMedia == nil {
+		p.deadMedia = map[string]*youtubeDeadNode{}
+	}
+	for h, d := range p.deadMedia {
+		if !now.Before(d.until) || len(p.deadMedia) >= youtubeDeadNodeLimit {
+			delete(p.deadMedia, h)
+		}
+	}
+	p.deadMedia[host] = &youtubeDeadNode{until: now.Add(youtubeDeadNodePause), seen: now}
+	if p.media == host {
+		p.media = ""
+		p.mediaAt = time.Time{}
+	}
+}
+
+// deadMediaInUse — плеер всё ещё стучится в узел, признанный сломанным.
+func (p *youtubeMux) deadMediaInUse(now time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, d := range p.deadMedia {
+		if now.Before(d.until) && now.Sub(d.seen) < youtubeDeadNodeInUse {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *youtubeMux) setImage(name string) { p.mu.Lock(); p.image = name; p.mu.Unlock() }
@@ -553,6 +610,24 @@ func youtubeHealthy(checks []youtubeCheck) bool {
 	return seen["site"] && seen["image"] && seen["media_transport"]
 }
 
+// youtubeOnlyMediaFailed — сайт и превью открылись, не открылся только узел
+// видео, и не из-за DNS.
+func youtubeOnlyMediaFailed(checks []youtubeCheck) bool {
+	media := false
+	for _, check := range checks {
+		switch {
+		case check.Target == "media_transport":
+			if check.OK || check.Stage == "dns" {
+				return false
+			}
+			media = true
+		case !check.OK:
+			return false
+		}
+	}
+	return media
+}
+
 func youtubeOnlyDNSFailures(checks []youtubeCheck) bool {
 	failed := false
 	for _, check := range checks {
@@ -586,16 +661,19 @@ type youtubeRecovery struct {
 	tunnelChecks    []youtubeCheck
 	tunnelCheckedAt time.Time
 	tunnelActive    func() bool
-	routeName       string // как называется запасной путь в состоянии: "vpn" или "warp"
-	control         func(context.Context) bool
-	identity        func() string
-	publish         func(youtubeHealth)
-	store           func(id, profile, media string)
-	load            func(string) string
-	network         string
-	warm            string
-	media           string
-	lastScan        time.Time
+	// altMedia проверяет другой узел видео на действующем профиле: так
+	// сломанный узел отличается от сломанного способа. nil — не проверяется.
+	altMedia  func(context.Context, bool) youtubeCheck
+	routeName string // как называется запасной путь в состоянии: "vpn" или "warp"
+	control   func(context.Context) bool
+	identity  func() string
+	publish   func(youtubeHealth)
+	store     func(id, profile, media string)
+	load      func(string) string
+	network   string
+	warm      string
+	media     string
+	lastScan  time.Time
 	// log получает по строке на каждую смену состояния: по ним видно, что
 	// автоподбор делал в момент, когда видео встало.
 	log        *slog.Logger
@@ -797,6 +875,7 @@ func (a *youtubeRecovery) resetNetwork(id string, clearMedia bool) {
 		a.p.mediaAt = time.Time{}
 		a.p.lastUse = time.Time{}
 		a.p.lastWake = time.Time{}
+		a.p.deadMedia = nil
 	}
 }
 
@@ -940,7 +1019,12 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 			return youtubeRetryDelay
 		}
 		if a.fallback {
-			a.directGood++
+			// Пока плеер сидит на сломанном узле, прямой путь ему не поможет.
+			if a.p.deadMediaInUse(time.Now()) {
+				a.directGood = 0
+			} else {
+				a.directGood++
+			}
 			if a.directGood >= 3 {
 				a.setFallback(false)
 			}
@@ -990,6 +1074,24 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 			return 3 * time.Second // DoH отвечает за секунду-две, кэш DNS уже сброшен
 		}
 		return 30 * time.Second
+	}
+	if observed && a.altMedia != nil && youtubeOnlyMediaFailed(checks) {
+		altCtx, cancelAlt := context.WithTimeout(ctx, youtubeRetryTimeout)
+		alt := a.altMedia(altCtx, a.nextShort)
+		cancelAlt()
+		if ctx.Err() != nil || a.identity() != id {
+			return 0
+		}
+		if alt.OK {
+			a.p.markDeadMedia(media, time.Now())
+			if a.log != nil {
+				a.log.Warn("YouTube: узел видео не открывается напрямую, а другие узлы идут — виноват узел, а не способ обхода; узел на паузе, новые способы не выводятся",
+					"узел", media, "пауза_мин", int(youtubeDeadNodePause.Minutes()), "запасной_путь", a.fallback)
+			}
+			a.state.Phase = "degraded"
+			a.emit()
+			return youtubeRetryDelay
+		}
 	}
 	rescan, wait := 2*time.Minute, 30*time.Second
 	if a.fallback {
@@ -1354,6 +1456,9 @@ func newYouTubeRecovery(p *youtubeMux, cfg *config.Config, dir string) *youtubeR
 	}}
 	if len(cfg.ControlTargets) > 0 {
 		a.control = controlTargetsHealthy(cfg.ControlTargets)
+	}
+	a.altMedia = func(ctx context.Context, short bool) youtubeCheck {
+		return p.probe(ctx, "active", "media_transport", "https://redirector.googlevideo.com/generate_204", short)
 	}
 	if a.evo = newYouTubeEvolver(dir); a.evo != nil {
 		a.evoKey = youtubeNetworkFingerprint
