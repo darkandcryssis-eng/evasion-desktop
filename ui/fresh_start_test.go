@@ -20,7 +20,7 @@ func TestCleanDataAfterUpdateKeepsSettings(t *testing.T) {
 	}
 	keep := []string{"launch-settings.json", "game-filter.json", "telegram-proxy.json", customIPsFile, "reports/settings.json", "reports/outbox/1.json",
 		"Evasion.exe", "Evasion.exe.old", ".evasion-update-1234/ready",
-		"runtime/WinDivert.dll", "state/warp-albion.json", "state/discord-addr.json", "state/youtube-image-addr.json", "state/system.json", "state/engine.lock.guard"}
+		"runtime/WinDivert.dll", "state/warp-albion.json", "state/discord-addr.json", "state/warp-meta.json", "state/warp-meta-profile", "state/warp-meta-hosts.json", "state/warp-discord-voice.json", "state/warp-telegram.json", "state/warp-proven.json", "state/youtube-image-addr.json", "state/system.json", "state/engine.lock.guard"}
 	gone := []string{"state/rotation.json", "state/events.jsonl", "state/youtube-known-good.json", "state/warp-hosts.json", "state/warp.json", "game-route.dat", "runtime/xray.exe",
 		"telegram-routes-abc.json", "youtube-profile-abc.json", "crash.log", "session.json", "game-runtime/state/gamefilter.json", "config.json", "icon.png", "telegram-disconnects.jsonl", "runtime/evasion.exe", "runtime/old-tool/bin/tool.exe"}
 	for _, f := range append(append([]string{}, keep...), gone...) {

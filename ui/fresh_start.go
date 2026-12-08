@@ -22,7 +22,20 @@ const installedVersionFile = "installed-version"
 
 // freshStateKeep — файлы state\, которые переживают обновление.
 var freshStateKeep = map[string]bool{
-	"warp-albion.json": true,
+	// Устройства WARP и то, с какой маскировкой и на каком адресе туннель
+	// поднимался: без этого после обновления голос Discord, звонки Telegram и
+	// резерв Instagram/Threads заново регистрируются и перебирают все порты.
+	"warp-albion.json":           true,
+	"albion-warp-profile":        true,
+	"warp-discord-voice.json":    true,
+	"warp-discord-voice-2.json":  true,
+	"discord-voice-warp-profile": true,
+	"warp-meta.json":             true,
+	"warp-meta-profile":          true,
+	"warp-meta-hosts.json":       true,
+	"warp-telegram.json":         true,
+	"warp-telegram-obfs.json":    true,
+	"warp-proven.json":           true,
 	// Рабочие адреса Discord и превью YouTube: без них после обновления клиент
 	// Discord уходит на замороженный адрес и виснет на проверке обновлений, а
 	// превью пусты, пока адрес не подобран заново.

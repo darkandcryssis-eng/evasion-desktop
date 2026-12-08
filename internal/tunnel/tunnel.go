@@ -704,7 +704,15 @@ func resolveEndpoint(endpoint string) (string, error) {
 	defer cancel()
 	ips, err := resolver.LookupIPAddr(ctx, host)
 	if err == nil && len(ips) > 0 {
-		return net.JoinHostPort(ips[0].IP.String(), port), nil
+		// IPv4 первым: на машине без IPv6 адрес v6 не ответил бы ни на одном порту.
+		pick := ips[0].IP
+		for _, ip := range ips {
+			if ip.IP.To4() != nil {
+				pick = ip.IP
+				break
+			}
+		}
+		return net.JoinHostPort(pick.String(), port), nil
 	}
 	// Fallback: известный IP WARP endpoint. Актуален, пока Cloudflare не
 	// переназначит сервис — за годы существования WARP не менялся.
