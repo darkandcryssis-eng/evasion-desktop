@@ -71,6 +71,7 @@ var freshTopKeep = map[string]bool{
 	"network-settings.json": true,
 	"game-filter.json":      true,
 	"yandex-music.json":     true,
+	discordPresenceFile:     true,
 	customIPsFile:           true,
 	"reports":               true,
 	"runtime":               true, // распаковывается заново; WinDivert64.sys занят драйвером

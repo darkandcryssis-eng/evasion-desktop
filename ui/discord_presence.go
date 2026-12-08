@@ -30,6 +30,7 @@ const (
 	discordPresenceRefresh = time.Minute
 	discordIPCTimeout      = 5 * time.Second
 	discordIPCMaxFrame     = 1 << 20
+	discordPresenceFile    = "discord-presence.json"
 )
 
 const (
@@ -202,7 +203,7 @@ type discordPresence struct {
 }
 
 func newDiscordPresence(dir string) *discordPresence {
-	p := &discordPresence{path: filepath.Join(dir, "discord-presence.json"), enabled: true, dial: dialDiscordIPC, clientID: discordPresenceClientID, wake: make(chan struct{}, 1)}
+	p := &discordPresence{path: filepath.Join(dir, discordPresenceFile), enabled: true, dial: dialDiscordIPC, clientID: discordPresenceClientID, wake: make(chan struct{}, 1)}
 	if b, err := os.ReadFile(p.path); err == nil && len(b) < 4096 {
 		s := discordPresenceSettings{Enabled: true}
 		if json.Unmarshal(b, &s) == nil {
@@ -351,10 +352,10 @@ func (a *App) SetDiscordPresence(enabled bool) (DiscordPresenceState, error) {
 }
 
 // presenceActivity — статус для текущего состояния обхода: только пока
-// движок работает, с таймером от его запуска.
+// движок обходит (не в режиме наблюдения), с таймером от его запуска.
 func (a *App) presenceActivity() *discordActivity {
 	st := a.engine.snapshot()
-	if st.Phase != phaseRunning {
+	if st.Phase != phaseRunning || st.Options.Observe {
 		return nil
 	}
 	started, _ := time.Parse(time.RFC3339, st.StartedAt)

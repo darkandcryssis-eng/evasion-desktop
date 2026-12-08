@@ -250,3 +250,27 @@ func TestDiscordPresenceRunFollowsToggleAndEngine(t *testing.T) {
 	running = false
 	mu.Unlock()
 }
+
+func TestPresenceActivityOnlyWhileBypassing(t *testing.T) {
+	a := &App{engine: newEngineManager()}
+	if a.presenceActivity() != nil {
+		t.Fatal("движок остановлен — статуса нет")
+	}
+	a.engine.mu.Lock()
+	a.engine.phase, a.engine.startedAt = phaseRunning, time.Unix(1_800_000_000, 0)
+	a.engine.opts = StartOptions{Observe: true}
+	a.engine.mu.Unlock()
+	if a.presenceActivity() != nil {
+		t.Fatal("режим наблюдения не обходит блокировки")
+	}
+	a.engine.mu.Lock()
+	a.engine.opts.Observe = false
+	a.engine.mu.Unlock()
+	act := a.presenceActivity()
+	if act == nil || act.Timestamps == nil || act.Timestamps.Start != 1_800_000_000 {
+		t.Fatalf("activity = %+v", act)
+	}
+	if !freshTopKeep[discordPresenceFile] {
+		t.Fatal("выбор «Статус в Discord» должен переживать обновление")
+	}
+}
