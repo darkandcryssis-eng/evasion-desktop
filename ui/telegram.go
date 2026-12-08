@@ -313,10 +313,11 @@ func telegramWebLink(link string) string {
 }
 
 func telegramManualHint(copied bool, port int) string {
+	manual := fmt.Sprintf("в Telegram: Настройки → Продвинутые настройки → Тип соединения → Добавить прокси → MTProto, сервер 127.0.0.1, порт %d, ключ — часть ссылки после secret=", port)
 	if copied {
-		return "Windows не нашёл, чем открыть ссылку Telegram. Ссылка скопирована: отправьте её себе в «Избранное» в Telegram и нажмите на неё"
+		return "Windows не нашёл, чем открыть ссылку Telegram. Ссылка скопирована: отправьте её себе в «Избранное» и нажмите на неё. Если Telegram ещё не вошёл, добавьте прокси вручную " + manual
 	}
-	return fmt.Sprintf("Windows не нашёл, чем открыть ссылку Telegram. Добавьте прокси вручную: Настройки → Продвинутые настройки → Тип соединения → MTProto, сервер 127.0.0.1, порт %d, ключ из «Скопировать ссылку»", port)
+	return "Windows не нашёл, чем открыть ссылку Telegram. Добавьте прокси вручную " + manual + " (ссылка — кнопка «Скопировать ссылку»)"
 }
 
 func (a *App) TelegramProxyLicense() string { return tgproxy.License }
