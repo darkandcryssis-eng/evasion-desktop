@@ -218,7 +218,7 @@ func (b *builder) walk(a *strategy.Action, u unit) ([]Op, error) {
 // сегмент содержит cover и начало нагрузки, но начинается на len(cover) байт
 // раньше окна; сервер отбрасывает cover как out-of-window, а DPI его разбирает.
 func (b *builder) walkTCPOverlap(u unit, p *strategy.TCPOverlapParams) ([]Op, error) {
-	pattern, ok := strategy.FakePreset(p.Preset)
+	pattern, ok := strategy.FakePresetVariant(p.Preset)
 	if !ok {
 		return nil, ErrMalformedStrategy
 	}
@@ -267,13 +267,13 @@ func (b *builder) walkTCPOverlap(u unit, p *strategy.TCPOverlapParams) ([]Op, er
 func (b *builder) walkTamper(a *strategy.Action, u unit, p *strategy.TamperParams) ([]Op, error) {
 	if p.Field == strategy.FieldPayload {
 		// Правка тела: подменяем нагрузку фейковыми байтами немедленно.
-		// Содержимое детерминировано: именованный пресет (готовая нагрузка,
-		// например безобидный ClientHello) либо синтетический узор заданной
-		// длины. Пресет уже проверен валидацией; отказ здесь — защита от прямого
+		// Содержимое: именованный пресет (готовая нагрузка, например
+		// безобидный ClientHello; с включённым разнообразием — свой вариант на
+		// соединение) либо синтетический узор заданной длины. Пресет уже проверен валидацией; отказ здесь — защита от прямого
 		// вызова BuildPlan с несогласованным деревом.
 		u = u.clone()
 		if p.Preset != "" {
-			b, ok := strategy.FakePreset(p.Preset)
+			b, ok := strategy.FakePresetVariant(p.Preset)
 			if !ok {
 				return nil, ErrMalformedStrategy
 			}

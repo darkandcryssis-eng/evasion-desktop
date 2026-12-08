@@ -392,6 +392,21 @@ func runIntercept(opts interceptOptions) error {
 			logger.Info("Discord идёт через локальный прокси под обход: соединения без ответа обрываются для повтора", "listen", discordListen)
 		}
 	}
+	// Без прокси Discord резерв WARP поднимается на своём прокси: запасной путь
+	// YouTube, Instagram и Threads не должен зависеть от того, включён ли Discord.
+	if warpReserve == nil && !route.Tunnel && !cfg.Observe {
+		metaDomains := metaReserveDomains(cfg.Groups, groupNames)
+		if len(metaDomains) > 0 || len(youtubeWARPDomains) > 0 {
+			mp, err := startMetaProxy(ctx, defaultDiscordTunnelListen, metaDomains, youtubeWARPDomains, logger)
+			if err != nil {
+				logger.Warn("резерв WARP без Discord не поднят: YouTube, Instagram и Threads остаются на прямом пути", "err", err)
+			} else {
+				warpReserve = mp.Meta
+				defer mp.Close()
+				logger.Info("резерв WARP для YouTube, Instagram и Threads поднят без прокси Discord", "listen", mp.Listen)
+			}
+		}
+	}
 	// При стороннем VPN голос идёт через него; в режиме наблюдения трафик не
 	// меняется.
 	if opts.discordVoiceWARP && !route.Tunnel && !cfg.Observe {
@@ -600,6 +615,9 @@ func runIntercept(opts interceptOptions) error {
 			os.Exit(engineHangExitCode)
 		},
 		OnStall: func(sni string, desynced bool) {
+			if youtube != nil {
+				youtube.NoteStall(sni, desynced)
+			}
 			if desynced {
 				diag.stall(sni)
 				reportMetaStall(sni)

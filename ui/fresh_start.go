@@ -72,6 +72,7 @@ var freshTopKeep = map[string]bool{
 	"game-filter.json":      true,
 	"yandex-music.json":     true,
 	discordPresenceFile:     true,
+	"fake-payloads.json":    true, // пресеты фейка, добавленные пользователем
 	customIPsFile:           true,
 	"reports":               true,
 	"runtime":               true, // распаковывается заново; WinDivert64.sys занят драйвером

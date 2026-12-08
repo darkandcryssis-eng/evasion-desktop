@@ -106,3 +106,17 @@ func BuildCoverSized(sniHost string, size int) ([]byte, bool) {
 	Refresh(out, func(p []byte) { _, _ = rand.Read(p) })
 	return out, len(out) == size
 }
+
+// ClientHelloPadded собирает безобидный ClientHello с SNI sniHost и
+// расширением padding длиной pad байт (вместе с 4-байтовым заголовком; pad < 4 —
+// без padding) со свежими случайными полями. Нужен, чтобы фейк на каждом
+// соединении отличался и именем, и длиной.
+func ClientHelloPadded(sniHost string, pad int) []byte {
+	var ext []byte
+	if pad >= 4 {
+		ext = tlsExtension(0x0015, make([]byte, pad-4))
+	}
+	out := buildClientHelloExt(sniHost, ext)
+	Refresh(out, func(p []byte) { _, _ = rand.Read(p) })
+	return out
+}

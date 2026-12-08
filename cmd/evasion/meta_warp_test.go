@@ -226,14 +226,14 @@ func TestMetaReserveQuietsYouTubeFlaky(t *testing.T) {
 	if !metaTunneled("www.instagram.com") || metaTunneled("www.youtube.com") {
 		t.Fatal("в резерве должна быть только группа Instagram")
 	}
-	p := &youtubeMux{liveHellos: 90, liveRetx: 65}
+	p := &youtubeMux{liveHellos: 90, liveRetx: 65, liveStalls: 30}
 	if _, _, bad := p.flaky(); bad {
 		t.Fatal("всплеск после смены сценария прокси засчитан как плохой профиль")
 	}
 	youtubeFlakyQuiet.Store(0)
-	p.liveHellos, p.liveRetx = 90, 65
+	p.liveHellos, p.liveRetx, p.liveStalls = 90, 65, 30
 	p.flaky()
-	p.liveHellos, p.liveRetx = 90, 65
+	p.liveHellos, p.liveRetx, p.liveStalls = 90, 65, 30
 	if _, _, bad := p.flaky(); !bad {
 		t.Fatal("вне паузы плохой профиль не замечен")
 	}
