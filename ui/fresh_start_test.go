@@ -20,8 +20,9 @@ func TestCleanDataAfterUpdateKeepsSettings(t *testing.T) {
 	}
 	keep := []string{"launch-settings.json", "game-filter.json", "telegram-proxy.json", customIPsFile, "reports/settings.json", "reports/outbox/1.json",
 		"Evasion.exe", "Evasion.exe.old", ".evasion-update-1234/ready",
-		"runtime/WinDivert.dll", "state/warp-albion.json", "state/discord-addr.json", "state/warp-meta.json", "state/warp-meta-profile", "state/warp-meta-hosts.json", "state/warp-discord-voice.json", "state/warp-telegram.json", "state/warp-proven.json", "state/youtube-image-addr.json", "state/system.json", "state/engine.lock.guard"}
-	gone := []string{"state/rotation.json", "state/events.jsonl", "state/youtube-known-good.json", "state/warp-hosts.json", "state/warp.json", "game-route.dat", "runtime/xray.exe",
+		"runtime/WinDivert.dll", "state/warp-albion.json", "state/discord-addr.json", "state/warp-meta.json", "state/warp-meta-profile", "state/warp-meta-hosts.json", "state/warp-discord-voice.json", "state/warp-telegram.json", "state/warp-proven.json", "state/youtube-image-addr.json", "state/system.json", "state/engine.lock.guard",
+		"state/rotation.json", "state/evolved.json", "state/telegram_rotation.json", "state/youtube-known-good.json"}
+	gone := []string{"state/events.jsonl", "state/transport-direct.json", "state/conndiag.json", "state/discord-proxy.json", "state/warp-hosts.json", "state/warp.json", "game-route.dat", "runtime/xray.exe",
 		"telegram-routes-abc.json", "youtube-profile-abc.json", "crash.log", "session.json", "game-runtime/state/gamefilter.json", "config.json", "icon.png", "telegram-disconnects.jsonl", "runtime/evasion.exe", "runtime/old-tool/bin/tool.exe"}
 	for _, f := range append(append([]string{}, keep...), gone...) {
 		write(f)
@@ -40,11 +41,11 @@ func TestCleanDataAfterUpdateKeepsSettings(t *testing.T) {
 			t.Errorf("%s kept", f)
 		}
 	}
-	write("state/rotation.json")
+	write("state/events.jsonl")
 	if cleanDataAfterUpdate(dir, "0.1.70", exe) {
 		t.Fatal("same version cleaned twice")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "state/rotation.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "state/events.jsonl")); err != nil {
 		t.Fatal("state of the current version removed")
 	}
 	if cleanDataAfterUpdate(dir, "dev", exe) {
@@ -161,18 +162,19 @@ func TestAwaitDiscordAddress(t *testing.T) {
 	stamp := func(at time.Time) string {
 		return `{"addrs":["162.159.136.232"],"at":"` + at.UTC().Format(time.RFC3339) + `"}`
 	}
-	write(t, path, stamp(time.Now().Add(-2*discordAddrFresh)))
+	// Файл прошлого запуска не годится: адрес ещё не перепроверен.
+	write(t, path, stamp(time.Now().Add(-time.Hour)))
 	if discordAddressKnown(path, time.Now()) {
-		t.Fatal("устаревший адрес признан годным")
+		t.Fatal("адрес прошлого запуска признан годным")
 	}
-	write(t, path, `{"addrs":[],"at":"`+time.Now().UTC().Format(time.RFC3339)+`"}`)
+	write(t, path, `{"addrs":[],"at":"`+time.Now().Add(time.Minute).UTC().Format(time.RFC3339)+`"}`)
 	if discordAddressKnown(path, time.Now()) {
 		t.Fatal("пустой список признан годным")
 	}
 
-	// Адрес прошлого запуска: Discord стартует без задержки.
-	write(t, path, stamp(time.Now().Add(-time.Hour)))
+	// Движок уже записал адрес после своего запуска: Discord стартует без задержки.
 	started = time.Now()
+	write(t, path, stamp(started.Add(time.Second)))
 	if !awaitDiscordAddress(path, started, 5*time.Second, 10*time.Millisecond) || time.Since(started) > time.Second {
 		t.Fatal("известный адрес заставил ждать")
 	}
@@ -181,7 +183,7 @@ func TestAwaitDiscordAddress(t *testing.T) {
 	_ = os.Remove(path)
 	go func() {
 		time.Sleep(60 * time.Millisecond)
-		_ = os.WriteFile(path, []byte(stamp(time.Now())), 0o644)
+		_ = os.WriteFile(path, []byte(stamp(time.Now().Add(time.Second))), 0o644)
 	}()
 	started = time.Now()
 	if !awaitDiscordAddress(path, started, 5*time.Second, 10*time.Millisecond) || time.Since(started) > 2*time.Second {

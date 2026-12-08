@@ -298,7 +298,7 @@ func (a *App) startEngineLocked(opts StartOptions, suppressDiscordRestart bool) 
 		at := time.Now()
 		proxyAddress, force := a.engine.discordProxyAddress()
 		if proxyAddress != "" && !force {
-			awaitDiscordAddress(filepath.Join(l.Base, "state", discordAddrFile), time.Now(), discordAddrWait, 100*time.Millisecond)
+			awaitDiscordAddress(filepath.Join(l.Base, "state", discordAddrFile), launched, discordAddrWait, 100*time.Millisecond)
 		}
 		result := discordResult(restartDiscord(proxyAddress, force))
 		a.engine.setDiscord(result)
@@ -336,17 +336,17 @@ const (
 	discordAddrFile = "discord-addr.json"
 	// discordAddrWait — сколько запуск Discord ждёт первый рабочий адрес.
 	discordAddrWait = 8 * time.Second
-	// discordAddrFresh совпадает со сроком, который движок доверяет файлу.
-	discordAddrFresh = 7 * 24 * time.Hour
 )
 
-// awaitDiscordAddress ждёт, пока движок запишет рабочий адрес Discord. Модуль
-// обновления Discord берёт адрес из hosts, куда движок закрепляет его перед
-// записью файла: клиент, запущенный раньше, уходит на замороженный адрес и
-// виснет на «Checking for updates». Файл прошлого запуска годится сразу.
-func awaitDiscordAddress(path string, now time.Time, limit, every time.Duration) bool {
-	for deadline := now.Add(limit); ; {
-		if discordAddressKnown(path, time.Now()) {
+// awaitDiscordAddress ждёт, пока движок, запущенный в since, запишет рабочий
+// адрес Discord. Модуль обновления Discord берёт адрес из hosts, куда движок
+// закрепляет его перед записью; клиент, запущенный раньше, уходит на
+// замороженный адрес и виснет на «Checking for updates». Файл прошлого запуска
+// не годится: вчерашний адрес сегодня может быть заморожен, движок
+// перепроверяет его первым и переписывает файл.
+func awaitDiscordAddress(path string, since time.Time, limit, every time.Duration) bool {
+	for deadline := time.Now().Add(limit); ; {
+		if discordAddressKnown(path, since) {
 			return true
 		}
 		if !time.Now().Before(deadline) {
@@ -356,7 +356,7 @@ func awaitDiscordAddress(path string, now time.Time, limit, every time.Duration)
 	}
 }
 
-func discordAddressKnown(path string, now time.Time) bool {
+func discordAddressKnown(path string, since time.Time) bool {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return false
@@ -365,7 +365,7 @@ func discordAddressKnown(path string, now time.Time) bool {
 		Addrs []string  `json:"addrs"`
 		At    time.Time `json:"at"`
 	}
-	return json.Unmarshal(data, &saved) == nil && len(saved.Addrs) > 0 && now.Sub(saved.At) <= discordAddrFresh
+	return json.Unmarshal(data, &saved) == nil && len(saved.Addrs) > 0 && !saved.At.Before(since)
 }
 
 // RestartDiscord — ручной перезапуск клиента с выключенным DoH.
