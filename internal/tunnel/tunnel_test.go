@@ -82,10 +82,10 @@ func TestB64ToHex(t *testing.T) {
 	}
 	// Негодные входы.
 	cases := map[string]string{
-		"пустой":            "",
-		"не base64":         "zzz***",
-		"короткий":          base64.StdEncoding.EncodeToString(make([]byte, 10)),
-		"длинный":           base64.StdEncoding.EncodeToString(make([]byte, 50)),
+		"пустой":    "",
+		"не base64": "zzz***",
+		"короткий":  base64.StdEncoding.EncodeToString(make([]byte, 10)),
+		"длинный":   base64.StdEncoding.EncodeToString(make([]byte, 50)),
 	}
 	for name, in := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -310,9 +310,12 @@ func newTelegramCallTunnel(parent context.Context, owner telegramUDPOwner, logge
 			t.profile, t.profileSaved = idx, name
 		}
 	}
+	masque := newMasqueFallback(t.stateDir, telegramCallWARPStateFile)
 	t.openTunnel = func(c context.Context, exclude map[string]struct{}) (tgUDPTunnel, error) {
-		obfuscation, retry := t.warpAttempt()
-		return openTelegramWARPTunnel(c, t.stateDir, telegramCallWARPPortWait, telegramCallWARPBatch, obfuscation, retry, exclude, logger)
+		return masque.wrap(c, func() (tgUDPTunnel, error) {
+			obfuscation, retry := t.warpAttempt()
+			return openTelegramWARPTunnel(c, t.stateDir, telegramCallWARPPortWait, telegramCallWARPBatch, obfuscation, retry, exclude, logger)
+		}, logger)
 	}
 	return t
 }

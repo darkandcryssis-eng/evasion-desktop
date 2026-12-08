@@ -2,6 +2,8 @@ package tunnel
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -54,6 +56,16 @@ type Tunnel struct {
 	endpoint string
 	ipv4     netip.Addr
 	ipv6     netip.Addr
+	// masque — связь MASQUE вместо WireGuard-устройства (device тогда nil).
+	masque *masqueLink
+}
+
+// Transport — чем туннель везёт пакеты: "wireguard" или "masque".
+func (t *Tunnel) Transport() string {
+	if t.masque != nil {
+		return "masque"
+	}
+	return "wireguard"
 }
 
 // Endpoint возвращает адрес пира ("IP:порт"), с которым поднят туннель.
@@ -308,6 +320,7 @@ func (t *Tunnel) ExitInfo(ctx context.Context) (string, error) {
 	client := &http.Client{Transport: &http.Transport{
 		DialContext:       t.stack.DialContext,
 		DisableKeepAlives: true,
+		TLSClientConfig:   &tls.Config{RootCAs: traceRoots},
 	}}
 	defer client.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://1.1.1.1/cdn-cgi/trace", nil)
@@ -325,6 +338,9 @@ func (t *Tunnel) ExitInfo(ctx context.Context) (string, error) {
 	}
 	return parseTrace(string(body)), nil
 }
+
+// traceRoots — корни для ExitInfo; nil — системные. Тесты подставляют свой.
+var traceRoots *x509.CertPool
 
 func parseTrace(body string) string {
 	fields := map[string]string{}
@@ -386,6 +402,10 @@ func (t *Tunnel) LookupHost(ctx context.Context, host string) ([]netip.Addr, err
 // Close останавливает туннель и освобождает ресурсы. Безопасно вызывать
 // повторно (идемпотентно) и из любой горутины.
 func (t *Tunnel) Close() error {
+	if t.masque != nil {
+		t.masque.close()
+		return nil
+	}
 	t.device.Close()
 	return nil
 }
@@ -414,6 +434,9 @@ func (t *Tunnel) WaitHandshake(ctx context.Context) error {
 // hasHandshake читает состояние peer-а через UAPI и сообщает, был ли уже
 // успешный хендшейк (last_handshake_time_sec > 0).
 func (t *Tunnel) hasHandshake() bool {
+	if t.masque != nil {
+		return t.masque.connected()
+	}
 	var buf strings.Builder
 	if err := t.device.IpcGetOperation(&buf); err != nil {
 		return false
