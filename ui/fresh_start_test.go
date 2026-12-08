@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestCleanDataAfterUpdateKeepsSettings(t *testing.T) {
@@ -105,5 +106,44 @@ func TestVerifiedUpdateDoesNotWipeNewRoutingStateOnRestart(t *testing.T) {
 	}
 	if b, err := os.ReadFile(routes); err != nil || string(b) != "new routing state" {
 		t.Fatalf("routing state = %q (%v)", b, err)
+	}
+}
+
+func TestSweepUpdateLeftovers(t *testing.T) {
+	now := time.Now()
+	setup := func(stageAge time.Duration) (string, string) {
+		dir := t.TempDir()
+		exe := filepath.Join(dir, "Evasion.exe")
+		stage := filepath.Join(dir, updateDirPrefix+"1234")
+		write(t, filepath.Join(stage, "download.exe"), "partial")
+		for _, p := range []string{exe, exe + ".old", exe + ".new", filepath.Join(dir, "notes.txt")} {
+			write(t, p, "x")
+		}
+		if err := os.Chtimes(stage, now.Add(-stageAge), now.Add(-stageAge)); err != nil {
+			t.Fatal(err)
+		}
+		return exe, stage
+	}
+	exists := func(p string) bool { _, err := os.Lstat(p); return err == nil }
+
+	exe, stage := setup(2 * staleUpdateAge)
+	sweepUpdateLeftovers(exe, now)
+	for _, p := range []string{stage, exe + ".old", exe + ".new"} {
+		if exists(p) {
+			t.Errorf("%s остался", p)
+		}
+	}
+	for _, p := range []string{exe, filepath.Join(filepath.Dir(exe), "notes.txt")} {
+		if !exists(p) {
+			t.Errorf("%s удалён", p)
+		}
+	}
+
+	exe, stage = setup(time.Minute)
+	sweepUpdateLeftovers(exe, now)
+	for _, p := range []string{stage, exe + ".old", exe} {
+		if !exists(p) {
+			t.Errorf("идущее обновление: %s удалён", p)
+		}
 	}
 }

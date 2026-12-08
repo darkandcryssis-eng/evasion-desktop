@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 )
 
 // При обычном запуске другой версии Evasion начинает с чистого листа: папка данных
@@ -68,6 +69,7 @@ func cleanStartupData(dir, version, exe string, args []string) bool {
 		}
 	}
 	cleanVerifiedUpdateBackup(exe)
+	sweepUpdateLeftovers(exe, time.Now())
 	return cleanDataAfterUpdate(dir, version, exe)
 }
 
@@ -114,6 +116,43 @@ func cleanDataAfterUpdate(dir, version, exe string) bool {
 	}
 	_ = writeInstalledVersion(dir, version)
 	return true
+}
+
+// staleUpdateAge — возраст, после которого папка загрузки обновления считается
+// брошенной: загрузка и проверка новой копии укладываются в минуты.
+const staleUpdateAge = time.Hour
+
+// sweepUpdateLeftovers убирает рядом с Evasion.exe то, что осталось от
+// оборванных обновлений: брошенные папки загрузки и резервную копию без
+// хозяина. Пока рядом есть свежая папка загрузки, обновление может ещё идти,
+// и резервная копия нужна ему для отката.
+func sweepUpdateLeftovers(exe string, now time.Time) {
+	if exe == "" {
+		return
+	}
+	dir := filepath.Dir(exe)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	pending := false
+	for _, e := range entries {
+		if !e.IsDir() || !isUpdateStageName(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || now.Sub(info.ModTime()) < staleUpdateAge || os.RemoveAll(filepath.Join(dir, e.Name())) != nil {
+			pending = true
+		}
+	}
+	if pending {
+		return
+	}
+	// Работающий наблюдатель обновления запущен из .old: Windows не даст
+	// удалить его файл, и откат останется возможен.
+	for _, suffix := range []string{".old", ".old" + updateVerifiedSuffix, ".new"} {
+		_ = os.Remove(exe + suffix)
+	}
 }
 
 func writeInstalledVersion(dir, version string) error {
