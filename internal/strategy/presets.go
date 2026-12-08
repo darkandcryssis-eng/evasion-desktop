@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	mrand "math/rand/v2"
 	"sort"
+	"sync"
 	"sync/atomic"
 
 	"github.com/fitting-1c/evasion/internal/tlsfake"
@@ -241,11 +242,47 @@ func FakePresetVariant(name string) ([]byte, bool) {
 	}
 	if fixedSizePreset(name) {
 		if b, ok := tlsfake.BuildCoverSized(host, len(base)); ok {
+			noteFakeVariant(host, len(b))
 			return b, true
 		}
 		return base, true
 	}
-	return tlsfake.ClientHelloPadded(host, mrand.IntN(fakePadMax+1)), true
+	b := tlsfake.ClientHelloPadded(host, mrand.IntN(fakePadMax+1))
+	noteFakeVariant(host, len(b))
+	return b, true
+}
+
+// fakeStats — сводка разнообразия фейков для журнала.
+var fakeStats struct {
+	sync.Mutex
+	conns          int
+	hosts          map[string]struct{}
+	minLen, maxLen int
+}
+
+func noteFakeVariant(host string, size int) {
+	fakeStats.Lock()
+	defer fakeStats.Unlock()
+	if fakeStats.hosts == nil {
+		fakeStats.hosts = map[string]struct{}{}
+	}
+	if fakeStats.conns == 0 || size < fakeStats.minLen {
+		fakeStats.minLen = size
+	}
+	fakeStats.maxLen = max(fakeStats.maxLen, size)
+	fakeStats.conns++
+	fakeStats.hosts[host] = struct{}{}
+}
+
+// TakeFakeVariationStats возвращает сводку фейков, собранных с прошлого
+// вызова: сколько соединений получили свой фейк, сколько разных имён и
+// разброс длины, — и обнуляет её.
+func TakeFakeVariationStats() (conns, hosts, minLen, maxLen int) {
+	fakeStats.Lock()
+	defer fakeStats.Unlock()
+	conns, hosts, minLen, maxLen = fakeStats.conns, len(fakeStats.hosts), fakeStats.minLen, fakeStats.maxLen
+	fakeStats.conns, fakeStats.hosts, fakeStats.minLen, fakeStats.maxLen = 0, nil, 0, 0
+	return conns, hosts, minLen, maxLen
 }
 
 // MinOverlapPayload — наименьшая длина ClientHello, к которой применим

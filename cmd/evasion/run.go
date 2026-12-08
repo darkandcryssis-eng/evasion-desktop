@@ -199,7 +199,10 @@ func runCommand(ctx context.Context, args []string) error {
 		logger.Warn("пресеты фейка из файла не загружены, работают встроенные", "файл", fakePresetsFile, "err", fakeErr)
 	case fakeLoaded > 0 || len(fakeSkipped) > 0:
 		logger.Info("пресеты фейка из файла", "файл", fakePresetsFile, "загружено", fakeLoaded, "пропущено", fakeSkipped)
+	default:
+		logger.Info("пресеты фейка: своего файла нет, работают встроенные", "файл", fakePresetsFile)
 	}
+	go logFakeVariation(ctx, logger)
 
 	voice, err := parseVoiceMode(*voiceFlag)
 	if err != nil {

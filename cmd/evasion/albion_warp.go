@@ -132,6 +132,10 @@ type warpPlan struct {
 	dir      string
 	profiles []tunnel.Obfuscation
 	tried    map[string]bool
+	// plain — проверенный адрес, который ещё стоит попробовать без
+	// маскировки: сеть могла начать резать маскировку, а не сам адрес, и
+	// одна короткая попытка дешевле перебора 41 порта.
+	plain string
 }
 
 func newWARPPlan(dir, profileFile string) *warpPlan {
@@ -141,11 +145,22 @@ func newWARPPlan(dir, profileFile string) *warpPlan {
 // next возвращает маскировку и, для проверенной пары, единственный адрес
 // (пустая строка — обычный перебор портов).
 func (p *warpPlan) next() (obfs tunnel.Obfuscation, only string, ok bool) {
+	if p.plain != "" {
+		endpoint := p.plain
+		p.plain = ""
+		if key := obfuscationLabel(tunnel.Obfuscation{}) + "|" + endpoint; !p.tried[key] {
+			p.tried[key] = true
+			return tunnel.Obfuscation{}, endpoint, true
+		}
+	}
 	if proven, found := loadWARPProven(p.dir); found {
 		if key := proven.Profile + "|" + proven.Endpoint; !p.tried[key] {
 			p.tried[key] = true
 			for _, candidate := range append([]tunnel.Obfuscation{{}}, tunnel.WARPObfuscationProfiles...) {
 				if obfuscationLabel(candidate) == proven.Profile {
+					if candidate != (tunnel.Obfuscation{}) {
+						p.plain = proven.Endpoint
+					}
 					return candidate, proven.Endpoint, true
 				}
 			}

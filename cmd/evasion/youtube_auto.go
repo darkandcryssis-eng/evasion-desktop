@@ -72,7 +72,10 @@ const (
 	youtubeRetryTimeout     = 4 * time.Second
 	youtubeActivityInterval = 5 * time.Second
 	youtubeActiveInterval   = 10 * time.Second
-	youtubeWarmMaxAge       = 7 * 24 * time.Hour
+	// youtubeFallbackRescan — как часто перебираются профили прямого пути,
+	// пока YouTube идёт через WARP.
+	youtubeFallbackRescan = 10 * time.Minute
+	youtubeWarmMaxAge     = 7 * 24 * time.Hour
 	// Профиль ненадёжен, если живые соединения YouTube под ним замирают после
 	// рукопожатия: ответ сервера начался и встал. Это подтверждённый срыв, а не
 	// повтор ClientHello — тот бывает и без блокировки (потери, смена сети,
@@ -988,10 +991,17 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		}
 		return 30 * time.Second
 	}
-	if !a.lastScan.IsZero() && time.Since(a.lastScan) < 2*time.Minute {
+	rescan, wait := 2*time.Minute, 30*time.Second
+	if a.fallback {
+		// YouTube уже идёт через WARP: прямой путь проверяется реже, а профили
+		// по нему перебираются раз в 10 минут. Частые проверки только
+		// нагружают узел видео, который прямой путь всё равно не пропускает.
+		rescan, wait = youtubeFallbackRescan, time.Minute
+	}
+	if !a.lastScan.IsZero() && time.Since(a.lastScan) < rescan {
 		a.state.Phase = "unavailable"
 		a.emit()
-		return 30 * time.Second
+		return wait
 	}
 	a.lastScan = time.Now()
 	if youtubeOnlyImageFailed(checks) {

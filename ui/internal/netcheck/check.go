@@ -50,6 +50,9 @@ var TelegramWeb = Endpoint{ID: "telegram-web", Name: "Telegram · веб-дос�
 var InstagramWeb = Endpoint{ID: "instagram-web", Name: "Instagram · веб", Host: "www.instagram.com", Path: "/"}
 var ThreadsWeb = Endpoint{ID: "threads-web", Name: "Threads · веб", Host: "www.threads.com", Path: "/"}
 
+// errForeignProxy — системным прокси Windows владеет другая программа.
+var errForeignProxy = errors.New("foreign system proxy")
+
 func UsesBrowserRoute(id string) bool {
 	return id == InstagramWeb.ID || id == ThreadsWeb.ID
 }
@@ -62,6 +65,8 @@ func Failure(stage string, err error) (string, string, string) {
 	var host x509.HostnameError
 	var timeout net.Error
 	switch {
+	case stage == "route" && errors.Is(err, errForeignProxy):
+		return "route_foreign_proxy", "В Windows включён чужой прокси (VPN-клиент): браузер идёт через него, а не через Evasion", "Выключите прокси во VPN-клиенте (например, Happ) или в «Параметры → Сеть и Интернет → Прокси-сервер» и повторите."
 	case stage == "route" && errors.Is(err, ErrDiscordNotRunning):
 		return "discord_not_running", "Discord.exe не запущен", ""
 	case stage == "route" && errors.Is(err, ErrDiscordUnsupported):

@@ -77,6 +77,10 @@ type Options struct {
 	// сервера и применялся ли к соединению приём. Вызывается и для
 	// соединений вне радиуса, которые движок не трогал.
 	OnStall func(sni string, desynced bool)
+	// IgnoreFailure — необязательный фильтр: соединения с этого локального
+	// порта открыла сама программа (проверка адресов), их срыв не должен
+	// сдвигать ротацию стратегий живого трафика.
+	IgnoreFailure func(localPort uint16) bool
 	// OnHang — необязательный сторож зависания: вызывается один раз, если
 	// обработка одного пакета длится дольше HangAfter. Перехваченные пакеты в
 	// это время стоят в очереди драйвера, поэтому вызывающий обязан снять
@@ -162,6 +166,7 @@ type Engine struct {
 	onCH                  func(sni string)
 	onPsv                 func(PassiveEvent)
 	onStall               func(sni string, desynced bool)
+	ignoreFailure         func(localPort uint16) bool
 	onHang                func(stuck time.Duration)
 	hangAfter             time.Duration
 	plainFlows            map[desyncKey]string
@@ -310,6 +315,7 @@ func New(opts Options) (*Engine, error) {
 		onCH:                  opts.OnClientHello,
 		onPsv:                 opts.OnPassive,
 		onStall:               opts.OnStall,
+		ignoreFailure:         opts.IgnoreFailure,
 		onHang:                opts.OnHang,
 		hangAfter:             opts.HangAfter,
 		obs:                   opts.Observer,
@@ -802,6 +808,9 @@ func (e *Engine) observePassive(hello []byte, flowID uint64, pkt capture.Packet)
 		return
 	}
 	record, hasApplied := e.takeRecentDesyncForPacket(pkt)
+	if key, ok := desyncKeyForPacket(pkt); ok && e.ignored(key) {
+		return
+	}
 	if reportsFailures && hasApplied && record.strategyID != "" {
 		reporter.ReportFailure(sni, record.strategyID)
 	}
@@ -1295,7 +1304,7 @@ func (e *Engine) observeStall(pkt capture.Packet) {
 		return
 	}
 	record, ok := e.takeDesync(key, e.now(), stallDesyncWindow)
-	if !ok {
+	if !ok || e.ignored(key) {
 		return
 	}
 	if e.onStall != nil {
@@ -1305,6 +1314,11 @@ func (e *Engine) observeStall(pkt capture.Packet) {
 	if e.log != nil {
 		e.log.Info("соединение зависло после рукопожатия, приём засчитан как сорванный", "sni", record.sni, "strategy", record.strategyID)
 	}
+}
+
+// ignored — соединение открыла сама программа: его срыв не судит стратегию.
+func (e *Engine) ignored(key desyncKey) bool {
+	return e.ignoreFailure != nil && e.ignoreFailure(key.localPort)
 }
 
 // pruneRecentDesync выбрасывает устаревшие записи, не чаще раза в секунду:
@@ -1332,7 +1346,7 @@ func (e *Engine) OnInboundRST(remote netip.AddrPort, localPort uint16) {
 		now = e.now()
 	}
 	record, ok := e.takeDesync(key, now, recentDesyncWindow)
-	if !ok {
+	if !ok || e.ignored(key) {
 		return
 	}
 	if reporter, ok := e.prov.(FailureReporter); ok {

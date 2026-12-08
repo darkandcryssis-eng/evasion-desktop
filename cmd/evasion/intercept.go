@@ -614,6 +614,7 @@ func runIntercept(opts interceptOptions) error {
 			_ = handle.Close()
 			os.Exit(engineHangExitCode)
 		},
+		IgnoreFailure: selfProbePort,
 		OnStall: func(sni string, desynced bool) {
 			if youtube != nil {
 				youtube.NoteStall(sni, desynced)
