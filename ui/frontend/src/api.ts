@@ -7,6 +7,7 @@ import {
 	ExitApplication, Uninstall,
 	SetTrayPreferences,
 	GetServiceDiagnostics, RunServiceDiagnostics, GetTelegramRoutes, CheckTelegramRoutes, RunProblemCheck, SaveProblemReport, CopyProblemReport, SaveLogReport, CopyLogReport,
+  GetDiscordPresence, SetDiscordPresence,
   GetErrorReports, SetErrorReports, SendErrorReport, GetReportTelegram, StartReportTelegram, PollReportTelegram, UnlinkReportTelegram,
   GetDiagnostics,
   GetAutoStart,
@@ -80,6 +81,7 @@ export type EngineState = {
 
 // Автоотправка отчётов об ошибках разработчикам (ui/autoreport.go).
 export type ErrorReportsState = { available: boolean; enabled: boolean; asked: boolean };
+export type DiscordPresenceState = { enabled: boolean };
 export type ReportTelegramState = { name: string; pending: boolean };
 
 export type PayloadInfo = { engine: boolean; config: boolean; windivert: boolean };
@@ -244,6 +246,8 @@ export const api = {
 	copyProblemReport: (): Promise<void> => CopyProblemReport(),
 	saveLogReport: (): Promise<string> => SaveLogReport(),
 	copyLogReport: (): Promise<string> => CopyLogReport().then((n) => `Скопировано событий: ${n}`),
+  getDiscordPresence: (): Promise<DiscordPresenceState> => GetDiscordPresence() as Promise<DiscordPresenceState>,
+  setDiscordPresence: (enabled: boolean): Promise<DiscordPresenceState> => SetDiscordPresence(enabled) as Promise<DiscordPresenceState>,
   getErrorReports: (): Promise<ErrorReportsState> => GetErrorReports() as Promise<ErrorReportsState>,
   setErrorReports: (enabled: boolean): Promise<ErrorReportsState> => SetErrorReports(enabled) as Promise<ErrorReportsState>,
   sendErrorReport: (): Promise<void> => SendErrorReport(),
