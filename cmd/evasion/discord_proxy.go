@@ -397,6 +397,11 @@ func discordDownloadCheck(ctx context.Context, dial netbind.DialContextFunc) (st
 		if err == nil {
 			err = restErr
 		}
+		// Чужой адрес той же сети может принять соединение и ответить отказом
+		// (HTTP 403): такой ответ — не загрузка.
+		if err == nil && resp.StatusCode != http.StatusOK {
+			err = fmt.Errorf("HTTP %d", resp.StatusCode)
+		}
 		return head, int64(len(head)) + rest, err
 	}
 	start := time.Now()

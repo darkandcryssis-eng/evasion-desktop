@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -119,7 +121,10 @@ func TestDiscordAddrAdoptsFirstWorkingAddressPinsHostsAndRemembers(t *testing.T)
 		t.Fatalf("stuck connections dropped %d times, want 1", picks)
 	}
 
-	// Следующий запуск берёт запомненный адрес до всякой проверки.
+	// Следующий запуск берёт запомненный адрес, если проверка затянулась.
+	old := discordAddrFirstWait
+	discordAddrFirstWait = 20 * time.Millisecond
+	t.Cleanup(func() { discordAddrFirstWait = old })
 	next := newAddrFixture(nil, nil, map[string]bool{"162.159.136.232|discord.com": true})
 	next.p.path = f.p.path
 	next.p.restore()
@@ -187,5 +192,109 @@ func TestDiscordAddrClientDoesNotWaitWithoutAnyWorkingAddress(t *testing.T) {
 	}
 	if time.Since(started) > time.Second {
 		t.Fatal("соединение ждало после завершённой проверки")
+	}
+}
+
+// Адрес прошлого запуска сегодня заморожен: клиент ждёт проверку и уходит на
+// первый рабочий адрес, не дожидаясь таймаута замороженных.
+func TestDiscordAddrStaleRestoredAddressIsReplacedBeforeClientConnects(t *testing.T) {
+	old := discordAddrFirstWait
+	discordAddrFirstWait = 5 * time.Second
+	t.Cleanup(func() { discordAddrFirstWait = old })
+	path := t.TempDir() + "/addr.json"
+	stale := `{"addrs":["162.159.136.232"],"pinned":{"discord.com":"162.159.136.232"},"at":"` + time.Now().UTC().Format(time.RFC3339) + `"}`
+	if err := os.WriteFile(path, []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := newAddrFixture(
+		map[string][]string{"discord.com": {"162.159.136.232", "162.159.138.232"}, "www.cloudflare.com": {"8.6.112.0"}},
+		map[string]bool{"8.6.112.0": true},
+		map[string]bool{"8.6.112.0|discord.com": true, "162.159.136.232|discord.com": true},
+	)
+	release := make(chan struct{})
+	f.p.probe = func(_ context.Context, ip string) (string, bool) {
+		if ip == "8.6.112.0" {
+			return "", true
+		}
+		<-release // замороженный адрес отвечает только по таймауту
+		return "", false
+	}
+	var mu sync.Mutex
+	var pinned string
+	f.p.path = path
+	f.p.pin = func(entries []hosts.Entry) error {
+		mu.Lock()
+		defer mu.Unlock()
+		pinned = ""
+		for _, e := range entries {
+			pinned += e.Host + "=" + e.IP + " "
+		}
+		return nil
+	}
+	f.p.unpin = func() {}
+	f.p.restore()
+	done := make(chan string, 1)
+	go func() { done <- f.dial("discord.com:443") }()
+	select {
+	case got := <-done:
+		t.Fatalf("соединение ушло на непроверенный адрес %s", got)
+	case <-time.After(100 * time.Millisecond):
+	}
+	scanned := make(chan bool, 1)
+	go func() { scanned <- f.p.scan(context.Background()) }()
+	select {
+	case got := <-done:
+		if got != "8.6.112.0:443" {
+			t.Fatalf("соединение ушло на %s", got)
+		}
+	case <-time.After(discordAddrPoolGrace + 3*time.Second):
+		t.Fatal("клиент ждал таймаута замороженных адресов")
+	}
+	mu.Lock()
+	if pinned != "discord.com=8.6.112.0 " {
+		t.Fatalf("в hosts закреплено %q", pinned)
+	}
+	mu.Unlock()
+	close(release)
+	if !<-scanned {
+		t.Fatal("подбор не нашёл рабочий адрес")
+	}
+	var saved discordAddrSaved
+	data, _ := os.ReadFile(path)
+	if json.Unmarshal(data, &saved) != nil || strings.Join(saved.Addrs, ",") != "8.6.112.0" {
+		t.Fatalf("запомнено %s", data)
+	}
+}
+
+// Адрес прошлого запуска работает: он подтверждается первым, клиент не
+// переводится на другой и соединения не обрываются.
+func TestDiscordAddrRestoredAddressIsConfirmedFirst(t *testing.T) {
+	path := t.TempDir() + "/addr.json"
+	saved := `{"addrs":["162.159.138.232"],"at":"` + time.Now().Add(-time.Hour).UTC().Format(time.RFC3339) + `"}`
+	if err := os.WriteFile(path, []byte(saved), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := newAddrFixture(
+		map[string][]string{"discord.com": {"162.159.136.232", "162.159.138.232"}},
+		map[string]bool{"162.159.136.232": true, "162.159.138.232": true},
+		map[string]bool{"162.159.136.232|discord.com": true, "162.159.138.232|discord.com": true},
+	)
+	drops := 0
+	f.p.path = path
+	f.p.onPick = func() { drops++ }
+	f.p.restore()
+	if !f.p.scan(context.Background()) {
+		t.Fatal("подбор не нашёл рабочий адрес")
+	}
+	if got := f.dial("discord.com:443"); got != "162.159.138.232:443" {
+		t.Fatalf("соединение ушло на %s", got)
+	}
+	var now discordAddrSaved
+	data, _ := os.ReadFile(path)
+	if json.Unmarshal(data, &now) != nil || time.Since(now.At) > time.Minute {
+		t.Fatalf("файл не переписан после подтверждения: %s", data)
+	}
+	if drops != 0 {
+		t.Fatalf("соединения оборваны %d раз при работающем адресе", drops)
 	}
 }
