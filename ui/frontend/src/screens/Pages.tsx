@@ -3,7 +3,7 @@ import { UpdateTile } from "../Update";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { ClipboardSetText } from "../../wailsjs/runtime/runtime";
 import {
-  api, type AppState, type CustomIPs, type DiagnosticItem, type DiagnosticTone, type ErrorReportsState, type GameFilterSettings, type GameFilterView, type GameProcess,
+  api, type AppState, type CustomIPs, type DiagnosticItem, type DiagnosticTone, type DiscordPresenceState, type ErrorReportsState, type GameFilterSettings, type GameFilterView, type GameProcess,
   type BrowserMusicView, type NetworkTuningView, type ReportTelegramState, type ProblemVerdict, type SpeedSample, type TargetGroup, type TelegramRoute, type TelegramState,
 } from "../api";
 import { loadOptions, savePreference, servicesOff, type ServiceId } from "../preferences";
@@ -616,7 +616,9 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, 
   const [error, setError] = useState("");
   const [reports, setReports] = useState<ErrorReportsState | null>(null);
   const [removing, setRemoving] = useState(false);
+  const [presence, setPresence] = useState<DiscordPresenceState | null>(null);
   useEffect(() => { void api.getErrorReports().then(setReports).catch(() => {}); }, []);
+  useEffect(() => { void api.getDiscordPresence().then(setPresence).catch(() => {}); }, []);
   useEffect(() => { let alive = true; void api.getAutoStart().then((v) => { if (alive) setAuto(v); }).catch((e) => { if (alive) setError(String(e)); }).finally(() => { if (alive) setBusy(false); }); return () => { alive = false; }; }, []);
   const change = async (fn: () => Promise<void>) => { setBusy(true); setError(""); try { await fn(); } catch (e) { setError(String(e)); } finally { setBusy(false); } };
   const health = tuning.value?.health;
@@ -661,6 +663,7 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, 
         <section className="settile" aria-label="Система" aria-busy={busy}>
           <span className="settile__kicker">Система</span>
           {!isMac && <div className="setrow" data-tip="Запускать Evasion после входа и сразу подключаться"><strong>Запуск с Windows</strong><Toggle label="Запуск с Windows" checked={auto} disabled={busy} onChange={(v) => void change(async () => { await api.setAutoStart(v, loadOptions()); setAuto(await api.getAutoStart()); })} /></div>}
+          {presence && <div className="setrow" data-tip="Пока обход включён, в профиле Discord видно «Обходит блокировки» с таймером и кнопкой «Скачать Evasion»"><strong>Статус в Discord</strong><Toggle label="Статус в Discord" checked={presence.enabled} disabled={busy} onChange={(v) => void change(async () => setPresence(await api.setDiscordPresence(v)))} /></div>}
           {reports?.available && <div className="setrow" data-tip="Если обход не помогает или приложение падает, отправлять разработчику отчёт с журналом. IP-адреса, ключи и личные пути вырезаются."><strong>Отчёты об ошибках</strong><Toggle label="Отправлять отчёты об ошибках" checked={reports.enabled} disabled={busy} onChange={(v) => void change(async () => setReports(await api.setErrorReports(v)))} /></div>}
           {reports?.available && <ReportTelegramRow />}
           <button type="button" className="settile__folder" data-tip={baseDir || "%LOCALAPPDATA%\\Evasion"} onClick={() => void api.openDataFolder()}><Icon name="folder" size={15} />Папка данных</button>

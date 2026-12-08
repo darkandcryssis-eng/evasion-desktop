@@ -60,6 +60,9 @@ type App struct {
 	windowReady     chan struct{}
 	reports         *autoReporter
 	ymusic          ymusicModule
+	presence        *discordPresence
+	stopPresence    context.CancelFunc
+	presenceDone    chan struct{}
 
 	discordClientResult        ServiceDiagnostic
 	discordGatewayClientResult ServiceDiagnostic
@@ -98,6 +101,7 @@ func (a *App) startup(ctx context.Context) {
 	go a.watchGames(ctx)
 	go a.restoreTelegramProxy()
 	a.startUpdater(ctx)
+	a.startDiscordPresence(ctx)
 	a.startAutoReports(ctx)
 	go a.restoreYandexMusic()
 	go a.browserMusic.start()
@@ -129,6 +133,7 @@ func (a *App) shutdown(context.Context) {
 	if a.stopHeartbeat != nil {
 		a.stopHeartbeat()
 	}
+	a.stopDiscordPresence()
 	// Порт Telegram освобождается первым: новая копия после обновления
 	// занимает его, пока эта ещё останавливает движки.
 	a.telegramMu.Lock()
