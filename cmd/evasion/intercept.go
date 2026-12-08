@@ -372,8 +372,18 @@ func runIntercept(opts interceptOptions) error {
 			logger.Info("Discord идёт через VPN; прямой путь — резерв на случай отказа VPN", "listen", discordListen, "адаптер", route.Physical.Name)
 		}
 	}
+	// Резерв WARP для YouTube: когда ни один прямой профиль не проходит,
+	// автоподбор уводит домены YouTube в тот же туннель, что Instagram.
+	var warpReserve *metaReserve
+	var youtubeWARPDomains []string
+	if !cfg.Observe && domainSet.Matches("www.youtube.com", "www.youtube.com") && youtubetune.ValidateVideoGroup(cfg) == nil {
+		youtubeWARPDomains = youtubetune.Domains
+	}
 	if !opts.discordOff && !route.Tunnel && discordListen == "" {
-		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, metaReserveDomains(cfg.Groups, groupNames), logger)
+		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, metaReserveDomains(cfg.Groups, groupNames), youtubeWARPDomains, logger)
+		if err == nil {
+			warpReserve = dp.Meta
+		}
 		if err != nil {
 			logger.Warn("локальный прокси Discord не поднят, клиент идёт без него", "err", err)
 		} else {
@@ -665,6 +675,23 @@ func runIntercept(opts interceptOptions) error {
 				}
 				defer yb.Close()
 				logger.Info("YouTube идёт мимо VPN через физический адаптер, VPN — запасной путь", "listen", youtubeListen, "адаптер", route.Physical.Name)
+			}
+		} else if warpReserve != nil {
+			monitor.routeName = "warp"
+			monitor.tunnelMeasure = func(ctx context.Context, short bool) []youtubeCheck {
+				checks := warpReserve.MeasureYouTube(ctx, short)
+				if !youtubeHealthy(checks) {
+					logger.Warn("YouTube: путь через WARP не прошёл проверку сайта, превью и видеосети; переключение отложено", "checks", checks)
+				}
+				return checks
+			}
+			monitor.route = func(enabled bool) {
+				warpReserve.SetYouTube(enabled)
+				if enabled {
+					logger.Warn("YouTube: прямой обход не проходит, YouTube уводится в WARP")
+				} else {
+					logger.Info("YouTube: прямой обход восстановлен, YouTube снова идёт напрямую")
+				}
 			}
 		}
 		if monitor.startProfile(ytStartProfile) {

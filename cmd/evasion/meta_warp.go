@@ -64,6 +64,7 @@ type metaDialer interface {
 type metaReserve struct {
 	ctx          context.Context
 	domains      []string // домены группы, только они могут уйти в туннель
+	youtube      []string // домены YouTube: уходят в туннель только по решению автоподбора
 	direct       func(context.Context, string, string) (net.Conn, error)
 	open         func(context.Context) (metaDialer, error)
 	settings     pacSettings
@@ -86,6 +87,7 @@ type metaReserve struct {
 	refused   bool
 	blocked   bool // в Windows стоит чужой прокси; сценарий ждёт, пока его уберут
 	closed    bool
+	youtubeOn bool
 }
 
 // metaForeignRetry — как часто проверяется, убран ли чужой прокси из Windows.
@@ -107,11 +109,15 @@ func newMetaReserve(ctx context.Context, dir string, domains []string, direct fu
 	metaStallHook.Store(&hook)
 	tunneled := func(host string) bool {
 		d := r.domain(host)
-		if d == "" {
+		yt := r.youtubeDomain(host)
+		if d == "" && !yt {
 			return false
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
+		if yt {
+			return r.youtubeOn
+		}
 		return r.now().Before(r.until[d])
 	}
 	metaTunneledHook.Store(&tunneled)
@@ -131,6 +137,67 @@ func (r *metaReserve) domain(host string) string {
 		}
 	}
 	return ""
+}
+
+// allowYouTube разрешает уводить в туннель домены YouTube. Сами они туда не
+// попадают: включает и выключает их только автоподбор YouTube (SetYouTube),
+// когда ни один прямой профиль не проходит.
+func (r *metaReserve) allowYouTube(domains []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, d := range domains {
+		if d = strings.ToLower(strings.TrimSuffix(d, ".")); siteHostOK(d) {
+			r.youtube = append(r.youtube, d)
+		}
+	}
+}
+
+func (r *metaReserve) youtubeDomain(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, d := range r.youtube {
+		if host == d || strings.HasSuffix(host, "."+d) {
+			return true
+		}
+	}
+	return false
+}
+
+// SetYouTube уводит домены YouTube в туннель WARP или возвращает их на прямой
+// путь. Подъём туннеля и смена сценария идут в фоне: автоподбор не ждёт.
+func (r *metaReserve) SetYouTube(enabled bool) {
+	r.mu.Lock()
+	if r.closed || len(r.youtube) == 0 || r.youtubeOn == enabled {
+		r.mu.Unlock()
+		return
+	}
+	r.youtubeOn = enabled
+	r.mu.Unlock()
+	if !enabled {
+		go r.publish()
+		return
+	}
+	go func() {
+		if r.engage() {
+			r.log.Info("резерв YouTube: YouTube идёт через WARP", "доменов", len(r.youtube))
+		}
+	}()
+}
+
+// MeasureYouTube проверяет сайт, превью и видеосеть YouTube через туннель.
+// Пока туннель не поднят, он поднимается в фоне, а проверка не проходит:
+// автоподбор повторит её следующим кругом.
+func (r *metaReserve) MeasureYouTube(ctx context.Context, short bool) []youtubeCheck {
+	r.ensure()
+	r.mu.Lock()
+	tn := r.tunnel
+	r.mu.Unlock()
+	if tn == nil {
+		return nil
+	}
+	p := &youtubeMux{dial: tn.DialContext, media: "redirector.googlevideo.com", leases: map[youtubeLease]string{}, deep: true}
+	return p.measure(ctx, "active", short)
 }
 
 // restore возвращает в туннель домены прошлого запуска, срок которых не истёк:
@@ -178,6 +245,9 @@ func (r *metaReserve) tunneled() []string {
 		} else {
 			delete(r.until, host)
 		}
+	}
+	if r.youtubeOn {
+		out = append(out, r.youtube...)
 	}
 	sort.Strings(out)
 	return out
@@ -316,6 +386,18 @@ func (r *metaReserve) Dial(ctx context.Context, network, addr string) (net.Conn,
 }
 
 func (r *metaReserve) routed(host string) metaDialer {
+	if r.youtubeDomain(host) {
+		r.mu.Lock()
+		on, tn := r.youtubeOn, r.tunnel
+		r.mu.Unlock()
+		if on && tn == nil {
+			r.ensure()
+		}
+		if !on {
+			return nil
+		}
+		return tn
+	}
 	d := r.domain(host)
 	if d == "" {
 		return nil

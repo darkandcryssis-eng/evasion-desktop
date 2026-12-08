@@ -233,3 +233,49 @@ func TestMetaReserveQuietsYouTubeFlaky(t *testing.T) {
 		t.Fatal("вне паузы плохой профиль не замечен")
 	}
 }
+
+func TestMetaReserveYouTubeOnlyOnRequest(t *testing.T) {
+	pac, tn := &fakePAC{}, &fakeMetaTunnel{}
+	r, _ := newTestMeta(t, pac, tn)
+	r.allowYouTube([]string{"youtube.com", "googlevideo.com", "ytimg.com"})
+	for i := 0; i < metaStallLimit*3; i++ {
+		r.Stall("www.youtube.com")
+	}
+	if got := r.tunneled(); len(got) != 0 || metaTunneled("www.youtube.com") {
+		t.Fatalf("срывы YouTube увели его в резерв без автоподбора: %v", got)
+	}
+	if _, err := r.Dial(context.Background(), "tcp", "www.youtube.com:443"); !errors.Is(err, errMetaDirect) {
+		t.Fatalf("YouTube ушёл не прямым путём до решения автоподбора: %v", err)
+	}
+	if checks := r.MeasureYouTube(context.Background(), true); checks != nil {
+		t.Fatalf("проверка прошла без туннеля: %v", checks)
+	}
+	waitMeta(t, func() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.tunnel != nil })
+	r.SetYouTube(true)
+	waitMeta(t, func() bool { s, _ := pac.Snapshot(); return strings.HasPrefix(s.AutoConfigURL, r.prefix) })
+	script := r.PAC()
+	if !strings.Contains(script, `"googlevideo.com"`) || !strings.Contains(script, `"youtube.com"`) || strings.Contains(script, "instagram") {
+		t.Fatalf("сценарий: %s", script)
+	}
+	if !metaTunneled("rr1---sn-abc.googlevideo.com") {
+		t.Fatal("узел видео не помечен как идущий через туннель")
+	}
+	for _, addr := range []string{"rr1---sn-abc.googlevideo.com:443", "i.ytimg.com:443"} {
+		conn, err := r.Dial(context.Background(), "tcp", addr)
+		if err != nil {
+			t.Fatalf("%s не пошёл через туннель: %v", addr, err)
+		}
+		_ = conn.Close()
+	}
+	if _, err := r.Dial(context.Background(), "tcp", "evilyoutube.com:443"); !errors.Is(err, errMetaDirect) {
+		t.Fatalf("посторонний домен ушёл в туннель: %v", err)
+	}
+	r.SetYouTube(false)
+	waitMeta(t, func() bool { s, _ := pac.Snapshot(); return s.AutoConfigURL == "" })
+	if _, err := r.Dial(context.Background(), "tcp", "www.youtube.com:443"); !errors.Is(err, errMetaDirect) {
+		t.Fatalf("YouTube остался в туннеле после возврата: %v", err)
+	}
+	if len(tn.dials) != 2 {
+		t.Fatalf("через туннель прошло: %v", tn.dials)
+	}
+}

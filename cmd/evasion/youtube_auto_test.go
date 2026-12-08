@@ -715,6 +715,21 @@ func TestYouTubeFallbackRequiresConfirmedFailures(t *testing.T) {
 	}
 }
 
+func TestYouTubeFallbackReportsWARPRoute(t *testing.T) {
+	a, _ := recoveryFixture(t)
+	var routes []bool
+	a.routeName = "warp"
+	a.route = func(enabled bool) { routes = append(routes, enabled) }
+	a.tunnelMeasure = func(context.Context, bool) []youtubeCheck { return goodYouTubeChecks(true) }
+	a.measure = func(context.Context, string, bool) []youtubeCheck { return goodYouTubeChecks(false) }
+	a.round(t.Context())
+	a.lastScan = time.Now()
+	a.round(t.Context())
+	if !a.fallback || len(routes) != 1 || !routes[0] || a.state.Route != "warp" {
+		t.Fatal("confirmed failure did not move YouTube to WARP", a.state, routes)
+	}
+}
+
 func TestYouTubeFallbackDoesNotHideNetworkOutage(t *testing.T) {
 	a, _ := recoveryFixture(t)
 	a.route = func(bool) { t.Fatal("VLESS enabled during a general network outage") }

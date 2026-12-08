@@ -482,6 +482,7 @@ type youtubeRecovery struct {
 	state          youtubeHealth
 	measure        func(context.Context, string, bool) []youtubeCheck
 	tunnelMeasure  func(context.Context, bool) []youtubeCheck
+	routeName      string // как называется запасной путь в состоянии: "vpn" или "warp"
 	control        func(context.Context) bool
 	identity       func() string
 	publish        func(youtubeHealth)
@@ -951,6 +952,9 @@ func (a *youtubeRecovery) emit() {
 		a.state.Route = "direct"
 		if a.fallback {
 			a.state.Route = "vpn"
+			if a.routeName != "" {
+				a.state.Route = a.routeName
+			}
 		}
 	}
 	a.state.PID = enginePID()
