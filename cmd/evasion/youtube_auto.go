@@ -173,20 +173,7 @@ func (p *youtubeMux) Select(m proxy.ConnMeta) proxy.Selection {
 		}
 		p.liveHellos++
 		if validMediaHost(m.SNI) {
-			host := strings.ToLower(m.SNI)
-			changed := host != p.media
-			if changed {
-				p.media = host
-				cancelRound = p.cancelRound
-			}
-			if changed || now.Sub(p.lastWake) >= youtubeActivityInterval {
-				p.lastWake = now
-				select {
-				case p.wake <- struct{}{}:
-				default:
-				}
-			}
-			p.mediaAt = now
+			cancelRound = p.noteMediaLocked(m.SNI, now)
 		}
 	}
 	if name == "active" {
@@ -274,6 +261,44 @@ func (p *youtubeMux) flaky() (hellos, retx int, bad bool) {
 	p.flakyStreak = 0
 	return hellos, retx, true
 }
+
+// noteMediaLocked запоминает узел видео, на который пошёл плеер, и будит
+// автоподбор. Возвращает отмену текущего круга, если узел сменился.
+func (p *youtubeMux) noteMediaLocked(sni string, now time.Time) context.CancelFunc {
+	var cancelRound context.CancelFunc
+	host := strings.ToLower(sni)
+	changed := host != p.media
+	if changed {
+		p.media = host
+		cancelRound = p.cancelRound
+	}
+	if changed || now.Sub(p.lastWake) >= youtubeActivityInterval {
+		p.lastWake = now
+		select {
+		case p.wake <- struct{}{}:
+		default:
+		}
+	}
+	p.mediaAt = now
+	return cancelRound
+}
+
+// NoteTunneledMedia — плеер открыл узел видео в обход перехвата (через
+// туннель резерва): прямые проверки должны идти к тому же узлу.
+func (p *youtubeMux) NoteTunneledMedia(host string) {
+	if !validMediaHost(host) {
+		return
+	}
+	now := time.Now()
+	p.mu.Lock()
+	p.lastUse = now
+	cancelRound := p.noteMediaLocked(host, now)
+	p.mu.Unlock()
+	if cancelRound != nil {
+		cancelRound()
+	}
+}
+
 func (p *youtubeMux) setImage(name string) { p.mu.Lock(); p.image = name; p.mu.Unlock() }
 func (p *youtubeMux) imageProfile() string {
 	p.mu.Lock()

@@ -63,8 +63,9 @@ type metaDialer interface {
 
 type metaReserve struct {
 	ctx          context.Context
-	domains      []string // домены группы, только они могут уйти в туннель
-	youtube      []string // домены YouTube: уходят в туннель только по решению автоподбора
+	domains      []string          // домены группы, только они могут уйти в туннель
+	youtube      []string          // домены YouTube: уходят в туннель только по решению автоподбора
+	onYouTube    func(host string) // узел YouTube пошёл через туннель: автоподбор не видит его в перехвате
 	direct       func(context.Context, string, string) (net.Conn, error)
 	open         func(context.Context) (metaDialer, error)
 	settings     pacSettings
@@ -166,6 +167,13 @@ func (r *metaReserve) youtubeDomain(host string) bool {
 
 // SetYouTube уводит домены YouTube в туннель WARP или возвращает их на прямой
 // путь. Подъём туннеля и смена сценария идут в фоне: автоподбор не ждёт.
+// ObserveYouTube передаёт автоподбору узлы YouTube, открытые через туннель.
+func (r *metaReserve) ObserveYouTube(fn func(host string)) {
+	r.mu.Lock()
+	r.onYouTube = fn
+	r.mu.Unlock()
+}
+
 func (r *metaReserve) SetYouTube(enabled bool) {
 	r.mu.Lock()
 	if r.closed || len(r.youtube) == 0 || r.youtubeOn == enabled {
@@ -379,6 +387,14 @@ func (r *metaReserve) Dial(ctx context.Context, network, addr string) (net.Conn,
 	}
 	if tn := r.routed(host); tn != nil {
 		if conn, err := r.viaTunnel(ctx, tn, network, addr); err == nil {
+			if r.youtubeDomain(host) {
+				r.mu.Lock()
+				note := r.onYouTube
+				r.mu.Unlock()
+				if note != nil {
+					note(host)
+				}
+			}
 			return conn, nil
 		}
 	}

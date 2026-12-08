@@ -250,6 +250,8 @@ func TestMetaReserveYouTubeOnlyOnRequest(t *testing.T) {
 	if checks := r.MeasureYouTube(context.Background(), true); checks != nil {
 		t.Fatalf("проверка прошла без туннеля: %v", checks)
 	}
+	var seen []string
+	r.ObserveYouTube(func(host string) { seen = append(seen, host) })
 	waitMeta(t, func() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.tunnel != nil })
 	r.SetYouTube(true)
 	waitMeta(t, func() bool { s, _ := pac.Snapshot(); return strings.HasPrefix(s.AutoConfigURL, r.prefix) })
@@ -267,6 +269,9 @@ func TestMetaReserveYouTubeOnlyOnRequest(t *testing.T) {
 		}
 		_ = conn.Close()
 	}
+	if strings.Join(seen, ",") != "rr1---sn-abc.googlevideo.com,i.ytimg.com" {
+		t.Fatalf("автоподбор не узнал узлы, открытые через туннель: %v", seen)
+	}
 	if _, err := r.Dial(context.Background(), "tcp", "evilyoutube.com:443"); !errors.Is(err, errMetaDirect) {
 		t.Fatalf("посторонний домен ушёл в туннель: %v", err)
 	}
@@ -277,5 +282,24 @@ func TestMetaReserveYouTubeOnlyOnRequest(t *testing.T) {
 	}
 	if len(tn.dials) != 2 {
 		t.Fatalf("через туннель прошло: %v", tn.dials)
+	}
+}
+
+func TestYouTubeMuxLearnsTunneledMedia(t *testing.T) {
+	p := &youtubeMux{media: "rr1---sn-old.googlevideo.com", wake: make(chan struct{}, 1)}
+	cancelled := false
+	p.cancelRound = func() { cancelled = true }
+	p.NoteTunneledMedia("i.ytimg.com")
+	if host, _ := p.mediaHost(); host != "rr1---sn-old.googlevideo.com" || cancelled {
+		t.Fatalf("превью сменило узел видео: %s", host)
+	}
+	p.NoteTunneledMedia("RR3---sn-new.googlevideo.com")
+	if host, _ := p.mediaHost(); host != "rr3---sn-new.googlevideo.com" || !cancelled {
+		t.Fatalf("прямая проверка осталась на старом узле: %s", host)
+	}
+	select {
+	case <-p.wake:
+	default:
+		t.Fatal("автоподбор не разбужен новым узлом")
 	}
 }
