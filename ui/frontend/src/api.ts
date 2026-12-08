@@ -2,11 +2,11 @@
 // Экраны зовут эти функции, а не демо-данные. Биндинги генерирует Wails при
 // сборке (wails build / wails generate module) — файлы лежат в .gitignore.
 import {
-  ImportGameRoute, RemoveGameRoute, StopGameFilter, GetGameFilter, SetGameFilter, ApplyGameFilter, SelectGameExecutable,
+  StopGameFilter, GetGameFilter, SetGameFilter, ApplyGameFilter, SelectGameExecutable, ListGameProcesses,
   GetNetworkTuning, SetNetworkTuningSettings, RunYouTubeTuning, CancelYouTubeTuning,
-	ExitApplication,
+	ExitApplication, Uninstall,
 	SetTrayPreferences,
-	GetServiceDiagnostics, RunServiceDiagnostics, GetTelegramRoutes, CheckTelegramRoutes, ExportDiagnosticReport,
+	GetServiceDiagnostics, RunServiceDiagnostics, GetTelegramRoutes, CheckTelegramRoutes, RunProblemCheck, SaveProblemReport, CopyProblemReport, SaveLogReport, CopyLogReport,
   GetErrorReports, SetErrorReports, SendErrorReport, GetReportTelegram, StartReportTelegram, PollReportTelegram, UnlinkReportTelegram,
   GetDiagnostics,
   GetAutoStart,
@@ -58,6 +58,7 @@ export type StartOptions = {
   observe: boolean;
   restartDiscord: boolean;
   boost: boolean;
+  servicesOff: string;
 };
 
 export type EngineState = {
@@ -160,6 +161,7 @@ export type TargetGroup = {
 export type DiagnosticTone = "success" | "warning" | "neutral" | "accent";
 export type DiagnosticItem = { name: string; status: string; tone: DiagnosticTone; detail: string };
 
+export type ProblemVerdict = { id: string; name: string; status: "ok" | "fail" | "unknown" | "off"; text: string };
 export type DoctorCheck = { id: string; status: string; reason: string };
 
 export type SpeedSample = { at: string; up: number; down: number };
@@ -179,8 +181,7 @@ export type PortfolioView = { found: boolean; updatedAt: string; holdings: Portf
 export type NetworkTuningView = { health?: { running: boolean; fresh: boolean; phase: string; profile: string; checkedAt: string; switches: number; rollbacks: number; failures: number; mediaObserved: boolean; checks: { target: string; stage: string; ok: boolean; code: number; ms: number; dns?: string }[] }; youtube: boolean; telegram: boolean; busy: boolean; phase: string; profile: string; quic: string; checkedAt: string; error: string };
 
 export type GameFilterSettings = { adaptive: boolean; mode: string; protocol: string; executables: string[]; onDemand: boolean };
-export type GameRouteView = { configured: boolean; nodes: number };
-export type GameFilterView = { armed?: boolean; route?: GameRouteView; transport?: { stage: string; connecting: number; tlsWaiting: number; responding: number; noTCPReply: number; noTLSReply: number; tlsClosed: number; tcpClosed: number }; processes?: {family: string; launchers: number; clients: number; helpers: number}[]; adaptive: { stage?: string; watching: number; helping: number; responsive: number }; settings: GameFilterSettings; activeMode: string; activeProtocol: string; pending: boolean; engineRunning: boolean; fresh: boolean; targets: string[]; stats: { tunnel?: boolean; tunnelReceived?: number; tunnelSent?: number; connections: number; udp: number; tcp: number; decoys: number; errors: number; limited: number; tlsApplied?: number; tlsFailed?: number; preparedTLSIPs?: number }; error: string };
+export type GameFilterView = { armed?: boolean; running?: string[]; transport?: { stage: string; connecting: number; tlsWaiting: number; responding: number; noTCPReply: number; noTLSReply: number; tlsClosed: number; tcpClosed: number }; processes?: {family: string; launchers: number; clients: number; helpers: number}[]; adaptive: { stage?: string; watching: number; helping: number; responsive: number }; settings: GameFilterSettings; activeMode: string; activeProtocol: string; pending: boolean; engineRunning: boolean; fresh: boolean; targets: string[]; stats: { tunnel?: boolean; tunnelReceived?: number; tunnelSent?: number; connections: number; udp: number; tcp: number; decoys: number; errors: number; limited: number; tlsApplied?: number; tlsFailed?: number; preparedTLSIPs?: number }; error: string };
 
 // Go отдаёт пустые срезы как null — приводим к массивам, чтобы UI не падал.
 const arr = <T,>(v: T[] | null | undefined): T[] => (Array.isArray(v) ? v : []);
@@ -222,13 +223,12 @@ const normYM = (v: YandexMusicView): YandexMusicView => {
 };
 
 export const api = {
- importGameRoute: (input: string): Promise<GameRouteView> => ImportGameRoute(input),
- removeGameRoute: (): Promise<void> => RemoveGameRoute(),
  stopGameFilter: (): Promise<void> => StopGameFilter(),
  getGameFilter: (): Promise<GameFilterView> => GetGameFilter().then((v) => normGame(v as GameFilterView)),
  setGameFilter: (settings: GameFilterSettings): Promise<void> => SetGameFilter(settings),
  applyGameFilter: (opts: StartOptions): Promise<void> => ApplyGameFilter(opts),
  selectGameExecutable: (): Promise<string> => SelectGameExecutable(),
+ listGameProcesses: (): Promise<GameProcess[]> => ListGameProcesses().then((v) => (v ?? []) as GameProcess[]),
   getNetworkTuning: (opts: StartOptions): Promise<NetworkTuningView> => GetNetworkTuning(opts).then((v) => normTuning(v as NetworkTuningView)),
   setNetworkTuningSettings: (youtube: boolean, telegram: boolean): Promise<void> => SetNetworkTuningSettings(youtube, telegram),
   runYouTubeTuning: (opts: StartOptions): Promise<void> => RunYouTubeTuning(opts),
@@ -239,7 +239,11 @@ export const api = {
 	runServiceDiagnostics: (): Promise<ServiceDiagnostic[]> => RunServiceDiagnostics().then((v) => normServices(v as ServiceDiagnostic[])),
 	getTelegramRoutes: (): Promise<TelegramRoute[]> => GetTelegramRoutes().then((v) => arr(v as TelegramRoute[])),
 	checkTelegramRoutes: (): Promise<TelegramRoute[]> => CheckTelegramRoutes().then((v) => arr(v as TelegramRoute[])),
-	exportDiagnosticReport: (): Promise<string> => ExportDiagnosticReport(),
+	runProblemCheck: (): Promise<ProblemVerdict[]> => (RunProblemCheck() as Promise<ProblemVerdict[]>).then(arr),
+	saveProblemReport: (): Promise<string> => SaveProblemReport(),
+	copyProblemReport: (): Promise<void> => CopyProblemReport(),
+	saveLogReport: (): Promise<string> => SaveLogReport(),
+	copyLogReport: (): Promise<string> => CopyLogReport().then((n) => `Скопировано событий: ${n}`),
   getErrorReports: (): Promise<ErrorReportsState> => GetErrorReports() as Promise<ErrorReportsState>,
   setErrorReports: (enabled: boolean): Promise<ErrorReportsState> => SetErrorReports(enabled) as Promise<ErrorReportsState>,
   sendErrorReport: (): Promise<void> => SendErrorReport(),
@@ -272,6 +276,7 @@ export const api = {
   restartDiscord: (): Promise<string> => RestartDiscord(),
   minimiseToTray: (): Promise<void> => MinimiseToTray(),
   openDataFolder: (): Promise<string> => OpenDataFolder(),
+  uninstall: (): Promise<void> => Uninstall(),
   getYandexMusic: (): Promise<YandexMusicView> => (GetYandexMusic() as Promise<unknown> as Promise<YandexMusicView>).then(normYM),
   getBrowserMusic: (): Promise<BrowserMusicView> => GetBrowserMusic(),
   setBrowserMusicEnabled: (on: boolean): Promise<void> => SetBrowserMusicEnabled(on),
@@ -299,3 +304,5 @@ export const phaseTone: Record<EnginePhase, DiagnosticTone> = {
   stopping: "accent",
   failed: "warning",
 };
+
+export interface GameProcess { name: string; path: string }

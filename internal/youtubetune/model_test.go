@@ -149,7 +149,7 @@ func TestRejectAmbiguousGroups(t *testing.T) {
 	}
 }
 
-func TestZapretInspiredProfilesAreValidAndBounded(t *testing.T) {
+func TestBurstProfilesAreValidAndBounded(t *testing.T) {
 	for _, name := range []string{"multisplit", "fake-multisplit", "fake-disorder"} {
 		p, err := Profile(name, nil)
 		if err != nil || p == nil {

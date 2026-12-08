@@ -222,6 +222,22 @@ func (h *Hosts) Apply(block ManagedBlock) (changed bool, err error) {
 	return true, nil
 }
 
+// ApplyFirst — как Apply, но ставит блок в начало файла. Системный резолвер
+// берёт первую запись узла, поэтому такой блок перекрывает записи того же узла
+// ниже, не трогая их.
+func (h *Hosts) ApplyFirst(block ManagedBlock) (changed bool, err error) {
+	if err := block.Validate(); err != nil {
+		return false, err
+	}
+	newLines := renderBlock(block)
+	if start, end := h.findBlock(block.ID); start == 0 && equalStrings(h.lines[:end+1], newLines) {
+		return false, nil
+	}
+	h.Remove(block.ID)
+	h.lines = append(append([]string(nil), newLines...), h.lines...)
+	return true, nil
+}
+
 // Remove удаляет блок с id. Возвращает признак, что удалил.
 //
 // Если перед блоком была пустая строка-разделитель, добавленная при Apply, она

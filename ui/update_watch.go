@@ -189,6 +189,31 @@ func cleanVerifiedUpdateBackup(exe string) {
 	}
 }
 
+// removeUpdateBackupLater удаляет Evasion.exe.old и его маркер, как только
+// наблюдатель обновления подтвердил новую версию и завершился: пока он жив,
+// Windows держит его файл открытым, и сам себя он удалить не может.
+func removeUpdateBackupLater(exe string, every, limit time.Duration) {
+	if exe == "" {
+		return
+	}
+	old := exe + ".old"
+	marker := old + updateVerifiedSuffix
+	for deadline := time.Now().Add(limit); ; {
+		if _, err := os.Lstat(marker); err == nil {
+			cleanVerifiedUpdateBackup(exe)
+		}
+		_, oldErr := os.Lstat(old)
+		_, markerErr := os.Lstat(marker)
+		if errors.Is(oldErr, os.ErrNotExist) && errors.Is(markerErr, os.ErrNotExist) {
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(every)
+	}
+}
+
 func (a *App) ConfirmUpdateWindowReady() {
 	a.readyOnce.Do(func() { close(a.windowReady) })
 	a.confirmUpdateArgs(os.Args[1:])
@@ -207,7 +232,9 @@ func (a *App) confirmUpdateArgs(args []string) {
 	defer timer.Stop()
 	select {
 	case <-a.windowReady:
-		_ = signalUpdateReady(dir)
+		if signalUpdateReady(dir) == nil {
+			go removeUpdateBackupLater(exe, time.Second, 3*time.Minute)
+		}
 	case <-timer.C:
 	}
 }

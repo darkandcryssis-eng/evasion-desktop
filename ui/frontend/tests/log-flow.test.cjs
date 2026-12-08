@@ -1,11 +1,13 @@
 const assert=require("node:assert/strict");const {readFileSync}=require("node:fs");const path=require("node:path");const test=require("node:test");const vm=require("node:vm");const ts=require("typescript");
-const exportsObject={};const source=readFileSync(path.join(__dirname,"../src/logFlow.ts"),"utf8");const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText;vm.runInNewContext(code,{exports:exportsObject});const {advance,emptyFlow,resume,ROWS,STEP}=exportsObject;
-const lines=["a","b","c"];const ids=(flow)=>Array.from(flow.rows,(row)=>row.id);
-test("a new session opens with a few lines",()=>{const flow=resume(emptyFlow(),"s1",lines,1000);assert.deepEqual(ids(flow),[0,1,2,3,4,5]);assert.equal(flow.session,"s1");});
-test("coming back within one step keeps the journal where it was",()=>{const flow=resume(emptyFlow(),"s1",lines,1000);assert.equal(resume(flow,"s1",lines,1000+STEP-1),flow);});
-test("coming back later continues from the same line instead of starting over",()=>{const flow=resume(resume(emptyFlow(),"s1",lines,1000),"s1",lines,1000+STEP*3+10);assert.deepEqual(ids(flow),[0,1,2,3,4,5,6,7,8]);assert.equal(flow.rows[8].text,"c");});
-test("a long absence adds one screen of lines and drops the old ones",()=>{const flow=resume(resume(emptyFlow(),"s1",lines,1000),"s1",lines,1000+STEP*500);assert.equal(flow.rows.length,ROWS+1);assert.equal(flow.rows[0].id,6);assert.equal(flow.cursor,6+ROWS+1);});
-test("another session starts the journal over",()=>assert.deepEqual(ids(resume(advance(resume(emptyFlow(),"s1",lines,1000),lines,2000,4),"s2",lines,3000)),[0,1,2,3,4,5]));
+const exportsObject={};const source=readFileSync(path.join(__dirname,"../src/logFlow.ts"),"utf8");const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText;vm.runInNewContext(code,{exports:exportsObject});const {emptyFlow,resume,ROWS,STEP}=exportsObject;
+const ev=(n,from=0)=>Array.from({length:n},(_,i)=>({key:"k"+(from+i),text:"t"+(from+i)}));const texts=(flow)=>Array.from(flow.rows,(row)=>row.text);
+test("a new session opens with its latest events",()=>{const flow=resume(emptyFlow(),"s1",ev(10),1000);assert.deepEqual(texts(flow),["t4","t5","t6","t7","t8","t9"]);assert.equal(flow.session,"s1");});
+test("with nothing new the feed stands still instead of repeating",()=>{const flow=resume(emptyFlow(),"s1",ev(3),1000);assert.deepEqual(texts(flow),["t0","t1","t2"]);assert.equal(resume(flow,"s1",ev(3),1000+STEP*50),flow);});
+test("new events enter one per step, in order",()=>{let flow=resume(emptyFlow(),"s1",ev(3),1000);flow=resume(flow,"s1",ev(6),1000+STEP);assert.deepEqual(texts(flow),["t0","t1","t2","t3"]);flow=resume(flow,"s1",ev(6),1000+STEP*2);assert.equal(texts(flow).at(-1),"t4");});
+test("coming back later shows what arrived meanwhile",()=>{const flow=resume(resume(emptyFlow(),"s1",ev(3),1000),"s1",ev(6),1000+STEP*10);assert.deepEqual(texts(flow),["t0","t1","t2","t3","t4","t5"]);});
+test("a phrase still on screen is not said again by another event",()=>{const first=resume(emptyFlow(),"s1",[{key:"a",text:"x"},{key:"b",text:"y"}],1000);const flow=resume(first,"s1",[{key:"a",text:"x"},{key:"b",text:"y"},{key:"c",text:"x"},{key:"d",text:"z"}],1000+STEP);assert.deepEqual(texts(flow),["x","y","z"]);});
+test("a long absence drops the oldest rows",()=>{const flow=resume(resume(emptyFlow(),"s1",ev(3),1000),"s1",ev(60),1000+STEP*500);assert.equal(flow.rows.length,ROWS+1);});
+test("another session starts the journal over",()=>assert.deepEqual(texts(resume(resume(emptyFlow(),"s1",ev(3),1000),"s2",ev(2,50),3000)),["t50","t51"]));
 test("nothing is shown until there is something to say",()=>assert.equal(resume(emptyFlow(),"s1",[],1000).rows.length,0));
 
 test("Home and Diagnostics share the latest 400 engine and Telegram events in time order", () => {
@@ -20,3 +22,5 @@ test("Home and Diagnostics share the latest 400 engine and Telegram events in ti
   assert.equal(connectionLogs(null).length, 0);
   assert.equal(connectionLogs({ engine: { logs: [entry(1)] } })[0].msg, "1");
 });
+test("a kept event from before the opening window is still shown",()=>{const list=ev(10);list[1].keep=true;const flow=resume(emptyFlow(),"s1",list,1000);assert.ok(texts(flow).includes("t1"));assert.equal(texts(resume(flow,"s1",list,1000+STEP*20)).filter((t)=>t==="t1").length,1);});
+test("a changed state is said again, an unchanged one is not",()=>{const k=(key,text)=>({key,text,keep:true});let flow=resume(emptyFlow(),"s1",[k("a","on")],1000);const all=[k("a","on"),k("b","on"),k("c","off"),k("d","on")];for(let i=1;i<6;i++)flow=resume(flow,"s1",all,1000+STEP*i);assert.deepEqual(texts(flow),["on","off","on"]);});

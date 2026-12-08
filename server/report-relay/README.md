@@ -122,7 +122,7 @@ curl -fsSL https://raw.githubusercontent.com/darkandcryssis-eng/evasion-desktop/
 отчёта в чате отчётов — бот отправит ответ пользователю, пока привязка активна.
 
 Адрес попадает в приложение при сборке релиза: переменная `REPORT_ENDPOINT` в
-`.github/workflows/release.yml` (по умолчанию `https://46-226-161-9.sslip.io/v1/report`,
+`.github/workflows/release.yml` (по умолчанию пусто, автоотправка выключена,
 переопределяется переменной репозитория Settings → Secrets and variables → Actions →
 Variables → `REPORT_ENDPOINT`).
 

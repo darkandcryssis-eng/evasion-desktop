@@ -98,8 +98,8 @@ func KnownServices() []string { return append([]string(nil), interceptServices..
 var (
 	// interceptProcesses — имена процессов средств перехвата.
 	interceptProcesses = []string{
-		"winws.exe",      // zapret (второе поколение)
-		"zapret.exe",     // zapret
+		"winws.exe",
+		"zapret.exe",
 		"goodbyedpi.exe", // GoodbyeDPI
 		"ciadpi.exe",     // byedpi
 		"byedpi.exe",     // byedpi

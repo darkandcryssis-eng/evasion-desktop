@@ -38,6 +38,11 @@ type albionLink struct {
 	// unanswered — время первого пакета клиента, после которого от серверов
 	// ничего не пришло; нулевое — ответы идут или клиент молчит.
 	unanswered time.Time
+	// quietSince и quietPackets — молчание серверов по факту: когда клиент
+	// начал слать без единого ответа и сколько пакетов ушло. Проверка туннеля
+	// их не сбрасывает, только ответ сервера.
+	quietSince   time.Time
+	quietPackets int
 }
 
 func newAlbionLink(tn albionTunnel) *albionLink {
@@ -69,6 +74,23 @@ func (l *albionLink) stalled(d time.Duration) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return !l.unanswered.IsZero() && time.Since(l.unanswered) >= d
+}
+
+// silence сообщает, сколько времени и пакетов клиент шлёт без ответов.
+func (l *albionLink) silence() (time.Duration, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.quietSince.IsZero() {
+		return 0, 0
+	}
+	return time.Since(l.quietSince), l.quietPackets
+}
+
+// answered отмечает ответ сервера (или начало нового отсчёта молчания).
+func (l *albionLink) answered() {
+	l.mu.Lock()
+	l.unanswered, l.quietSince, l.quietPackets = time.Time{}, time.Time{}, 0
+	l.mu.Unlock()
 }
 
 // rearm начинает отсчёт молчания заново: туннель проверен и жив, значит
@@ -189,7 +211,7 @@ func (c *albionConn) pump(pc net.PacketConn) {
 		c.mu.Lock()
 		c.pending = albionFresh(c.pending, time.Now().Add(-albionReplyGrace))
 		c.mu.Unlock()
-		c.link.rearm()
+		c.link.answered()
 		select {
 		case c.in <- albionDatagram{append([]byte(nil), buf[:n]...), from}:
 		case <-c.done:
@@ -247,6 +269,10 @@ func (c *albionConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	if c.link.unanswered.IsZero() {
 		c.link.unanswered = now
 	}
+	if c.link.quietSince.IsZero() {
+		c.link.quietSince = now
+	}
+	c.link.quietPackets++
 	c.link.mu.Unlock()
 	if cur != nil {
 		_, _ = cur.WriteTo(p, addr)

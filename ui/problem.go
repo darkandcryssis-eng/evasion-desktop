@@ -1,0 +1,238 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	wr "github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+// ProblemVerdict — итог проверки одного сервиса простыми словами.
+type ProblemVerdict struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Status string `json:"status"` // ok | fail | unknown | off
+	Text   string `json:"text"`
+}
+
+// RunProblemCheck — кнопка «Не работает»: проверяет сервисы и возвращает по
+// одному итогу на каждый.
+func (a *App) RunProblemCheck() ([]ProblemVerdict, error) {
+	if !a.serviceMu.TryLock() {
+		return nil, errors.New("проверка уже выполняется")
+	}
+	defer a.serviceMu.Unlock()
+	a.runServiceDiagnostics()
+	return a.problemVerdicts(), nil
+}
+
+func (a *App) problemVerdicts() []ProblemVerdict {
+	engine := a.engine.snapshot()
+	return buildProblemVerdicts(engine.Phase == phaseRunning, engine.Options.servicesOff(), a.reportServiceDiagnostics(), a.youTubeHealth(), a.engine.logHistory())
+}
+
+func buildProblemVerdicts(running bool, off []string, services []ServiceDiagnostic, youtube YouTubeHealthView, logs []LogLine) []ProblemVerdict {
+	disabled := map[string]bool{}
+	for _, id := range off {
+		disabled[id] = true
+	}
+	byID := map[string]ServiceDiagnostic{}
+	for _, s := range services {
+		byID[s.ID] = s
+	}
+	// probe сводит несколько проверок связи в один итог: сбой любой — сбой.
+	probe := func(ids ...string) (string, string) {
+		status, text := "unknown", "Не проверено"
+		for _, id := range ids {
+			s, ok := byID[id]
+			if !ok || s.Status == "" {
+				continue
+			}
+			if s.Status != "ok" {
+				text := s.Summary
+				if s.Advice != "" {
+					text += ". " + s.Advice
+				}
+				return "fail", text
+			}
+			status, text = "ok", "Отвечает"
+		}
+		return status, text
+	}
+	add := func(out []ProblemVerdict, id, name, service string, status, text string) []ProblemVerdict {
+		if service != "" && disabled[service] {
+			status, text = "off", "Выключен в «Сервисах», Evasion его не трогает"
+		}
+		return append(out, ProblemVerdict{ID: id, Name: name, Status: status, Text: text})
+	}
+	var out []ProblemVerdict
+	s, t := probe("discord-api", "discord-gateway", discordClientDiagnostic, discordGatewayClientDiagnostic)
+	out = add(out, "discord", "Discord", "discord", s, t)
+	s, t = voiceVerdict(running, disabled["voice-warp"], logs)
+	out = add(out, "discord-voice", "Голос Discord", "discord", s, t)
+	s, t = youtubeVerdict(running, youtube)
+	// Автопроверка открывает свои соединения, и они срываются чаще, чем у
+	// браузера, который повторяет попытки сам. Если по журналу видео у
+	// браузера реально идёт, сбой автопроверки не значит, что YouTube лежит.
+	if s == "fail" || (s == "unknown" && running) {
+		if total, good := connSummary(logs, "YouTube видео"); good > 0 && good*3 >= total {
+			s, t = "ok", fmt.Sprintf("Видео идёт (%d из %d соединений удачны). Часть соединений срывается, браузер повторяет их сам", good, total)
+		}
+	}
+	out = add(out, "youtube", "YouTube", "youtube", s, t)
+	s, t = probe("instagram-web")
+	out = add(out, "instagram", "Instagram", "instagram", s, t)
+	s, t = probe("threads-web")
+	out = add(out, "threads", "Threads", "instagram", s, t)
+	s, t = probe("telegram")
+	// Сайт web.telegram.org Evasion не обходит: его сбой не должен перекрывать
+	// работающее приложение.
+	if ws, _ := probe("telegram-web"); s == "ok" && ws == "fail" {
+		t = "Приложение отвечает. Сайт web.telegram.org не открывается, Evasion его не обходит"
+	} else if s == "unknown" {
+		s, t = ws, "Сайт: "+t
+		if ws == "ok" {
+			t = "Сайт отвечает"
+		} else if ws == "fail" {
+			_, t = probe("telegram-web")
+		}
+	}
+	out = add(out, "telegram", "Telegram", "", s, t)
+	return out
+}
+
+// connSummary читает из последней сводки соединений в журнале счётчики
+// сервиса: сколько соединений было и сколько из них получили ответ.
+func connSummary(logs []LogLine, service string) (total, good int) {
+	for i := len(logs) - 1; i >= 0; i-- {
+		if logs[i].Msg != "диагностика соединений" {
+			continue
+		}
+		_, rest, ok := strings.Cut(logs[i].Attrs, service+": подключений ")
+		if !ok {
+			return 0, 0
+		}
+		if _, err := fmt.Sscanf(rest, "%d, удачно %d", &total, &good); err != nil {
+			return 0, 0
+		}
+		return total, good
+	}
+	return 0, 0
+}
+
+func youtubeVerdict(running bool, h YouTubeHealthView) (string, string) {
+	if !running {
+		return "unknown", "Обход выключен, YouTube не проверяется"
+	}
+	if !h.Fresh {
+		return "unknown", "Автопроверка ещё не дала результата"
+	}
+	names := map[string]string{"site": "сайт", "image": "превью", "media_transport": "видео"}
+	var failed []string
+	for _, c := range h.Checks {
+		if n, ok := names[c.Target]; ok && !c.OK && (c.Target != "media_transport" || h.MediaObserved) {
+			failed = append(failed, n)
+		}
+	}
+	switch {
+	case len(failed) > 0:
+		return "fail", "Не отвечает: " + strings.Join(failed, ", ")
+	case h.Phase == "healthy" || h.Phase == "recovered" || h.Phase == "awaiting_media":
+		if !h.MediaObserved {
+			return "ok", "Сайт и превью отвечают. Видео проверится, когда откроете ролик"
+		}
+		return "ok", "Сайт, превью и видео отвечают"
+	case h.Phase == "checking" || h.Phase == "recovering":
+		return "unknown", "Идёт подбор способа"
+	}
+	return "fail", "Автопроверка сообщает о сбое"
+}
+
+// voiceVerdict судит о голосе по последней строке журнала о канале голоса:
+// отдельной проверки звука нет, пока пользователь не в голосовом канале.
+func voiceVerdict(running, warpOff bool, logs []LogLine) (string, string) {
+	if !running {
+		return "unknown", "Обход выключен"
+	}
+	if warpOff {
+		return "unknown", "WARP для голоса выключен, звук идёт напрямую"
+	}
+	const prefix = "голос Discord: "
+	for i := len(logs) - 1; i >= 0; i-- {
+		msg, ok := strings.CutPrefix(logs[i].Msg, prefix)
+		if !ok {
+			continue
+		}
+		has := func(s string) bool { return strings.Contains(msg, s) }
+		switch {
+		case has("сервер молчит"):
+			return "fail", "Туннель работает, но голосовой сервер не отвечает"
+		case has("не зарегистрировано"), has("не поднят"), has("не поднялся, повтор") && !has("запасной"), has("перестал отвечать"), has("не запущен"):
+			return "fail", "Туннель WARP не поднимается, звук идёт напрямую"
+		case has("сторонний VPN"):
+			return "ok", "Звук идёт через сторонний VPN"
+		case has("жду запуск клиента"), has("клиент закрыт"):
+			return "unknown", "Discord не запущен"
+		}
+		return "ok", "Звук идёт через туннель WARP"
+	}
+	return "unknown", "В журнале нет записей о голосе"
+}
+
+var problemStatusText = map[string]string{"ok": "РАБОТАЕТ", "fail": "СБОЙ", "unknown": "НЕ ПРОВЕРЕНО", "off": "ВЫКЛЮЧЕН"}
+
+// problemReportText — один файл для разбора: итоги, состояние приложения,
+// шаги проверок и журнал подключения.
+func problemReportText(version, build string, now time.Time, verdicts []ProblemVerdict, items []DiagnosticItem, services []ServiceDiagnostic, logs []LogLine) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Evasion %s %s, отчёт «Не работает»\r\nСоставлен: %s\r\n\r\n== Сервисы ==\r\n", version, build, now.Format("2006-01-02 15:04:05"))
+	for _, v := range verdicts {
+		fmt.Fprintf(&b, "%-14s %-13s %s\r\n", v.Name, problemStatusText[v.Status], v.Text)
+	}
+	b.WriteString("\r\n== Состояние приложения ==\r\n")
+	for _, it := range items {
+		fmt.Fprintf(&b, "%s: %s. %s\r\n", it.Name, it.Status, it.Detail)
+	}
+	b.WriteString("\r\n== Шаги проверок ==\r\n")
+	for _, s := range services {
+		fmt.Fprintf(&b, "%s: %s. %s\r\n", s.ID, s.Status, s.Summary)
+		for _, st := range s.Steps {
+			fmt.Fprintf(&b, "  %s: %s %d мс %s %s\r\n", st.ID, st.Status, st.MS, st.Code, st.Detail)
+		}
+	}
+	b.WriteString("\r\n== Журнал ==\r\n")
+	b.WriteString(logReportText(version, now, logs))
+	return b.String()
+}
+
+func (a *App) problemReport() string {
+	return problemReportText(appVersion, appBuild, time.Now(), a.problemVerdicts(), a.GetDiagnostics(), a.reportServiceDiagnostics(), a.engine.logHistory())
+}
+
+// SaveProblemReport сохраняет отчёт по последней проверке. Пустой путь без
+// ошибки — диалог закрыт без выбора.
+func (a *App) SaveProblemReport() (string, error) {
+	path, err := wr.SaveFileDialog(a.ctx, wr.SaveDialogOptions{Title: "Сохранить отчёт", DefaultFilename: "Evasion-report-" + time.Now().Format("20060102-150405") + ".txt", Filters: []wr.FileFilter{{DisplayName: "Текст (*.txt)", Pattern: "*.txt"}}})
+	if err != nil || path == "" {
+		return "", err
+	}
+	if filepath.Ext(path) == "" {
+		path += ".txt"
+	}
+	if err := os.WriteFile(path, []byte(a.problemReport()), 0o644); err != nil {
+		return "", fmt.Errorf("не удалось сохранить отчёт: %w", err)
+	}
+	return path, nil
+}
+
+// CopyProblemReport кладёт отчёт в буфер обмена.
+func (a *App) CopyProblemReport() error {
+	if err := wr.ClipboardSetText(a.ctx, a.problemReport()); err != nil {
+		return fmt.Errorf("не удалось скопировать отчёт: %w", err)
+	}
+	return nil
+}

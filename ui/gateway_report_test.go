@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/fitting-1c/evasion-ui/internal/netcheck"
 )
@@ -73,21 +72,6 @@ func TestDiscordProxyFileInReport(t *testing.T) {
 		{"discord.com", 9, 9, 0}, {"gateway.discord.gg", 5, 1, 4},
 	}) {
 		t.Fatalf("stats: %+v", stats)
-	}
-}
-
-func TestWARPHostsInReport(t *testing.T) {
-	dir := t.TempDir()
-	now := time.Date(2026, 12, 7, 19, 33, 0, 0, time.UTC)
-	if warpHostsLines(dir, now) != nil {
-		t.Fatal("missing file must add nothing")
-	}
-	writeState(t, dir, "warp-hosts.json", `{"gateway.discord.gg":"2026-12-07T20:00:00Z","cdn.discordapp.com":"2026-12-07T20:00:00Z",
-		"updates.discord.com":"2026-12-07T19:00:00Z","youtubei.googleapis.com":"2026-12-07T20:00:00Z","private.example":"2026-12-07T20:00:00Z"}`)
-	want := []string{"--- резерв WARP ---", "через туннель: Discord 2, других сервисов 1, прочих узлов 1",
-		"Discord: cdn.discordapp.com gateway.discord.gg", "сервисы: youtubei.googleapis.com"}
-	if got := warpHostsLines(dir, now); !slices.Equal(got, want) {
-		t.Fatalf("got %q", got)
 	}
 }
 

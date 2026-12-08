@@ -221,16 +221,36 @@ func restartDiscord(proxyAddress string, force bool) (discordStartResult, error)
 	return discordStartResult{Version: filepath.Base(dir), Tunnel: useTunnel}, nil
 }
 
+// discordDirectURLs — без прокси Discord запускается, только если напрямую
+// отвечают и API, и модуль обновления: иначе клиент виснет на «Checking for
+// updates», хотя discord.com открывается.
+var discordDirectURLs = []string{
+	"https://discord.com/api/v10/gateway",
+	"https://updates.discord.com/distributions/app/manifests/latest?channel=stable&platform=win&arch=x64",
+}
+
 func discordDirectHealthy() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://discord.com/api/v10/gateway", nil)
-	if err != nil {
-		return false
-	}
 	transport := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport}
+	results := make(chan bool, len(discordDirectURLs))
+	for _, target := range discordDirectURLs {
+		go func() { results <- discordURLHealthy(ctx, client, target) }()
+	}
+	healthy := true
+	for range discordDirectURLs {
+		healthy = <-results && healthy
+	}
+	return healthy
+}
+
+func discordURLHealthy(ctx context.Context, client *http.Client, target string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return false
+	}
 	response, err := client.Do(req)
 	if err != nil {
 		return false

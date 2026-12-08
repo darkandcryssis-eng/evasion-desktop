@@ -35,10 +35,6 @@ const usage = `Evasion — движок обхода DPI (этап 0, режим
   evasion albion-route       держать регионы Albion Online, закрытые провайдером, через WARP
   evasion albion-watch       куда ходит запущенный клиент Albion Online и отвечают ли серверы
   evasion hosts <sub>        управление hosts: apply|clean|status (транспорт A)
-  evasion warp <sub>         регистрация в Cloudflare WARP (Phase 2 туннеля)
-  evasion tunnel <sub>       WireGuard-туннель к WARP (Phase 2.2): ping
-  evasion discord-proxy     локальный резервный HTTPS-прокси только для Discord
-  evasion youtube-proxy     локальный HTTPS-прокси YouTube с direct/VLESS-маршрутом
 
 Для справки по команде: evasion <команда> -h
 `
@@ -67,8 +63,6 @@ func main() {
 		err = albionRouteCommand(ctx, args)
 	case "albion-watch":
 		err = albionWatchCommand(ctx, args)
-	case "game-profile":
-		err = gameProfileCommand(ctx, args)
 	case "youtube-probe":
 		err = youtubeProbeCommand(ctx, args)
 	case "youtube-tune":
@@ -93,14 +87,6 @@ func main() {
 		err = searchCommand(ctx, args)
 	case "hosts":
 		err = hostsCommand(ctx, args)
-	case "warp":
-		err = warpCommand(ctx, args)
-	case "tunnel":
-		err = tunnelCommand(ctx, args)
-	case "discord-proxy":
-		err = discordProxyCommand(ctx, args)
-	case "youtube-proxy":
-		err = youtubeProxyCommand(ctx, args)
 	case "-h", "--help", "help":
 		fmt.Fprint(os.Stdout, usage)
 		return

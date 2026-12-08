@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/config"
@@ -74,13 +75,18 @@ const (
 	// чаще, ненадёжен: YouTube на нём открывается, а видео грузится с паузами.
 	youtubeFlakyMinHellos = 24
 	youtubeFlakyPercent   = 25
+	// Одно окно с повторами — ещё не приговор: браузер повторяет рукопожатия и
+	// без блокировки (смена сети, выход из сна, потери на линии). Профиль
+	// признаётся ненадёжным, только если повторы держатся столько окон подряд.
+	youtubeFlakyWindows = 2
+	// Окно, набравшее рукопожатия быстрее этого срока, — разовое массовое
+	// переподключение браузера, а не обычный просмотр; по нему не судим.
+	youtubeFlakyMinSpan = 10 * time.Second
 	// При переборе профиль принимается, только если выдержал столько проверок
 	// подряд: одна удачная проверка у профиля «через раз» — частая случайность.
 	youtubeScanPasses = 3
 	// Ненадёжный профиль не предлагается снова столько времени.
 	youtubeFlakyCooldown = 30 * time.Minute
-	// Через сколько после ухода в WARP прямой путь YouTube проверяется снова.
-	youtubeWARPRecheck = 10 * time.Minute
 	// youtubeScanWorkers — сколько профилей проверяется одновременно при
 	// восстановлении. Пробы разведены по локальным портам (leases), поэтому
 	// параллельность не смешивает профили; 3 вместо 2 сокращает худший перебор
@@ -91,15 +97,25 @@ const (
 	youtubePageBytes = 64 << 10
 )
 
+// youtubeFlakyQuiet — до какого времени (unix) повторы рукопожатий браузера не
+// считаются признаком плохого профиля: после смены настроек прокси Windows
+// браузер переоткрывает все соединения разом.
+var youtubeFlakyQuiet atomic.Int64
+
+const youtubeFlakyQuietFor = 45 * time.Second
+
 // youtubeProbeTLS — подмена настроек TLS проверки в тестах.
 var youtubeProbeTLS func(*tls.Config)
 
 type youtubeMux struct {
-	dial        func(context.Context, string, string) (net.Conn, error)
-	mu          sync.Mutex
-	base        proxy.StrategyProvider
-	scope       *config.DomainSet
-	active      string
+	dial   func(context.Context, string, string) (net.Conn, error)
+	mu     sync.Mutex
+	base   proxy.StrategyProvider
+	scope  *config.DomainSet
+	active string
+	// image — отдельный профиль для узлов превью (ytimg.com); пусто — как у
+	// остального YouTube. Нужен там, где сайт и видео идут, а картинки нет.
+	image       string
 	choices     map[string]proxy.Selection
 	leases      map[youtubeLease]string
 	media       string
@@ -115,11 +131,15 @@ type youtubeMux struct {
 	// при текущем профиле. Повтор — рукопожатие не прошло с первого раза, и
 	// видео ждёт секунду и больше: так виден профиль, который «работает через раз».
 	liveHellos, liveRetx int
+	// liveSince — когда пришло первое рукопожатие текущего окна;
+	// flakyStreak — сколько окон подряд набрали долю повторов выше порога.
+	liveSince   time.Time
+	flakyStreak int
 }
 
 func newYouTubeMux(base proxy.StrategyProvider, scope *config.DomainSet) (*youtubeMux, error) {
 	p := &youtubeMux{base: base, scope: scope, active: "current", choices: map[string]proxy.Selection{}, leases: map[youtubeLease]string{}, wake: make(chan struct{}, 1)}
-	for _, name := range youtubetune.Profiles {
+	for _, name := range append(append([]string{}, youtubetune.Profiles...), youtubetune.ImageProfiles...) {
 		if name == "current" {
 			continue
 		}
@@ -142,11 +162,15 @@ func (p *youtubeMux) Select(m proxy.ConnMeta) proxy.Selection {
 	var cancelRound context.CancelFunc
 	p.mu.Lock()
 	name := p.active
-	if lease, ok := p.leases[youtubeLease{m.LocalPort, m.Host, m.Port}]; ok {
+	lease, leased := p.leases[youtubeLease{m.LocalPort, m.Host, m.Port}]
+	if leased {
 		name = lease
 	} else {
 		now := time.Now()
 		p.lastUse = now
+		if p.liveHellos == 0 {
+			p.liveSince = now
+		}
 		p.liveHellos++
 		if validMediaHost(m.SNI) {
 			host := strings.ToLower(m.SNI)
@@ -167,6 +191,11 @@ func (p *youtubeMux) Select(m proxy.ConnMeta) proxy.Selection {
 	}
 	if name == "active" {
 		name = p.active
+	}
+	// Проба с именем профиля проверяет именно его; живой трафик и проверка
+	// «как сейчас» берут для превью их отдельный профиль.
+	if (!leased || lease == "active") && p.image != "" && youtubetune.IsImageHost(m.SNI) {
+		name = p.image
 	}
 	p.mu.Unlock()
 	if cancelRound != nil {
@@ -205,7 +234,7 @@ func (p *youtubeMux) ReportFailure(sni string, failed core.StrategyID) {
 func (p *youtubeMux) set(name string) {
 	p.mu.Lock()
 	if p.active != name {
-		p.liveHellos, p.liveRetx = 0, 0
+		p.liveHellos, p.liveRetx, p.flakyStreak = 0, 0, 0
 	}
 	p.active = name
 	p.mu.Unlock()
@@ -215,17 +244,41 @@ func (p *youtubeMux) set(name string) {
 // сорвалось после рукопожатия.
 func (p *youtubeMux) noteRetransmit() { p.mu.Lock(); p.liveRetx++; p.mu.Unlock() }
 
-// flaky — у текущего профиля повторяется заметная доля живых рукопожатий.
-// Счётчики обнуляются, чтобы следующая оценка шла по свежему трафику.
+// flaky — у текущего профиля заметная доля живых рукопожатий повторяется
+// несколько окон подряд. Счётчики окна обнуляются, чтобы следующая оценка шла
+// по свежему трафику; hellos и retx — данные последнего окна.
 func (p *youtubeMux) flaky() (hellos, retx int, bad bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if time.Now().Unix() < youtubeFlakyQuiet.Load() {
+		p.liveHellos, p.liveRetx, p.flakyStreak = 0, 0, 0
+		return 0, 0, false
+	}
 	hellos, retx = p.liveHellos, p.liveRetx
 	if hellos < youtubeFlakyMinHellos {
 		return hellos, retx, false
 	}
+	burst := !p.liveSince.IsZero() && time.Since(p.liveSince) < youtubeFlakyMinSpan
 	p.liveHellos, p.liveRetx = 0, 0
-	return hellos, retx, retx*100 >= hellos*youtubeFlakyPercent
+	switch {
+	case burst:
+		return hellos, retx, false
+	case retx*100 < hellos*youtubeFlakyPercent:
+		p.flakyStreak = 0
+		return hellos, retx, false
+	}
+	p.flakyStreak++
+	if p.flakyStreak < youtubeFlakyWindows {
+		return hellos, retx, false
+	}
+	p.flakyStreak = 0
+	return hellos, retx, true
+}
+func (p *youtubeMux) setImage(name string) { p.mu.Lock(); p.image = name; p.mu.Unlock() }
+func (p *youtubeMux) imageProfile() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.image
 }
 func (p *youtubeMux) current() string { p.mu.Lock(); defer p.mu.Unlock(); return p.active }
 func (p *youtubeMux) mediaHost() (string, bool) {
@@ -288,7 +341,7 @@ func (p *youtubeMux) probe(ctx context.Context, name, target, url string, short 
 		if dial == nil {
 			dial = (&net.Dialer{Timeout: 3 * time.Second}).DialContext
 		}
-		c, e := dial(ctx, network, address)
+		c, e := dial(ctx, network, youtubePinned(ctx, address))
 		if e != nil {
 			return nil, e
 		}
@@ -414,6 +467,9 @@ func youtubeOnlyDNSFailures(checks []youtubeCheck) bool {
 }
 
 type youtubeRecovery struct {
+	// imagePin закрепляет узел превью за рабочим адресом, когда превью не
+	// идут ни на одном профиле; nil — не используется.
+	imagePin       *youtubeImagePin
 	paused         func() bool
 	route          func(bool)
 	fallback       bool
@@ -445,11 +501,6 @@ type youtubeRecovery struct {
 	onDNSBlocked func() bool
 	// flakyUntil — профили, признанные ненадёжными по живому трафику.
 	flakyUntil map[string]time.Time
-	// onExhausted уводит YouTube в туннель WARP, когда не помог ни один
-	// профиль; warpUntil — до каких пор перебор не повторяется (YouTube идёт
-	// через туннель, а прямой путь перепроверяется после этого срока).
-	onExhausted func()
-	warpUntil   time.Time
 }
 
 // Verify both handshake shapes concurrently, retaining full probe timeouts.
@@ -524,11 +575,69 @@ func (a *youtubeRecovery) candidates(ctx context.Context, old string) <-chan str
 	return results
 }
 
+// youtubeOnlyImageFailed — сайт и видеосеть прошли, не прошли только превью.
+func youtubeOnlyImageFailed(checks []youtubeCheck) bool {
+	if len(checks) != 3 {
+		return false
+	}
+	failed := false
+	for _, check := range checks {
+		if check.Target == "image" {
+			failed = !check.OK
+		} else if !check.OK {
+			return false
+		}
+	}
+	return failed
+}
+
+// scanImage ищет профиль, на котором превью проходят youtubeScanPasses раз
+// подряд при обеих формах рукопожатия. Пробы идут по своим портам (leases) и
+// живой трафик не трогают. Пустая строка — такого профиля нет.
+func (a *youtubeRecovery) scanImage(ctx context.Context) string {
+	skip := a.p.imageProfile()
+	if skip == "" {
+		skip = a.p.current()
+	}
+	order := append([]string{"split-sld", "split", "split-forward", "fake-sld", "multisplit", "fake-multisplit", "fake-disorder", "fake-forward", "fake-split", "overlap", "fake-overlap"}, youtubetune.ImageProfiles...)
+	for _, name := range order {
+		if name == skip {
+			continue
+		}
+		passed := true
+		for pass := 0; pass < youtubeScanPasses && passed; pass++ {
+			for _, short := range []bool{false, true} {
+				if ctx.Err() != nil {
+					return ""
+				}
+				passed = passed && youtubeImageOK(a.measure(ctx, name, short))
+			}
+		}
+		if passed {
+			return name
+		}
+	}
+	return ""
+}
+
+func youtubeImageOK(checks []youtubeCheck) bool {
+	for _, check := range checks {
+		if check.Target == "image" {
+			return check.OK
+		}
+	}
+	return false
+}
+
 func (a *youtubeRecovery) resetNetwork(id string, clearMedia bool) {
+	if a.imagePin != nil && a.network != "" && a.network != id {
+		a.imagePin.forget()
+	}
 	a.network = id
 	a.warm = a.load(id)
 	a.p.mu.Lock()
 	defer a.p.mu.Unlock()
+	a.p.image = ""
 	a.p.active = a.warm
 	if a.p.active == "" {
 		a.p.active = "current"
@@ -706,17 +815,49 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		}
 		return 30 * time.Second
 	}
-	if time.Now().Before(a.warpUntil) {
-		a.state.Phase = "warp"
-		a.emit()
-		return youtubeActiveInterval
-	}
 	if !a.lastScan.IsZero() && time.Since(a.lastScan) < 2*time.Minute {
 		a.state.Phase = "unavailable"
 		a.emit()
 		return 30 * time.Second
 	}
 	a.lastScan = time.Now()
+	if youtubeOnlyImageFailed(checks) {
+		// Сайт и видео идут, не грузятся только превью: общий профиль не
+		// трогаем, а узлам превью подбираем свой.
+		a.state.Phase = "recovering"
+		a.emit()
+		// Сначала адреса: если провайдер гасит сам адрес узла превью, профиль
+		// не поможет, а проверка адресов короче перебора профилей.
+		pinned := a.imagePin != nil && a.imagePin.pin(ctx)
+		if ctx.Err() != nil || a.identity() != id {
+			return 0
+		}
+		if !pinned {
+			name := a.scanImage(ctx)
+			if ctx.Err() != nil || a.identity() != id {
+				return 0
+			}
+			if name == "" {
+				if a.log != nil {
+					a.log.Warn("YouTube: превью (i.ytimg.com) не открываются ни с одного адреса и ни на одном профиле, остальной YouTube работает")
+				}
+				a.state.Phase = "unavailable"
+				a.emit()
+				return 30 * time.Second
+			}
+			a.p.setImage(name)
+			if a.log != nil {
+				a.log.Info("YouTube: для превью подобран отдельный профиль", "профиль", name)
+			}
+		}
+		a.consecutive = 0
+		a.failureByShape = [2]int{}
+		a.state.Failures = 0
+		a.state.Switches++
+		a.state.Phase = "recovered"
+		a.emit()
+		return youtubeRetryDelay
+	}
 	old := a.p.current()
 	a.state.Phase = "recovering"
 	a.emit()
@@ -801,19 +942,6 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 	// (так YouTube уходил с «через раз» на почти нерабочий). С прежнего
 	// профиля снимается и пометка ненадёжного — лучше его всё равно нет.
 	delete(a.flakyUntil, old)
-	// Прямой путь не пробивается ни одним профилем — YouTube уходит в туннель
-	// WARP (браузер ведёт его через локальный прокси по сценарию Windows).
-	// Перебор повторится через youtubeWARPRecheck: вдруг прямой путь ожил.
-	if a.onExhausted != nil {
-		a.onExhausted()
-		a.warpUntil = time.Now().Add(youtubeWARPRecheck)
-		if a.log != nil {
-			a.log.Warn("YouTube: ни один способ обхода не прошёл — YouTube идёт через туннель WARP")
-		}
-		a.state.Phase = "warp"
-		a.emit()
-		return youtubeActiveInterval
-	}
 	a.state.Phase = "unavailable"
 	a.emit()
 	return 30 * time.Second
@@ -822,7 +950,7 @@ func (a *youtubeRecovery) emit() {
 	if a.route != nil {
 		a.state.Route = "direct"
 		if a.fallback {
-			a.state.Route = "vless"
+			a.state.Route = "vpn"
 		}
 	}
 	a.state.PID = enginePID()
@@ -851,6 +979,10 @@ func (a *youtubeRecovery) logState() {
 		"маршрут", a.state.Route, "срывов", a.state.Failures, "не_прошли", strings.Join(failed, ","), "узел_видео", a.media)
 }
 func (a *youtubeRecovery) run(ctx context.Context) {
+	if a.imagePin != nil {
+		a.imagePin.restore()
+		defer a.imagePin.clear()
+	}
 	defer func() { a.setFallback(false); a.state.Phase = "stopped"; a.emit() }()
 	for {
 		d := a.round(ctx)
@@ -1031,6 +1163,9 @@ func prepareYouTubeAuto(cfg *config.Config, domains *config.DomainSet, groups []
 		}
 	}
 	mode := config.QUICBlock
+	if cfg.QUICMode == config.QUICFake {
+		mode = config.QUICFake
+	}
 	cfg.YouTubeQUICMode = &mode
 	if next, e := cfg.DomainSet(groups); e == nil {
 		return next, true

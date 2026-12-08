@@ -17,7 +17,6 @@ import (
 )
 
 const defaultTelegramPort = 17655
-const defaultTelegramTunnelAddress = "127.0.0.1:17659"
 
 type telegramSettings struct {
 	Community bool   `json:"community"`
@@ -209,9 +208,6 @@ func (a *App) startTelegramProxyLocked(port int) error {
 	cachePath, networkKey := telegramRouteCache(dataDir())
 	journalPath := filepath.Join(dataDir(), "telegram-disconnects.jsonl")
 	opts := tgproxy.Options{Secret: secret, Community: cfg.Community, CachePath: cachePath, JournalPath: journalPath, NetworkKey: networkKey}
-	if gameRouteView(dataDir()).Configured {
-		opts.Tunnel = tgproxy.CONNECTDialer(defaultTelegramTunnelAddress)
-	}
 	server, err := tgproxy.New(opts)
 	if err != nil {
 		return err

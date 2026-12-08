@@ -107,10 +107,13 @@ func appendStrictEndpoint(dst []string, ep string) []string {
 // and DNS stay in the kernel.
 const voiceFilter = "((outbound and udp and udp.DstPort != 443 and (" +
 	voiceDiscoveryMatch + " or " + voiceSTUNMatch + " or " + telegramDTLSMatch + " or " + telegramReflectorMatch +
-	")) or " + telegramInboundReplyMatch + ") and not impostor"
+	")) or " + telegramInboundReplyMatch + " or " + voiceDiscoveryReplyMatch + ") and not impostor"
 
 const (
-	voiceDiscoveryMatch = "(udp.PayloadLength == 74 and udp.Payload16[0] == 0x0001 and udp.Payload16[1] == 70)"
+	// Ответ сервера на IP discovery: по нему видно, что способ открытия
+	// голосового потока прошёл.
+	voiceDiscoveryReplyMatch = "(inbound and udp and udp.PayloadLength == 74 and udp.Payload16[0] == 0x0002 and udp.Payload16[1] == 70)"
+	voiceDiscoveryMatch      = "(udp.PayloadLength == 74 and udp.Payload16[0] == 0x0001 and udp.Payload16[1] == 70)"
 	// STUN Binding (0x0001) and TURN Allocate/Refresh/CreatePermission/ChannelBind
 	// open WebRTC media paths (Discord screen share, Telegram calls). Userspace
 	// filters down to Discord media ports, Telegram CIDRs, and Telegram Desktop
@@ -577,6 +580,10 @@ func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Foolin
 	tgEngine := newTelegramCallEngine(owner, newTelegramReflectorTracker())
 	tgTunnel := newTelegramCallTunnel(ctx, owner, logger)
 	defer tgTunnel.Close()
+	tuner := newVoiceTuner(voiceRecipePath)
+	flows := newVoiceFlows(ctx, logger)
+	local := newVoiceLocal(ctx, flows.probes)
+	flows.local = local
 	diagnosticsCtx, stopDiagnostics := context.WithCancel(ctx)
 	diagnosticsDone := make(chan struct{})
 	go func() {
@@ -611,6 +618,14 @@ func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Foolin
 			if tgEngine.ObserveInbound(pkt) {
 				tgTunnel.notifyDirectReply()
 			}
+			if _, dstPort, ok := voiceUDPPorts(pkt); ok && flows.probes.owns(dstPort) {
+				// Ответ на проверочный запрос: его читает сама проверка.
+			} else if isDiscordVoiceReply(pkt) {
+				tuner.reply()
+				if server, clientPort, ok := voiceReplySource(pkt); ok {
+					flows.Watch(server, clientPort, tuner)
+				}
+			}
 			if err := conn.Send(pkt); err != nil {
 				logger.Warn("десинк голоса: не удалось пропустить входящий пакет", "ошибка", err)
 			}
@@ -642,17 +657,63 @@ func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Foolin
 		}
 
 		ttl := hops.Default.FakeTTL(voicePacketDestination(pkt), 1, voiceDecoyTTL)
-		if pkts, target := buildVoiceDecoysFor(pkt, fool, ttl, voiceDecoyRepeats, payload, nil, nil); target == voiceTargetDiscord {
-			pkts = append(buildVoiceCovers(pkt, voiceDecoyRepeats), pkts...)
-			for _, p := range pkts {
+		if srcPort, _, ok := voiceUDPPorts(pkt); ok {
+			if recipe, first, probe := flows.probes.outbound(srcPort); probe {
+				pkts := []capture.Packet{pkt}
+				if first {
+					pkts = buildVoiceRecipe(pkt, recipe, ttl)
+				}
+				for _, p := range pkts {
+					if err := conn.Send(p); err != nil {
+						logger.Warn("десинк голоса: не удалось отправить пакет", "ошибка", err)
+					}
+				}
+				continue
+			}
+		}
+		if server, clientPort, ok := voiceDiscoveryRequest(pkt); ok {
+			now := time.Now()
+			mode, ext, note := local.decide(server, now)
+			if note != "" {
+				logger.Info("голос Discord: "+note, "адрес", server.String())
+			}
+			if mode == voiceLocalUnknown {
+				// Идёт разведка внешнего адреса: клиент повторит запрос сам.
+				continue
+			}
+			if mode == voiceLocalAnswer {
+				if pkts, ok := local.answer(pkt, server, clientPort, ext, now); ok {
+					for _, p := range pkts {
+						if err := conn.Send(p); err != nil {
+							logger.Warn("десинк голоса: не удалось отправить пакет", "ошибка", err)
+						}
+					}
+					acted++
+					logger.Info("голос Discord: клиенту дан местный ответ IP discovery, запрос на сервер не ушёл",
+						"адрес", server.String(), "внешний_адрес", netip.AddrPortFrom(ext, clientPort).String())
+					flows.Watch(server, clientPort, tuner)
+					continue
+				}
+			}
+		}
+		if _, target := buildVoiceDecoysFor(pkt, fool, ttl, voiceDecoyRepeats, payload, nil, nil); target == voiceTargetDiscord {
+			recipe, changed := tuner.request(time.Now())
+			if changed {
+				requests, replies := tuner.counts()
+				logger.Info("десинк голоса: сервер Discord не отвечает, взят другой способ",
+					"способ", recipe.name, "запросов", requests, "ответов", replies)
+			}
+			for _, p := range buildVoiceRecipe(pkt, recipe, ttl) {
 				if err := conn.Send(p); err != nil {
 					logger.Warn("десинк голоса: не удалось отправить пакет", "ошибка", err)
 				}
 			}
 			acted++
-			if acted == 1 || time.Since(lastReport) >= voiceReportEvery {
+			if acted == 1 || changed || time.Since(lastReport) >= voiceReportEvery {
+				_, replies := tuner.counts()
 				logger.Info("десинк голоса применён (Discord IP discovery / STUN)",
-					"применено", acted, "датаграмм_udp", dgrams)
+					"применено", acted, "датаграмм_udp", dgrams, "способ", recipe.name,
+					"ответов", replies, "адрес", voicePacketDestination(pkt).String())
 				lastReport = time.Now()
 			}
 			if ctx.Err() != nil {

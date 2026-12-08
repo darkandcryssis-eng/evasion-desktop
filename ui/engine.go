@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +26,9 @@ const (
 
 const (
 	logRingSize = 400
+	// logHistorySize — журнал для сохранения в файл: длиннее того, что показано
+	// в окне, чтобы в отчёт попали и первые минуты после запуска.
+	logHistorySize = 6000
 	// stopTimeout — сколько ждать штатной остановки после закрытия stdin,
 	// прежде чем убить процесс. Движку нужно закрыть WinDivert, сбросить
 	// rtctrack и журналы; обычно это доли секунды.
@@ -45,11 +49,15 @@ type StartOptions struct {
 	// чтобы браузер сразу шёл по TCP с обходом. Автовосстановление работает
 	// поверх, как обычно.
 	Boost bool `json:"boost"`
+	// ServicesOff — сервисы, выключенные на экране «Сервисы», через запятую:
+	// discord, youtube, instagram, voice-warp. Их трафик движок не трогает.
+	ServicesOff string `json:"servicesOff"`
 }
 
 var (
 	allowedVoice = map[string]bool{"off": true, "ttl": true, "badsum": true, "ttl-quic": true, "badsum-quic": true}
-	allowedQuic  = map[string]bool{"off": true, "block": true, "desync": true}
+	allowedQuic  = map[string]bool{"off": true, "block": true, "desync": true, "fake": true}
+	allowedOff   = map[string]bool{"discord": true, "youtube": true, "instagram": true, "voice-warp": true}
 )
 
 func (o StartOptions) validate() error {
@@ -59,7 +67,22 @@ func (o StartOptions) validate() error {
 	if !allowedQuic[o.Quic] {
 		return fmt.Errorf("недопустимый режим QUIC %q", o.Quic)
 	}
+	for _, name := range o.servicesOff() {
+		if !allowedOff[name] {
+			return fmt.Errorf("неизвестный сервис %q", name)
+		}
+	}
 	return nil
+}
+
+func (o StartOptions) servicesOff() []string {
+	var out []string
+	for _, name := range strings.Split(o.ServicesOff, ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // LogLine — строка журнала движка (slog JSON со stderr) в удобном виде.
@@ -126,6 +149,7 @@ type engineManager struct {
 	discordProxy  string
 	discordForce  bool
 	logs          []LogLine
+	history       []LogLine
 	ready         chan struct{}
 	stopAsked     bool
 
@@ -215,13 +239,11 @@ func (m *engineManager) start(l layout, opts StartOptions, gameFlags ...string) 
 		// проходит (видеосерверы на нём работали, сайт и превью на fake — нет).
 		args = append(args, "--youtube-profile", "split-sld")
 	}
-	if gameRouteView(l.Base).Configured {
-		args = append(args,
-			"--discord-tunnel-profile", filepath.Join(l.Base, gameRouteFile),
-			"--youtube-tunnel-profile", filepath.Join(l.Base, gameRouteFile),
-			"--telegram-tunnel-profile", filepath.Join(l.Base, gameRouteFile),
-		)
+	if off := opts.servicesOff(); len(off) > 0 {
+		args = append(args, "--services-off", strings.Join(off, ","))
 	}
+	// Маршрут Albion включается, только если игра добавлена на вкладке «Игры».
+	args = append(args, "--albion-route-games", filepath.Join(l.Base, "game-filter.json"))
 	args = append(args, customIPArgs(l.Base)...)
 	if len(gameFlags) > 0 {
 		args = append([]string{"run", "--game-only", "--json", "--stop-on-stdin-eof"}, gameFlags...)
@@ -262,6 +284,7 @@ func (m *engineManager) start(l layout, opts StartOptions, gameFlags ...string) 
 	m.telegramCalls = nil
 	m.discordProxyStats = nil
 	m.logs = nil
+	m.history = nil
 	m.stopAsked = false
 	m.crashedAt = time.Time{}
 	m.done = make(chan struct{})
@@ -290,6 +313,7 @@ func (m *engineManager) wait(cmd *exec.Cmd, readers *sync.WaitGroup) {
 	case m.stopAsked:
 		// Убит по таймауту остановки.
 		m.phase = phaseStopped
+		go clearEngineProxyScript(cmd.Path, cmd.Dir)
 		if m.lastErr == "" {
 			m.lastErr = "движок не остановился штатно и был завершён принудительно"
 		}
@@ -297,6 +321,7 @@ func (m *engineManager) wait(cmd *exec.Cmd, readers *sync.WaitGroup) {
 		m.phase = phaseStopped
 	default:
 		m.phase = phaseFailed
+		go clearEngineProxyScript(cmd.Path, cmd.Dir)
 		if m.lastErr == "" {
 			m.lastErr = fmt.Sprintf("движок завершился: %v", err)
 		}
@@ -442,6 +467,7 @@ func (m *engineManager) consumeLogLine(text string) {
 	if len(m.logs) > logRingSize {
 		m.logs = m.logs[len(m.logs)-logRingSize:]
 	}
+	m.keep(line)
 	switch {
 	case line.Level == "TEXT":
 		// main печатает итоговую ошибку команды одной строкой без JSON.
@@ -472,14 +498,31 @@ func (m *engineManager) consumeLogLine(text string) {
 	}
 }
 
+// keep дописывает строку в журнал для сохранения. Вызывается под m.mu.
+func (m *engineManager) keep(line LogLine) {
+	m.history = append(m.history, line)
+	if len(m.history) > logHistorySize+logHistorySize/4 {
+		m.history = append([]LogLine(nil), m.history[len(m.history)-logHistorySize:]...)
+	}
+}
+
+// logHistory возвращает копию журнала для сохранения.
+func (m *engineManager) logHistory() []LogLine {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]LogLine(nil), m.history...)
+}
+
 // note добавляет в журнал строку самой оболочки; ошибкой она не считается.
 func (m *engineManager) note(msg string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.logs = append(m.logs, LogLine{At: time.Now().Format(time.RFC3339), Level: "INFO", Msg: msg})
+	line := LogLine{At: time.Now().Format(time.RFC3339), Level: "INFO", Msg: msg}
+	m.logs = append(m.logs, line)
 	if len(m.logs) > logRingSize {
 		m.logs = m.logs[len(m.logs)-logRingSize:]
 	}
+	m.keep(line)
 }
 
 func attrSuffix(a string) string {
@@ -566,4 +609,16 @@ func (m *engineManager) awaitStartup() error {
 		return errors.New(state.Error)
 	}
 	return errors.New("движок завершился до подтверждения готовности")
+}
+
+// clearEngineProxyScript: движок, завершённый аварийно, не успевает убрать из
+// Windows свой сценарий прокси (Instagram и Threads); его снимает отдельный
+// короткий запуск. Пока жив другой экземпляр движка, сценарий не трогается.
+func clearEngineProxyScript(engine, dir string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, engine, "cleanup", "--proxy-script")
+	cmd.Dir = dir
+	hideConsole(cmd)
+	_ = cmd.Run()
 }

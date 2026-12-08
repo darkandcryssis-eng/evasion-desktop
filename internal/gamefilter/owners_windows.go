@@ -150,7 +150,7 @@ func (o *Owners) refresh() {
 	direct := map[uint32]bool{}
 	identities := map[uint32]keptProcess{}
 	for _, p := range processes {
-		if p.pid <= 4 || Protected(p.name) {
+		if p.pid <= 4 || o.options.protected(p.name) {
 			continue
 		}
 		candidate := false
@@ -175,7 +175,8 @@ func (o *Owners) refresh() {
 	// A game stays covered after the launcher that started it has exited.
 	for _, p := range processes {
 		k, ok := o.kept[p.pid]
-		if !ok || selected[p.pid] != "" || Protected(p.name) {
+		// A system set covers only the processes it names.
+		if o.options.System || !ok || selected[p.pid] != "" || o.options.protected(p.name) {
 			continue
 		}
 		if image, created := processIdentity(p.pid); created != 0 && created == k.created && strings.EqualFold(image, k.image) {
@@ -189,7 +190,7 @@ func (o *Owners) refresh() {
 	for range 8 {
 		changed := false
 		for _, p := range processes {
-			if selected[p.pid] != "" || p.parent == p.pid || selected[p.parent] == "" || Protected(p.name) {
+			if o.options.System || selected[p.pid] != "" || p.parent == p.pid || selected[p.parent] == "" || o.options.protected(p.name) {
 				continue
 			}
 			image := images[p.pid]
@@ -320,7 +321,13 @@ func (o *Owners) Changed() <-chan struct{} { return o.changed }
 
 // RunningImages returns the full paths of running processes with the given
 // executable names, so a game can be selected without asking for its folder.
-func RunningImages(names ...string) []string {
+func RunningImages(names ...string) []string { return runningImages(false, names) }
+
+// SystemImages — то же для процессов, которые выбирает сам Evasion: имя может
+// быть защищённым.
+func SystemImages(names ...string) []string { return runningImages(true, names) }
+
+func runningImages(system bool, names []string) []string {
 	processes, err := processList()
 	if err != nil {
 		return nil
@@ -329,7 +336,7 @@ func RunningImages(names ...string) []string {
 	out := []string{}
 	for _, p := range processes {
 		for _, name := range names {
-			if !strings.EqualFold(p.name, name) || Protected(p.name) {
+			if !strings.EqualFold(p.name, name) || (!system && Protected(p.name)) {
 				continue
 			}
 			image := processImage(p.pid)

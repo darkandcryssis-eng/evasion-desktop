@@ -440,7 +440,6 @@ func (a *App) reportLogLines() []string {
 	}
 	out = append(out, connDiagLines(dataDir())...)
 	out = append(out, discordProxyLines(dataDir())...)
-	out = append(out, warpHostsLines(dataDir(), time.Now())...)
 	if tg := a.GetTelegramState().Logs; len(tg) > 0 {
 		out = append(out, "--- прокси Telegram ---")
 		for _, l := range tg[max(0, len(tg)-60):] {
@@ -648,41 +647,4 @@ func discordProxyFileStats(dir string) *reportDiscordProxy {
 		rows = append(rows, map[string]any{"host": h.Host, "connections": float64(h.Connections), "replied": float64(h.Replied), "unreplied": float64(h.Unreplied)})
 	}
 	return readDiscordProxyStats(snap.At.UTC().Format(time.RFC3339), rows)
-}
-
-// warpHostsLines — узлы, которые резерв WARP сейчас ведёт через туннель
-// (state/warp-hosts.json). Узлы вне списка сервисов отчёт всё равно скрывает,
-// поэтому они только считаются.
-func warpHostsLines(dir string, now time.Time) []string {
-	data, err := os.ReadFile(filepath.Join(dir, "state", "warp-hosts.json"))
-	if err != nil {
-		return nil
-	}
-	var hosts map[string]time.Time
-	if json.Unmarshal(data, &hosts) != nil {
-		return nil
-	}
-	var discord, services []string
-	other := 0
-	for host, until := range hosts {
-		switch {
-		case !now.Before(until):
-		case strings.Contains(host, "discord"):
-			discord = append(discord, host)
-		case reportAllowedHost(host):
-			services = append(services, host)
-		default:
-			other++
-		}
-	}
-	sort.Strings(discord)
-	sort.Strings(services)
-	out := []string{"--- резерв WARP ---", fmt.Sprintf("через туннель: Discord %d, других сервисов %d, прочих узлов %d", len(discord), len(services), other)}
-	if len(discord) > 0 {
-		out = append(out, "Discord: "+strings.Join(discord, " "))
-	}
-	if len(services) > 0 {
-		out = append(out, "сервисы: "+strings.Join(services, " "))
-	}
-	return out
 }

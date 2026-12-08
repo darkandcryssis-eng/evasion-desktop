@@ -44,6 +44,11 @@ const (
 	PresetTLSCover681Apple     = "tls_cover_681_apple"
 	PresetTLSCover681Microsoft = "tls_cover_681_microsoft"
 	PresetTLSCover681Yandex    = "tls_cover_681_yandex"
+	// PresetTLSCover568VK — 568-байтный cover с SNI vk.com для разреза с
+	// перекрытием (tcp_overlap с offset), второй узор для узлов Discord. В
+	// coverPresetNames не входит:
+	// перекрытие конца нагрузки рассчитано на 681 байт.
+	PresetTLSCover568VK = "tls_cover_568_vk"
 )
 
 // fakePresets — реестр именованных нагрузок фейка. Это не настройка, а свойства
@@ -63,6 +68,7 @@ var fakePresets = map[string][]byte{
 	PresetTLSCover681Apple:     tlsfake.CoverClientHello681Apple(),
 	PresetTLSCover681Microsoft: tlsfake.CoverClientHello681Microsoft(),
 	PresetTLSCover681Yandex:    tlsfake.CoverClientHello681Yandex(),
+	PresetTLSCover568VK:        tlsfake.CoverClientHello568VK(),
 }
 
 // FakePresetNames возвращает имена всех зарегистрированных пресетов в
@@ -80,6 +86,7 @@ func FakePresetNames() []string {
 		PresetTLSCover681Apple,
 		PresetTLSCover681Microsoft,
 		PresetTLSCover681Yandex,
+		PresetTLSCover568VK,
 	}
 	return names
 }

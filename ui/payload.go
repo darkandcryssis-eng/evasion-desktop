@@ -21,12 +21,10 @@ import (
 var payloadFS embed.FS
 
 const (
-	payloadXray        = "xray.exe"
-	payloadXrayLicense = "Xray-LICENSE.txt"
-	payloadConfig      = "config.json"
-	payloadDivertDLL   = "WinDivert.dll"
-	payloadDivertSys   = "WinDivert64.sys"
-	payloadDivertLic   = "WinDivert-LICENSE.txt"
+	payloadConfig    = "config.json"
+	payloadDivertDLL = "WinDivert.dll"
+	payloadDivertSys = "WinDivert64.sys"
+	payloadDivertLic = "WinDivert-LICENSE.txt"
 
 	// runtimeDirName — подкаталог рядом с Evasion.exe, куда распаковывается
 	// пакет. WinDivert.dll обязана лежать рядом с evasion.exe: движок грузит
@@ -127,13 +125,6 @@ func extractPayload(l layout) error {
 	if cfg, ok := payloadFile(payloadConfig); ok {
 		if err := writeIfChanged(filepath.Join(l.Runtime, payloadConfig), cfg); err != nil {
 			return err
-		}
-	}
-	for _, name := range []string{payloadXray, payloadXrayLicense} {
-		if data, ok := payloadFile(name); ok {
-			if err := writeIfChanged(filepath.Join(l.Runtime, name), data); err != nil {
-				return err
-			}
 		}
 	}
 	for _, name := range []string{payloadDivertDLL, payloadDivertSys, payloadDivertLic} {

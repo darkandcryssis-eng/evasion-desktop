@@ -77,8 +77,6 @@ type runInfo struct {
 // поведение и способ быстро поменять параметр без правки файла.
 func runCommand(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	gameProfileFlag := fs.String("game-vless-profile", "", "encrypted per-user game profile")
-	gameSOCKSFlag := fs.String("game-socks", "", "local game tunnel endpoint")
 	gameOnlyFlag := fs.Bool("game-only", false, "independent game filter")
 	gameAdaptive := fs.Bool("game-adaptive", true, "enable only after unanswered game traffic")
 	gameModeFlag := fs.String("game-mode", "off", "off|auto|gentle|balanced|strong")
@@ -93,7 +91,9 @@ func runCommand(ctx context.Context, args []string) error {
 		quicFlag        = fs.String("quic", "", "режим QUIC: block|desync|off (переопределяет конфиг)")
 		groupsFlag      = fs.String("groups", "", "ограничить радиус группами через запятую")
 		albionRouteFlag = fs.Bool("albion-route", true, "intercept: при запущенном Albion Online вести регионы, закрытые провайдером, через WARP")
-		siteReserveFlag = fs.Bool("site-reserve", true, "intercept: сайты, замерзающие после рукопожатия, уводить в WARP через системный PAC")
+		voiceWARPFlag   = fs.Bool("discord-voice-warp", true, "intercept: без стороннего VPN вести UDP голоса Discord через WARP")
+		albionGames     = fs.String("albion-route-games", "", "intercept: файл со списком игр пользователя; маршрут Albion работает, только если клиент игры в нём есть")
+		servicesOff     = fs.String("services-off", "", "выключенные сервисы через запятую: discord|youtube|instagram|voice-warp")
 		radiusFlag      = fs.String("radius", "", "режим радиуса: groups|all (переопределяет конфиг)")
 		stateDir        = fs.String("state-dir", defaultStateDir, "каталог состояния для команд status и portfolio")
 		replanEach      = fs.Duration("replan", time.Minute, "период пересчёта снимка контуром управления")
@@ -101,9 +101,6 @@ func runCommand(ctx context.Context, args []string) error {
 		searchGen       = fs.Bool("search", false, "intercept+auto: фоновый генератор ищет новые стратегии и пополняет портфель (5.6)")
 		voiceFlag       = fs.String("voice", "ttl", "intercept: десинк голоса Discord по UDP: off|ttl|badsum|ttl-quic|badsum-quic|probe (default: ttl)")
 		ytProfile       = fs.String("youtube-profile", "", "intercept: стартовый профиль автоподбора YouTube (split|overlap|fake-sld|media-sld|...); автоподбор продолжает работать поверх")
-		discordProfile  = fs.String("discord-tunnel-profile", "", "intercept: зашифрованный VLESS-профиль резервного маршрута Discord")
-		youtubeProfile  = fs.String("youtube-tunnel-profile", "", "intercept: зашифрованный VLESS-профиль автоматического резерва YouTube")
-		telegramProfile = fs.String("telegram-tunnel-profile", "", "intercept: зашифрованный VLESS-профиль резервного маршрута Telegram")
 		ipListFlag      = fs.String("ip-list", "", "intercept: файл со своими IP и подсетями, к которым обход применяется по адресу назначения")
 		redirectF       = fs.Bool("rtc-redirect", false, "intercept: переклеивать душимые RTC-порты Discord (2053/2083/2087/2096) на живой 8443")
 		jsonOut         = fs.Bool("json", false, "машинно-читаемый вывод")
@@ -143,10 +140,7 @@ func runCommand(ctx context.Context, args []string) error {
 		if !games.Enabled() {
 			return errors.New("выберите игровой режим")
 		}
-		if *gameProfileFlag != "" {
-			return runGameProfile(ctx, games, *gameAdaptive, *gameProfileFlag, newLogger(os.Stderr, *jsonOut), *jsonOut)
-		}
-		return runGamesOnly(ctx, games, *gameAdaptive, newLogger(os.Stderr, *jsonOut), *jsonOut, *gameSOCKSFlag)
+		return runGamesOnly(ctx, games, *gameAdaptive, newLogger(os.Stderr, *jsonOut), *jsonOut)
 	}
 	if *mode != "proxy" && *mode != "intercept" {
 		return fmt.Errorf("неизвестный режим %q: доступны proxy (этап 0) и intercept (этап 1)", *mode)
@@ -177,8 +171,18 @@ func runCommand(ctx context.Context, args []string) error {
 		cfg.BlockQUIC = m == config.QUICBlock
 	}
 
-	addWARPRegistrationHost(cfg)
-	groupNames := parseGroups(*groupsFlag)
+	if *albionRouteFlag || *voiceWARPFlag {
+		addWARPRegistrationHost(cfg)
+	}
+	albionGamesFile = *albionGames
+	off, err := parseServicesOff(*servicesOff)
+	if err != nil {
+		return err
+	}
+	groupNames, err := enabledGroups(cfg.Groups, parseGroups(*groupsFlag), off)
+	if err != nil {
+		return err
+	}
 	domainSet, err := cfg.DomainSet(groupNames)
 	if err != nil {
 		return err
@@ -214,24 +218,22 @@ func runCommand(ctx context.Context, args []string) error {
 		if *ytProfile != "" && !youtubeProfileAllowed(*ytProfile) {
 			return fmt.Errorf("неизвестный профиль YouTube %q", *ytProfile)
 		}
-		return runIntercept(interceptOptions{
-			ctx:             ctx,
-			cfg:             cfg,
-			domainSet:       domainSet,
-			groupNames:      groupNames,
-			logger:          logger,
-			jsonOut:         *jsonOut,
-			auto:            *autoPilot,
-			search:          *searchGen,
-			voice:           voice,
-			redirect:        *redirectF,
-			ytStartProfile:  *ytProfile,
-			discordProfile:  *discordProfile,
-			youtubeProfile:  *youtubeProfile,
-			telegramProfile: *telegramProfile,
-			ipListPath:      *ipListFlag,
-			siteReserve:     *siteReserveFlag,
-			albionRoute:     *albionRouteFlag,
+		return runInterceptFollowingVPN(interceptOptions{
+			ctx:              ctx,
+			cfg:              cfg,
+			domainSet:        domainSet,
+			groupNames:       groupNames,
+			logger:           logger,
+			jsonOut:          *jsonOut,
+			auto:             *autoPilot,
+			search:           *searchGen,
+			voice:            voice,
+			redirect:         *redirectF,
+			ytStartProfile:   *ytProfile,
+			ipListPath:       *ipListFlag,
+			albionRoute:      *albionRouteFlag,
+			discordVoiceWARP: *voiceWARPFlag && !off[serviceVoiceWARP] && !off[serviceDiscord],
+			discordOff:       off[serviceDiscord],
 		})
 	}
 

@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net"
 	"path/filepath"
 	"testing"
 	"time"
@@ -144,5 +146,36 @@ func TestEvolverPromotesAndPrunes(t *testing.T) {
 	fresh.restore()
 	if networkFingerprint() != "" && len(fresh.evolved) != evolveKeep {
 		t.Fatalf("восстановлено %d стратегий, ждали %d", len(fresh.evolved), evolveKeep)
+	}
+}
+
+func TestEvolverFallsBackToSiteWhenManifestIsFrozen(t *testing.T) {
+	cfg, err := loadConfig(filepath.Join("..", "..", "examples", "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, err := proxy.NewMultiGroupProvider([]proxy.GroupRule{
+		{Name: "discord_cdn", Matcher: suffixMatcher("stable.dl2.discordapp.net"), Strategies: cfg.StrategiesRotation["discord_cdn"]},
+		{Name: "discord_web", Matcher: suffixMatcher("discord.com"), Strategies: cfg.StrategiesRotation["discord_web"]},
+		{Name: "discord_updates", Matcher: suffixMatcher("updates.discord.com"), Strategies: cfg.StrategiesRotation["discord_updates"]},
+	}, nil, suffixMatcher("none.test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dials := 0
+	dial := func(context.Context, string, string) (net.Conn, error) {
+		dials++
+		return nil, errors.New("frozen")
+	}
+	evolver := newDiscordEvolver(provider, dial, slog.New(slog.DiscardHandler))
+	target, err := evolver.target(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.String() != evolveFallbackURL || evolver.minBytes != 0 {
+		t.Fatalf("цель %s, порог %d", target, evolver.minBytes)
+	}
+	if want := 1 + len(provider.Strategies(evolveUpdatesGrp)); dials != want {
+		t.Fatalf("манифест запрошен %d раз, ждали %d (без приёма и на каждой стратегии)", dials, want)
 	}
 }

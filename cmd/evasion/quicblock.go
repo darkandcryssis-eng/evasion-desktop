@@ -28,9 +28,9 @@ const quicFileName = "quic.json"
 const quicWatchInterval = 10 * time.Second
 
 // quicFilter — фильтр WinDivert для блокировки QUIC: исходящий UDP к порту 443.
-// Покрывает IPv4 и IPv6. "not impostor" не нужен: блокировка только роняет
-// пакеты, своих инъекций не делает, по кругу идти нечему.
-const quicFilter = "outbound and udp and udp.DstPort == 443"
+// Покрывает IPv4 и IPv6. "not impostor": режим подделки шлёт свои пакеты, и
+// по кругу они идти не должны.
+const quicFilter = "outbound and udp and udp.DstPort == 443 and not impostor"
 
 // startQUICBlock поднимает блокировку QUIC к отслеживаемым группам (3.3).
 //
@@ -173,6 +173,10 @@ func runQUICBlock(ctx context.Context, conn quicConn, domainSet *config.DomainSe
 	var strictEndpoints []string          // первые N dstIP:port строгих — глазами видно, идёт ли к серверу Discord
 	var lastReport time.Time
 	flows := newQUICFlows(logger)
+	fake := newQUICFake()
+	var faked int
+	// selective — вердикт зависит от сервиса потока, а не только от режима.
+	selective := len(youtubeMode) > 0 || mode == config.QUICFake
 	for {
 		pkt, err := conn.Recv()
 		if err != nil {
@@ -222,10 +226,50 @@ func runQUICBlock(ctx context.Context, conn quicConn, domainSet *config.DomainSe
 		packetMode := mode
 		var selectedSNI string
 		var selectedScope bool
-		if len(youtubeMode) > 0 {
-			selectedSNI, selectedScope = flows.shouldBlock(pkt, domainSet, reasm, time.Now())
-			if selectedScope && youtubetune.IsYouTube(selectedSNI) {
+		if selective {
+			now := time.Now()
+			selectedSNI, selectedScope = flows.shouldBlock(pkt, domainSet, reasm, now)
+			youtube := selectedScope && youtubetune.IsYouTube(selectedSNI)
+			if youtube && len(youtubeMode) > 0 {
 				packetMode = youtubeMode[0]
+			}
+			if packetMode == config.QUICFake {
+				// Подделка — только для YouTube: чужой QUIC идёт как есть,
+				// остальные группы блокируются, как в режиме block.
+				packetMode = config.QUICBlock
+				if !selectedScope {
+					packetMode = config.QUICOff
+				} else if youtube {
+					verdict := quicFakeDrop
+					if d, e := packet.Dissect(pkt.Data); e == nil {
+						if key, ok := quicFlowKey(pkt.Data, d); ok {
+							payload, _ := d.Payload(pkt.Data)
+							var failed bool
+							verdict, failed = fake.step(key, quicInitial(payload), now)
+							if failed {
+								logger.Warn("QUIC к YouTube с подделкой не открылся: на 10 минут возвращена блокировка, видео идёт по TCP", "sni", selectedSNI)
+							}
+						}
+					}
+					if verdict == quicFakeCover {
+						cover, ok := quicFakePacket(pkt)
+						if !ok {
+							verdict = quicFakeDrop
+						} else if err := conn.Send(cover); err != nil {
+							logger.Warn("QUIC: не удалось отправить подделку", "ошибка", err)
+							verdict = quicFakeDrop
+						} else {
+							faked++
+							if faked == 1 || time.Since(lastReport) >= quicReportEvery {
+								logger.Info("QUIC к YouTube открыт с подделкой, без блокировки", "sni", selectedSNI, "потоков", faked)
+								lastReport = time.Now()
+							}
+						}
+					}
+					if verdict != quicFakeDrop {
+						packetMode = config.QUICOff
+					}
+				}
 			}
 		}
 		if packetMode == config.QUICOff {
@@ -267,7 +311,7 @@ func runQUICBlock(ctx context.Context, conn quicConn, domainSet *config.DomainSe
 
 		// Режим block.
 		sni, block := selectedSNI, selectedScope
-		if len(youtubeMode) == 0 {
+		if !selective {
 			sni, block = flows.shouldBlock(pkt, domainSet, reasm, time.Now())
 		}
 		if block {

@@ -6,7 +6,7 @@ import "strings"
 // трафике. Два перехватчика применяют десинк друг поверх друга, и обход
 // становится нестабильным, поэтому перед запуском движка они останавливаются.
 var conflictProcesses = []string{
-	"winws.exe", "winws2.exe", "zapret.exe", // zapret
+	"winws.exe", "winws2.exe", "zapret.exe",
 	"goodbyedpi.exe",
 	"ciadpi.exe", "byedpi.exe", // byedpi
 }
@@ -156,5 +156,5 @@ func conflictItem(r conflictReport) (string, string, string, string) {
 	case len(r.Stopped) > 0:
 		return name, "Остановлены", "success", r.summary()
 	}
-	return name, "Нет", "success", "zapret, GoodbyeDPI и byedpi останавливаются автоматически перед запуском."
+	return name, "Нет", "success", "Сторонние обходы останавливаются автоматически перед запуском."
 }

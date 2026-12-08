@@ -25,3 +25,4 @@ func (*Owners) OwnsCurrent(string, uint16) bool { return false }
 func (*Owners) Changed() <-chan struct{} { return nil }
 
 func RunningImages(...string) []string { return nil }
+func SystemImages(...string) []string  { return nil }

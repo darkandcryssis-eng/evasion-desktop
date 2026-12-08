@@ -265,6 +265,11 @@ const (
 	// QUICDesync — переписывать QUIC Initial к радиусу (переупорядочение CRYPTO),
 	// чтобы DPI не разобрал SNI, не роняя сам QUIC.
 	QUICDesync QUICMode = "desync"
+	// QUICFake — перед началом QUIC к YouTube слать подделку (посторонний
+	// Initial с коротким TTL); QUIC к остальным группам блокируется, как в
+	// block. Если рукопожатие с подделкой не проходит, YouTube на время
+	// возвращается к блокировке.
+	QUICFake QUICMode = "fake"
 	// QUICOff — не трогать QUIC вовсе.
 	QUICOff QUICMode = "off"
 )
@@ -274,10 +279,10 @@ const (
 // превратиться в «ничего не делать»).
 func ParseQUICMode(s string) (QUICMode, error) {
 	switch QUICMode(s) {
-	case QUICBlock, QUICDesync, QUICOff:
+	case QUICBlock, QUICDesync, QUICFake, QUICOff:
 		return QUICMode(s), nil
 	default:
-		return "", fmt.Errorf("config: неизвестный quic_mode %q: допустимы block, desync, off", s)
+		return "", fmt.Errorf("config: неизвестный quic_mode %q: допустимы block, desync, fake, off", s)
 	}
 }
 

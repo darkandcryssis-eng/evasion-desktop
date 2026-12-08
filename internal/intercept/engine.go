@@ -77,6 +77,13 @@ type Options struct {
 	// сервера и применялся ли к соединению приём. Вызывается и для
 	// соединений вне радиуса, которые движок не трогал.
 	OnStall func(sni string, desynced bool)
+	// OnHang — необязательный сторож зависания: вызывается один раз, если
+	// обработка одного пакета длится дольше HangAfter. Перехваченные пакеты в
+	// это время стоят в очереди драйвера, поэтому вызывающий обязан снять
+	// перехват (закрыть дескриптор), а не ждать.
+	OnHang func(stuck time.Duration)
+	// HangAfter — порог сторожа; ноль — DefaultHangAfter.
+	HangAfter time.Duration
 	// Observer — расширенный наблюдатель жизненного цикла соединения.
 	// Получает коррелированные события каждого соединения:
 	// увиденный ClientHello, применённая/непримененная стратегия, пассивный
@@ -155,6 +162,8 @@ type Engine struct {
 	onCH                  func(sni string)
 	onPsv                 func(PassiveEvent)
 	onStall               func(sni string, desynced bool)
+	onHang                func(stuck time.Duration)
+	hangAfter             time.Duration
 	plainFlows            map[desyncKey]string
 	obs                   Observer
 	block                 Blocklist
@@ -194,7 +203,10 @@ type Engine struct {
 	// поднимается сторожем из другой горутины, а читается в цикле на каждый
 	// пакет.
 	transparent atomic.Bool
-	async       *asyncRun
+	// busySince — момент начала обработки текущего пакета (UnixNano), ноль —
+	// цикл простаивает. Читает сторож из своей горутины.
+	busySince atomic.Int64
+	async     *asyncRun
 }
 
 type FailureReporter interface {
@@ -298,6 +310,8 @@ func New(opts Options) (*Engine, error) {
 		onCH:                  opts.OnClientHello,
 		onPsv:                 opts.OnPassive,
 		onStall:               opts.OnStall,
+		onHang:                opts.OnHang,
+		hangAfter:             opts.HangAfter,
 		obs:                   opts.Observer,
 		block:                 opts.Blocklist,
 	}
@@ -335,6 +349,10 @@ func (e *Engine) Run(ctx context.Context) error {
 		cancel()
 		e.async = nil
 	}()
+
+	if e.onHang != nil {
+		go e.watchHang(runCtx)
+	}
 
 	received := make(chan receiveEvent, 1)
 	readerDone := make(chan struct{})
@@ -398,11 +416,48 @@ func (e *Engine) Run(ctx context.Context) error {
 			if state.queuePending(event.pkt) {
 				continue
 			}
-			e.handle(runCtx, event.pkt)
+			e.handleWatched(runCtx, event.pkt)
 		case result := <-state.completions:
 			state.workerCount--
 			result.finish()
 			e.drainPending(state, result.flowID)
+		}
+	}
+}
+
+// DefaultHangAfter — сколько может длиться обработка одного пакета, прежде чем
+// сторож сочтёт цикл зависшим. Штатно это микросекунды; очередь драйвера
+// держит пакет около двух секунд, дольше ждать нечего.
+const DefaultHangAfter = 5 * time.Second
+
+func (e *Engine) handleWatched(ctx context.Context, pkt capture.Packet) {
+	e.busySince.Store(time.Now().UnixNano())
+	e.handle(ctx, pkt)
+	e.busySince.Store(0)
+}
+
+// watchHang следит, что цикл не застрял на одном пакете. Часы свои, не e.now:
+// сторож меряет настоящее время, а не подменённое в тестах.
+func (e *Engine) watchHang(ctx context.Context) {
+	limit := e.hangAfter
+	if limit <= 0 {
+		limit = DefaultHangAfter
+	}
+	t := time.NewTicker(limit / 5)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			since := e.busySince.Load()
+			if since == 0 {
+				continue
+			}
+			if stuck := time.Since(time.Unix(0, since)); stuck >= limit {
+				e.onHang(stuck)
+				return
+			}
 		}
 	}
 }
@@ -424,7 +479,7 @@ func (e *Engine) drainPending(state *asyncRun, flowID uint64) {
 			return
 		}
 		state.mu.Unlock()
-		e.handle(state.ctx, pkt)
+		e.handleWatched(state.ctx, pkt)
 	}
 }
 

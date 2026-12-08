@@ -48,6 +48,9 @@ type Options struct {
 	// Filter сужает перехват до нужных пакетов (язык WinDivert); пустой — весь
 	// исходящий TCP и UDP.
 	Filter string
+	// Priority — приоритет перехвата WinDivert; нулевой — 200 (раньше игрового
+	// фильтра).
+	Priority int16
 }
 type key struct {
 	local, remote netip.AddrPort
@@ -111,7 +114,11 @@ func Start(ctx context.Context, o Options) (*Bridge, error) {
 	if o.Filter != "" {
 		filter += " and (" + o.Filter + ")"
 	}
-	b.h, err = windivert.OpenPriority(filter, 200)
+	priority := o.Priority
+	if priority == 0 {
+		priority = 200
+	}
+	b.h, err = windivert.OpenPriority(filter, priority)
 	if err != nil {
 		cancel()
 		b.stack.Close()

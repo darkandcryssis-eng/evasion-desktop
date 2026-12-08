@@ -3,6 +3,7 @@ import { api, type EnginePhase, type NetworkTuningView, type StartOptions } from
 import type { EngineController } from "../useEngine";
 import { useConnectionOptions, readPreference, savePreference } from "../preferences";
 import { connectionLogs } from "../logFlow";
+import { gameEvents, type Said } from "../logPhrases";
 import { useElapsed, usePoll } from "../hooks";
 import { PowerOrb, type OrbMode } from "../fx/PowerOrb";
 import { LogShowcase, LogStream } from "../components/LogShowcase";
@@ -19,6 +20,7 @@ const quicOptions: { id: string; label: string; hint: string }[] = [
   { id: "off", label: "Не менять", hint: "Обычный выбор" },
   { id: "block", label: "Блокировать", hint: "Перевести браузер на TCP" },
   { id: "desync", label: "Десинк", hint: "Экспериментально" },
+  { id: "fake", label: "Подделка", hint: "YouTube по QUIC, остальное на TCP" },
 ];
 const telegramModes: { id: TelegramMode; label: string; hint: string }[] = [
   { id: "ask", label: "Спрашивать", hint: "Уточнять при каждом включении" },
@@ -57,6 +59,25 @@ export function HomeScreen({ engine, motion, onConnect }: Props) {
   const tuning = usePoll<NetworkTuningView>(() => api.getNetworkTuning(options), 3000).value;
 
   const logs = useMemo(() => connectionLogs(state), [state]);
+  // The feed names the games the user added: which are awaited and which are running.
+  const [games, setGames] = useState<Said[]>([]);
+  useEffect(() => {
+    if (!running) { setGames([]); return; }
+    let stopped = false, round = 0, last = "";
+    const check = async () => {
+      try {
+        const view = await api.getGameFilter();
+        const executables = view.settings.mode === "off" ? [] : view.settings.executables;
+        const live = view.running ?? [];
+        const texts = gameEvents(executables, live, 0).map((e) => e.text).join("|");
+        if (texts !== last) { last = texts; round++; }
+        if (!stopped) setGames(gameEvents(executables, live, round));
+      } catch { /* the feed just says nothing about games */ }
+    };
+    void check();
+    const timer = window.setInterval(() => void check(), 5000);
+    return () => { stopped = true; window.clearInterval(timer); };
+  }, [running]);
   const hello = state?.engine.hello;
   const yt = tuning?.health;
 
@@ -100,7 +121,7 @@ export function HomeScreen({ engine, motion, onConnect }: Props) {
 
         <section className="tile session" aria-label="Сессия" data-live={running || undefined}>
           <div className="aurora" aria-hidden="true"><i /><i /><i /><i /><i /><i /></div>
-          <LogStream logs={logs} live={running} motion={motion} session={state?.engine.startedAt} />
+          <LogStream logs={logs} live={running} motion={motion} session={state?.engine.startedAt} extra={games} />
           <LogShowcase>
             <SessionTimer startedAt={state?.engine.startedAt} running={running} />
             <div className="pane__meta">

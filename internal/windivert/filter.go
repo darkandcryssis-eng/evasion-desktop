@@ -282,6 +282,11 @@ func (n fieldNode) eval(v *view) bool {
 		if v.v6 != strings.HasPrefix(n.field, "ipv6.") {
 			return false
 		}
+		if n.op != "==" && n.op != "!=" {
+			// Сравнение диапазоном — только IPv4, как число.
+			x, y := a.Unmap().As4(), n.addr.As4()
+			return cmp(n.op, uint64(binary.BigEndian.Uint32(x[:])), uint64(binary.BigEndian.Uint32(y[:])))
+		}
 		return (a.Unmap() == n.addr.Unmap()) == (n.op == "==")
 	}
 	x, ok := n.value(v)
@@ -458,7 +463,7 @@ func (p *parser) unary() (node, error) {
 		n.op = op
 		if isAddr {
 			a, err := netip.ParseAddr(val)
-			if err != nil || (op != "==" && op != "!=") {
+			if err != nil || (op != "==" && op != "!=" && !a.Is4()) {
 				return nil, fmt.Errorf("негодный адрес %q", val)
 			}
 			n.addr = a

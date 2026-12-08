@@ -1,0 +1,105 @@
+package main
+
+import (
+	"crypto/rand"
+	"time"
+
+	"github.com/fitting-1c/evasion/internal/capture"
+	"github.com/fitting-1c/evasion/internal/discordvoice"
+	"github.com/fitting-1c/evasion/internal/quic"
+)
+
+const (
+	// quicFakeHost — имя в подделке: посторонний QUIC к тому же владельцу адресов.
+	quicFakeHost = "www.google.com"
+	// quicFakeTTL — подделка доходит до фильтра провайдера и умирает раньше
+	// сервера, как подделки голоса.
+	quicFakeTTL = voiceDecoyTTL
+	// quicFakeGrace — за это время рукопожатие QUIC обязано пройти. Клиент,
+	// который всё ещё шлёт Initial, ответа не получил.
+	quicFakeGrace = 2 * time.Second
+	// quicFakeRest — на сколько после неудачи возвращается блокировка QUIC.
+	quicFakeRest = 10 * time.Minute
+	quicFakeIdle = 2 * time.Minute
+	quicFakeMax  = 4096
+)
+
+type quicFakeVerdict int
+
+const (
+	quicFakePass  quicFakeVerdict = iota // пропустить как есть
+	quicFakeCover                        // новый поток: подделка, затем пакет
+	quicFakeDrop                         // блокировка: браузер уйдёт на TCP
+)
+
+// quicFake ведёт потоки QUIC к YouTube в режиме подделки. Если рукопожатие с
+// подделкой не проходит, режим на quicFakeRest уступает прежней блокировке:
+// видео не должно зависеть от приёма, который в этой сети не работает.
+type quicFake struct {
+	flows      map[quicFlowID]*quicFakeFlow
+	blockUntil time.Time
+	lastSweep  time.Time
+}
+
+type quicFakeFlow struct {
+	first, seen time.Time
+	failed      bool
+}
+
+func newQUICFake() *quicFake { return &quicFake{flows: map[quicFlowID]*quicFakeFlow{}} }
+
+// quicInitial сообщает, что датаграмма начинается с пакета Initial QUIC v1.
+func quicInitial(payload []byte) bool {
+	return len(payload) >= 5 && payload[0]&0xf0 == 0xc0 &&
+		payload[1] == 0 && payload[2] == 0 && payload[3] == 0 && payload[4] == 1
+}
+
+// step решает судьбу датаграммы потока YouTube. failed — рукопожатие потока
+// только что признано несостоявшимся.
+func (f *quicFake) step(key quicFlowID, initial bool, now time.Time) (verdict quicFakeVerdict, failed bool) {
+	if now.Sub(f.lastSweep) >= time.Second {
+		f.lastSweep = now
+		for k, fl := range f.flows {
+			if now.Sub(fl.seen) > quicFakeIdle {
+				delete(f.flows, k)
+			}
+		}
+	}
+	fl := f.flows[key]
+	if fl == nil {
+		// Блокировка касается только новых потоков; идущее видео не рвётся.
+		if now.Before(f.blockUntil) || len(f.flows) >= quicFakeMax {
+			return quicFakeDrop, false
+		}
+		f.flows[key] = &quicFakeFlow{first: now, seen: now}
+		return quicFakeCover, false
+	}
+	fl.seen = now
+	if fl.failed {
+		return quicFakeDrop, false
+	}
+	if initial && now.Sub(fl.first) > quicFakeGrace {
+		fl.failed = true
+		f.blockUntil = now.Add(quicFakeRest)
+		return quicFakeDrop, true
+	}
+	return quicFakePass, false
+}
+
+// quicFakePacket собирает подделку для потока pkt: настоящий по виду Initial с
+// посторонним именем и коротким TTL.
+func quicFakePacket(pkt capture.Packet) (capture.Packet, bool) {
+	dcid := make([]byte, 8)
+	if _, err := rand.Read(dcid); err != nil {
+		return capture.Packet{}, false
+	}
+	initial, ok := quic.BuildClientInitial(quicFakeHost, dcid)
+	if !ok {
+		return capture.Packet{}, false
+	}
+	data, err := discordvoice.BuildCover(pkt.Data, initial, quicFakeTTL)
+	if err != nil {
+		return capture.Packet{}, false
+	}
+	return capture.Packet{Data: data, Dir: pkt.Dir, Reinject: pkt.Reinject}, true
+}

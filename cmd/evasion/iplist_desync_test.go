@@ -56,7 +56,7 @@ func TestIPListDesyncFilter(t *testing.T) {
 	}
 }
 
-// Игра на UDP к адресу из списка получает ложные пакеты, как у zapret с ipset;
+// Игра на UDP к адресу из списка получает ложные пакеты;
 // чужой адрес — нет.
 func TestIPListDesyncGameUDP(t *testing.T) {
 	set, err := iplist.Parse("50.19.208.10/32")

@@ -13,47 +13,41 @@ import (
 // накопила — выбранные способы обхода, ротации, кэши маршрутов, журналы, старый
 // config.json, игровая копия движка. Остаются только настройки пользователя и
 // то, без чего что-то сломается: параметры запуска, прокси Telegram (его секрет
-// уже вписан в Telegram), согласие на отчёты и их очередь, свои IP, профиль
-// маршрута игр, регистрация WARP и журнал системных изменений (по нему
+// уже вписан в Telegram), согласие на отчёты и их очередь, свои IP, регистрация
+// WARP Albion и журнал системных изменений (по нему
 // снимаются правки hosts). runtime\ распаковывается заново.
 
 const installedVersionFile = "installed-version"
 
 // freshStateKeep — файлы state\, которые переживают обновление.
 var freshStateKeep = map[string]bool{
-	"warp.json":               true,
-	"warp-telegram.json":      true,
-	"warp-telegram-obfs.json": true,
-	"warp-reserve-obfs.json":  true,
-	"system.json":             true,
-	"engine.lock":             true,
-	"engine.lock.guard":       true,
+	"warp-albion.json":  true,
+	"system.json":       true,
+	"engine.lock":       true,
+	"engine.lock.guard": true,
 }
 
 // freshRuntimeKeep — что остаётся в runtime\: WinDivert (драйвер может быть
-// загружен) и xray (в пакет не входит). Остальное распакуется заново.
+// загружен). Остальное распакуется заново.
 var freshRuntimeKeep = map[string]bool{
 	payloadDivertDLL: true, payloadDivertSys: true, payloadDivertLic: true,
-	payloadXray: true, payloadXrayLicense: true,
 }
 
 // freshTopKeep — что в корне папки данных переживает обновление: настройки
 // пользователя и то, без чего что-то сломается (секрет прокси Telegram уже
-// вписан в Telegram, согласие на отчёты, свои IP, профиль маршрута игр).
+// вписан в Telegram, согласие на отчёты, свои IP).
 // Всё остальное — выученное и накопленное — удаляется.
 var freshTopKeep = map[string]bool{
-	installedVersionFile:         true,
-	"launch-settings.json":       true,
-	"telegram-proxy.json":        true,
-	"network-settings.json":      true,
-	"game-filter.json":           true,
-	"yandex-music.json":          true,
-	customIPsFile:                true,
-	gameRouteFile:                true,
-	gameRouteFile + ".info.json": true,
-	"reports":                    true,
-	"runtime":                    true, // распаковывается заново; WinDivert64.sys занят драйвером
-	"state":                      true, // чистится по freshStateKeep
+	installedVersionFile:    true,
+	"launch-settings.json":  true,
+	"telegram-proxy.json":   true,
+	"network-settings.json": true,
+	"game-filter.json":      true,
+	"yandex-music.json":     true,
+	customIPsFile:           true,
+	"reports":               true,
+	"runtime":               true, // распаковывается заново; WinDivert64.sys занят драйвером
+	"state":                 true, // чистится по freshStateKeep
 }
 
 func cleanAfterUpdate() {
