@@ -79,3 +79,13 @@ func TestWARPProvenRejectsForeignStaleAndBrokenRecords(t *testing.T) {
 		t.Fatalf("годная запись не прочитана: %+v", v)
 	}
 }
+
+// Проверенному адресу хватает времени на повтор рукопожатия WireGuard (5 с).
+func TestWARPAttemptWaitCoversHandshakeRetry(t *testing.T) {
+	if got := warpAttemptWait(warpPortWait, "162.159.192.1:1701"); got <= 5*time.Second {
+		t.Fatalf("проверенный адрес ждёт %v", got)
+	}
+	if got := warpAttemptWait(warpPortWait, ""); got != warpPortWait {
+		t.Fatalf("перебор портов ждёт %v", got)
+	}
+}

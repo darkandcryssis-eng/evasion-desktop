@@ -25,7 +25,20 @@ const (
 	warpRegisterHost  = "api.cloudflareclient.com"
 	warpRegisterTries = 8
 	warpRegisterWait  = 12 * time.Second
+	// warpProvenWait — сколько ждать рукопожатия на проверенном адресе.
+	// WireGuard повторяет рукопожатие через 5 с: за 3 с одна потерянная
+	// посылка отбрасывала рабочий адрес и запускала перебор всех портов.
+	warpProvenWait = 7 * time.Second
 )
+
+// warpAttemptWait — ожидание рукопожатия на один адрес: проверенному адресу
+// даётся время на повтор рукопожатия.
+func warpAttemptWait(portWait time.Duration, only string) time.Duration {
+	if only != "" {
+		return max(portWait, warpProvenWait)
+	}
+	return portWait
+}
 
 // warpReserveBatch — сколько портов WARP пробуется одновременно: по одному
 // перебор 41 порта занимал до двух минут на каждую маскировку.
@@ -40,7 +53,7 @@ var errWARPRegister = errors.New("регистрация")
 func warpAccountFor(ctx context.Context, path, stateFile string, logger *slog.Logger) (*warp.Account, error) {
 	acc, err := loadWARPAccount(path)
 	if err != nil {
-		logger.Info(warpOwner(stateFile)+": WARP регистрация устройства")
+		logger.Info(warpOwner(stateFile) + ": WARP регистрация устройства")
 		// Провайдер может резать сам узел регистрации по имени. Он входит в
 		// радиус обхода, и каждый срыв сдвигает ротацию стратегий, поэтому
 		// попыток несколько и каждая короткая.
@@ -78,7 +91,7 @@ func openWARPTunnelFile(ctx context.Context, dir, stateFile string, portWait tim
 	if only != "" {
 		// Пара, с которой WARP уже поднялся у другого туннеля этой программы.
 		logger.Info(warpOwner(stateFile)+": WARP пробуется на проверенном адресе", "пир", only, "маскировка", obfuscationLabel(obfs))
-		if tn, err = tunnel.OpenWithFallbackEndpoints(ctx, opts, []string{only}, portWait, 1); err != nil {
+		if tn, err = tunnel.OpenWithFallbackEndpoints(ctx, opts, []string{only}, warpAttemptWait(portWait, only), 1); err != nil {
 			return nil, fmt.Errorf("проверенный адрес WARP не ответил: %w", err)
 		}
 	} else {

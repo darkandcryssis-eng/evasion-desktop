@@ -29,8 +29,15 @@ const (
 	// Срок долгий намеренно: каждая смена сценария прокси заставляет браузер
 	// переоткрыть все соединения, и это бьёт по остальным сервисам. Группа
 	// уходит в туннель один раз и остаётся в нём, в том числе после перезапуска.
-	metaHostTTL       = 12 * time.Hour
-	metaTunnelRetry   = 3 * time.Minute
+	metaHostTTL = 12 * time.Hour
+	// После неудачного подъёма туннеля пауза растёт от 15 с до 3 мин: первый
+	// срыв чаще всего случайный, и ждать после него 3 минуты незачем.
+	metaTunnelRetry    = 15 * time.Second
+	metaTunnelRetryMax = 3 * time.Minute
+	// Пока через туннель идут домены, он проверяется сам: умерший туннель
+	// заменяется, не дожидаясь, пока в него упрутся соединения браузера.
+	metaHealthEvery   = 20 * time.Second
+	metaHealthWait    = 5 * time.Second
 	metaBrokenDials   = 3
 	metaWARPStateFile = "warp-meta.json" // своё устройство: общий ключ с голосом или игрой рвал бы оба туннеля
 	metaWARPProfile   = "warp-meta-profile"
@@ -82,6 +89,7 @@ type metaReserve struct {
 	tunnel           metaDialer
 	opening          bool
 	retryAt          time.Time
+	retryWait        time.Duration
 	broken           int
 	version          int
 	installed        bool
@@ -123,6 +131,7 @@ func newMetaReserve(ctx context.Context, dir string, domains []string, direct fu
 		return r.now().Before(r.until[d])
 	}
 	metaTunneledHook.Store(&tunneled)
+	go r.watch()
 	context.AfterFunc(ctx, func() {
 		metaStallHook.CompareAndSwap(&hook, nil)
 		metaTunneledHook.CompareAndSwap(&tunneled, nil)
@@ -384,12 +393,18 @@ func (r *metaReserve) ensure() {
 			return
 		}
 		if err != nil {
-			r.retryAt = r.now().Add(metaTunnelRetry)
+			if r.retryWait == 0 {
+				r.retryWait = metaTunnelRetry
+			} else {
+				r.retryWait = min(2*r.retryWait, metaTunnelRetryMax)
+			}
+			wait := r.retryWait
+			r.retryAt = r.now().Add(wait)
 			r.mu.Unlock()
-			r.log.Warn("резерв Instagram: туннель WARP не поднялся, домены остаются на прямом пути", "err", err, "повтор_через", metaTunnelRetry.String())
+			r.log.Warn("резерв Instagram: туннель WARP не поднялся, домены остаются на прямом пути", "err", err, "повтор_через", wait.String())
 			return
 		}
-		r.tunnel = tn
+		r.tunnel, r.retryWait = tn, 0
 		r.mu.Unlock()
 		r.log.Info("резерв Instagram: туннель WARP готов")
 	}()
@@ -476,11 +491,71 @@ func (r *metaReserve) viaTunnel(ctx context.Context, tn metaDialer, network, add
 	if r.broken >= metaBrokenDials {
 		r.broken = 0
 		r.tunnel = nil
-		r.retryAt = r.now().Add(time.Minute)
-		go tn.Close()
+		r.retryAt = time.Time{}
+		go func() {
+			_ = tn.Close()
+			r.ensure()
+		}()
 		r.log.Warn("резерв Instagram: туннель перестал отвечать и будет поднят заново")
 	}
 	return nil, err
+}
+
+// watch проверяет туннель резерва, пока движок работает.
+func (r *metaReserve) watch() {
+	tick := time.NewTicker(metaHealthEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-tick.C:
+			r.check()
+		}
+	}
+}
+
+// check заменяет туннель, через который идут домены группы, если он перестал
+// отвечать. Старый закрывается до подъёма нового: туннели одного устройства
+// WARP отбирают сессию друг у друга.
+func (r *metaReserve) check() {
+	if len(r.tunneled()) == 0 {
+		return
+	}
+	r.mu.Lock()
+	tn := r.tunnel
+	busy := tn == nil || r.closed || r.opening
+	r.mu.Unlock()
+	if busy || metaTunnelAlive(r.ctx, tn) || r.ctx.Err() != nil {
+		return
+	}
+	r.mu.Lock()
+	if r.tunnel != tn || r.closed || r.opening {
+		r.mu.Unlock()
+		return
+	}
+	r.tunnel, r.broken, r.retryAt = nil, 0, time.Time{}
+	r.mu.Unlock()
+	_ = tn.Close()
+	r.log.Warn("резерв Instagram: туннель WARP перестал отвечать, поднимаю новый")
+	r.ensure()
+}
+
+// metaTunnelAlive — через туннель открывается соединение (две попытки).
+func metaTunnelAlive(ctx context.Context, tn metaDialer) bool {
+	for range 2 {
+		pctx, cancel := context.WithTimeout(ctx, metaHealthWait)
+		conn, err := tn.DialContext(pctx, "tcp", warpProbeAddr)
+		cancel()
+		if err == nil {
+			_ = conn.Close()
+			return true
+		}
+		if ctx.Err() != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // publish прописывает сценарий в Windows или убирает его, когда доменов в

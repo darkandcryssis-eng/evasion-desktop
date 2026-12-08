@@ -35,12 +35,16 @@ type fakeMetaTunnel struct {
 	mu     sync.Mutex
 	dials  []string
 	closed bool
+	dead   bool
 }
 
 func (f *fakeMetaTunnel) DialContext(_ context.Context, _, addr string) (net.Conn, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.dials = append(f.dials, addr)
+	if f.dead {
+		return nil, errors.New("туннель молчит")
+	}
 	a, b := net.Pipe()
 	_ = b.Close()
 	return a, nil
@@ -357,5 +361,97 @@ func TestYouTubeMuxLearnsTunneledMedia(t *testing.T) {
 	case <-p.wake:
 	default:
 		t.Fatal("автоподбор не разбужен новым узлом")
+	}
+}
+
+func (f *fakeMetaTunnel) isClosed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.closed
+}
+
+func metaTunnelIs(r *metaReserve, tn metaDialer) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.tunnel == tn
+}
+
+func routeMetaGroup(r *metaReserve, now time.Time, tn metaDialer) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.until["instagram.com"] = now.Add(time.Hour)
+	r.tunnel = tn
+}
+
+// Умерший туннель заменяется проверкой, а не после срывов в браузере.
+func TestMetaReserveCheckReplacesDeadTunnel(t *testing.T) {
+	fresh := &fakeMetaTunnel{}
+	r, now := newTestMeta(t, &fakePAC{}, fresh)
+	dead := &fakeMetaTunnel{dead: true}
+	routeMetaGroup(r, *now, dead)
+	r.check()
+	waitMeta(t, func() bool { return metaTunnelIs(r, fresh) })
+	if !dead.isClosed() {
+		t.Fatal("умерший туннель не закрыт")
+	}
+}
+
+func TestMetaReserveCheckKeepsLiveTunnel(t *testing.T) {
+	r, now := newTestMeta(t, &fakePAC{}, &fakeMetaTunnel{})
+	live := &fakeMetaTunnel{}
+	routeMetaGroup(r, *now, live)
+	r.check()
+	if !metaTunnelIs(r, live) || live.isClosed() {
+		t.Fatal("живой туннель заменён")
+	}
+}
+
+// Без доменов в резерве туннель не проверяется и не поднимается.
+func TestMetaReserveCheckIdleWithoutDomains(t *testing.T) {
+	r, _ := newTestMeta(t, &fakePAC{}, &fakeMetaTunnel{})
+	dead := &fakeMetaTunnel{dead: true}
+	r.mu.Lock()
+	r.tunnel = dead
+	r.mu.Unlock()
+	r.check()
+	if !metaTunnelIs(r, dead) {
+		t.Fatal("туннель тронут без доменов в резерве")
+	}
+}
+
+// После срывов соединений туннель поднимается заново сразу, без минутной паузы.
+func TestMetaReserveReopensRightAfterBrokenDials(t *testing.T) {
+	fresh := &fakeMetaTunnel{}
+	r, now := newTestMeta(t, &fakePAC{}, fresh)
+	dead := &fakeMetaTunnel{dead: true}
+	routeMetaGroup(r, *now, dead)
+	for range metaBrokenDials {
+		_, _ = r.Dial(context.Background(), "tcp", "instagram.com:443")
+	}
+	waitMeta(t, func() bool { return metaTunnelIs(r, fresh) })
+}
+
+// Пауза после неудачного подъёма растёт от короткой до предельной.
+func TestMetaReserveRetryBackoff(t *testing.T) {
+	r, now := newTestMeta(t, &fakePAC{}, nil)
+	r.open = func(context.Context) (metaDialer, error) { return nil, errors.New("не поднялся") }
+	var waits []time.Duration
+	for range 6 {
+		r.ensure()
+		waitMeta(t, func() bool {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return !r.opening && r.retryAt.After(*now)
+		})
+		r.mu.Lock()
+		waits = append(waits, r.retryAt.Sub(*now))
+		*now = r.retryAt
+		r.mu.Unlock()
+	}
+	want := []time.Duration{15 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute, 3 * time.Minute, 3 * time.Minute}
+	for i := range want {
+		if waits[i] != want[i] {
+			t.Fatalf("паузы %v", waits)
+		}
 	}
 }
