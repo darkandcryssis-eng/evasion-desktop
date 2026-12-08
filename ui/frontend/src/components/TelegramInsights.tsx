@@ -1,29 +1,45 @@
-import { Activity, ArrowDownLeft, ArrowUpRight, Network, RefreshCw } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { Network, RefreshCw } from "lucide-react";
+import { useEffect, useState } from "react";
 import { api, type SpeedSample, type TelegramDisconnect, type TelegramRoute } from "../api";
 import { speedChart } from "../speedChart";
-import { Badge, Disclosure } from "../ui";
+import { Badge, Disclosure, Glass, traffic } from "../ui";
 import { startVisibleLoop } from "../windowActivity";
 import { StatusBadge } from "./StatusBadge";
-import { traffic } from "./TelegramStatus";
 
 const routeLabels: Record<string, string> = { untested: "Не проверен", checking: "Проверка", verified: "Telegram ответил", opened: "Канал открыт", cooldown: "Пауза после сбоя", failed: "Нет ответа" };
 const causeLabels: Record<string, string> = { reset: "Сброс TCP", timeout: "Таймаут", eof: "Закрыт каналом", ws_close: "Закрыт WS", tls: "Ошибка TLS", dns: "Ошибка DNS", mtproto: "Сбой MTProto", cancelled: "Отменено", error: "Ошибка" };
 
 export function SpeedGraph({ samples = [], running }: { samples?: SpeedSample[]; running: boolean }) {
-  const chart = speedChart(samples);
-  const gradient = `traffic-${useId().replace(/:/g, "")}`;
-  return <section className="insight-panel speed-panel" aria-label="Скорость Telegram">
-    <div className="insight-heading"><div><Activity size={16} /><strong>Поток данных</strong></div><span>Telegram · последние 2 минуты</span></div>
-    <div className="speed-readings"><div><ArrowDownLeft size={15} /><strong>{traffic(running ? chart.current?.down || 0 : 0)}<small>/с</small></strong><span>получение</span></div><div><ArrowUpRight size={15} /><strong>{traffic(running ? chart.current?.up || 0 : 0)}<small>/с</small></strong><span>отправка</span></div></div>
-    <div className="speed-plot"><span className="speed-scale">{traffic(chart.scale)}/с</span><svg viewBox="0 0 600 112" preserveAspectRatio="none" role="img" aria-label={chart.count ? "График получения и отправки данных Telegram" : "Нет измерений скорости"}>
-      <defs><linearGradient id={gradient} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="var(--traffic-down)" stopOpacity=".2" /><stop offset="100%" stopColor="var(--traffic-down)" stopOpacity="0" /></linearGradient></defs>
-      {[8, 56, 104].map((y) => <line key={y} x1="0" x2="600" y1={y} y2={y} className="speed-grid" />)}
-      {chart.count > 1 && <><polygon points={`${chart.down.split(" ")[0].split(",")[0]},104 ${chart.down} 600,104`} fill={`url(#${gradient})`} /><polyline points={chart.down} className="speed-line speed-line--down" /><polyline points={chart.up} className="speed-line speed-line--up" /></>}
-    </svg>{chart.count < 2 && <span className="speed-empty">{running ? "Собираем первые измерения…" : "Включите Telegram, чтобы видеть скорость"}</span>}</div>
-    <div className="speed-axis"><span>−2 мин</span><span>−1 мин</span><span>сейчас</span></div>
-    <p className="local-note">Трафик встроенного прокси, а не скорость всего интернета. Без тестовых загрузок.</p>
-  </section>;
+  const chart = speedChart(samples ?? []);
+  return <Glass className="card speed" aria-label="Скорость Telegram">
+    <header className="speed__heading"><strong>Скорость Telegram</strong><span>Последние 2 минуты</span></header>
+    <div className="speed__lanes">
+      {(["down", "up"] as const).map((direction) => {
+        const lane = chart[direction];
+        const label = direction === "down" ? "Получение" : "Отправка";
+        const [amount, unit] = traffic(running ? chart.current?.[direction] || 0 : 0).split(" ");
+        const points = lane.points;
+        const last = points.split(" ").pop()?.split(",");
+        return <div className={`speed__lane speed__lane--${direction}`} key={direction}>
+          <div className="speed__reading"><span className="speed__label"><i aria-hidden="true" />{label}</span><strong>{amount}<small> {unit}/с</small></strong></div>
+          <div className="speed__plot">
+            <span className="speed__scale">до {traffic(lane.scale)}/с</span>
+            <svg viewBox="0 0 600 112" preserveAspectRatio="none" role="img" aria-label={`${label} данных Telegram за последние 2 минуты; шкала до ${traffic(lane.scale)}/с`}>
+              {[8, 56, 104].map((y) => <line key={y} x1="0" x2="600" y1={y} y2={y} className="speed__grid" />)}
+              {chart.count > 1 && <>
+                {direction === "down" && <polygon points={`${points.split(",")[0]},104 ${points} 600,104`} className="speed__area" />}
+                <polyline points={points} className={`speed__line speed__line--${direction}`} />
+                {last && <circle cx={last[0]} cy={last[1]} r="3" className="speed__tip" />}
+              </>}
+            </svg>
+            {chart.count < 2 && <span className="speed__empty">{running ? "Измеряем…" : "Включите Telegram"}</span>}
+          </div>
+        </div>;
+      })}
+    </div>
+    <div className="speed__axis" aria-hidden="true"><span>−2 мин</span><span>−1 мин</span><span>Сейчас</span></div>
+    <p className="speed__note">Только трафик Telegram, не всего интернета</p>
+  </Glass>;
 }
 
 export function RoutePanel() {

@@ -14,7 +14,10 @@ function condense(line: LogLine): string {
     "стратегия по группе (ротация)": "ротация стратегии",
     "перехват: разбор ClientHello": "разбор ClientHello",
     "переклейка RTC-портов включена": "RTC-переклейка",
-    "контрольные цели не заданы: killswitch по связности отключён": "killswitch выкл.",
+    "контрольные цели не заданы: killswitch по связности отключён": "проверка сети выкл.",
+    "ТРЕВОГА: связность потеряна, killswitch включил прозрачный режим": "сеть пропала",
+    "связность восстановлена, перехват возобновлён": "сеть вернулась",
+    "полный обвал портфеля: ни одной действующей стратегии": "подбор обхода",
     "точка наблюдения определена частично": "vantage частично",
     "transport_fallback: применён блок": "hosts применён",
     "transport_fallback: блок уже в hosts, пропуск": "hosts на месте",
@@ -24,7 +27,11 @@ function condense(line: LogLine): string {
   return words.length > 30 ? words.slice(0, 30) + "…" : words;
 }
 
-function tone(level: string): string {
+// States that pass by themselves are logged as errors by the engine but read calmly here.
+const PASSING = /^(ТРЕВОГА: связность потеряна|полный обвал портфеля)/;
+
+function tone(level: string, msg = ""): string {
+  if (PASSING.test(msg)) return "info";
   switch (level) {
     case "ERROR":
     case "TEXT":
@@ -72,7 +79,7 @@ export function LogFeed({ logs, motion }: LogFeedProps) {
       {shown.map((l, i) => {
         const globalIdx = total - shown.length + i;
         const isNew = motion && globalIdx >= firstNew;
-        const kind = tone(l.level);
+        const kind = tone(l.level, l.msg);
         const time = hhmmss(l.at);
         return (
           <LogTooltip

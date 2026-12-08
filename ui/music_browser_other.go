@@ -2,4 +2,6 @@
 
 package main
 
-func startWindowsMusicBrowser(exe string) error { return startBrowserMusicCommand(exe) }
+func startAsDesktopUser(exe string, args ...string) error {
+	return startBrowserMusicCommand(exe, args...)
+}

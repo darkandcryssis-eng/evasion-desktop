@@ -17,9 +17,11 @@ func duplicateWindowsMusicShellToken(shellToken windows.Token) (windows.Token, e
 	return token, err
 }
 
-func startWindowsMusicBrowser(exe string) error {
+// startAsDesktopUser starts exe as the signed-in user: from an elevated Evasion
+// a browser or Telegram must not inherit administrator rights.
+func startAsDesktopUser(exe string, args ...string) error {
 	if !windows.GetCurrentProcessToken().IsElevated() {
-		return startBrowserMusicCommand(exe)
+		return startBrowserMusicCommand(exe, args...)
 	}
 	shell := windows.GetShellWindow()
 	if shell == 0 {
@@ -40,14 +42,14 @@ func startWindowsMusicBrowser(exe string) error {
 	}
 	defer queryToken.Close()
 	return launchWindowsMusicBrowserForShell(queryToken.IsElevated(), func() error {
-		return startBrowserMusicCommand(exe)
+		return startBrowserMusicCommand(exe, args...)
 	}, func() error {
 		var shellToken windows.Token
 		if err := windows.OpenProcessToken(process, windows.TOKEN_QUERY|windows.TOKEN_DUPLICATE, &shellToken); err != nil {
 			return err
 		}
 		defer shellToken.Close()
-		return startWindowsMusicBrowserWithShellToken(exe, shellToken)
+		return startWindowsMusicBrowserWithShellToken(exe, shellToken, args...)
 	})
 }
 
@@ -58,7 +60,7 @@ func launchWindowsMusicBrowserForShell(shellElevated bool, launchDirect, launchW
 	return launchWithToken()
 }
 
-func startWindowsMusicBrowserWithShellToken(exe string, shellToken windows.Token) error {
+func startWindowsMusicBrowserWithShellToken(exe string, shellToken windows.Token, extra ...string) error {
 	token, err := duplicateWindowsMusicShellToken(shellToken)
 	if err != nil {
 		return err
@@ -73,7 +75,7 @@ func startWindowsMusicBrowserWithShellToken(exe string, shellToken windows.Token
 	if err != nil {
 		return err
 	}
-	args, err := windows.UTF16PtrFromString(windows.ComposeCommandLine([]string{exe}))
+	args, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(append([]string{exe}, extra...)))
 	if err != nil {
 		return err
 	}

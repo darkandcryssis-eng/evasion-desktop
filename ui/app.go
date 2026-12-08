@@ -305,9 +305,9 @@ func (a *App) startEngineLocked(opts StartOptions, suppressDiscordRestart bool) 
 		if proxyAddress != "" && !force {
 			awaitDiscordAddress(filepath.Join(l.Base, "state", discordAddrFile), launched, discordAddrWait, 100*time.Millisecond)
 		}
-		result := discordResult(restartDiscord(proxyAddress, force))
-		a.engine.setDiscord(result)
-		a.engine.note(fmt.Sprintf("Запуск: Discord перезапущен за %d мс. %s", time.Since(at).Milliseconds(), result))
+		started, err := restartDiscord(proxyAddress, force)
+		a.engine.setDiscord(discordResult(started, err))
+		a.engine.note(fmt.Sprintf("Запуск: Discord перезапущен за %d мс. %s", time.Since(at).Milliseconds(), discordDetail(started, err)))
 	}()
 	return nil
 }
@@ -385,7 +385,19 @@ type discordStartResult struct {
 	Tunnel  bool
 }
 
+// discordResult — строка для окна, без версий и технических подробностей.
 func discordResult(result discordStartResult, err error) string {
+	if err != nil {
+		return err.Error()
+	}
+	if result.Tunnel {
+		return "Discord запущен через обход"
+	}
+	return "Discord запущен"
+}
+
+// discordDetail — то же для журнала и отчёта: с версией клиента и маршрутом.
+func discordDetail(result discordStartResult, err error) string {
 	if err != nil {
 		return err.Error()
 	}

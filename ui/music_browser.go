@@ -183,7 +183,7 @@ func (a *App) OpenBrowserMusic(browser string) error {
 			for _, path := range locations {
 				exe := filepath.Join(base, filepath.FromSlash(path))
 				if _, err := os.Stat(exe); err == nil {
-					return startWindowsMusicBrowser(exe)
+					return startAsDesktopUser(exe)
 				}
 			}
 		}

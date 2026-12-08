@@ -1,7 +1,7 @@
 import { Activity, Copy, ExternalLink, RefreshCw, Send } from "lucide-react";
 import { useState } from "react";
 import { ClipboardSetText } from "../../wailsjs/runtime/runtime";
-import { api, type TelegramState } from "../api";
+import { api, errorText, type TelegramState } from "../api";
 import { LogFeed } from "./LogFeed";
 import { Disclosure } from "./Disclosure";
 import { telegramBadge } from "../telegramBadge";
@@ -29,7 +29,7 @@ export function TelegramStatus({ state, motion, compact = false, onRefresh }: { 
         setNotice(copied ? "Ссылка скопирована" : "Не удалось скопировать ссылку");
       }
       onRefresh();
-    } catch (e) { setNotice(String(e)); }
+    } catch (e) { setNotice(errorText(e)); }
     finally { setBusy(false); }
   };
   if (!state || (compact && !state.running && !state.error)) return null;

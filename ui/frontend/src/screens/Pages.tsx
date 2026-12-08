@@ -1,18 +1,17 @@
 // Остальные разделы: сервисы, игры, Telegram, диагностика, настройки.
 import { UpdateTile } from "../Update";
-import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ClipboardSetText } from "../../wailsjs/runtime/runtime";
 import {
-  api, type AppState, type CustomIPs, type DiagnosticItem, type DiagnosticTone, type DiscordPresenceState, type ErrorReportsState, type GameFilterSettings, type GameFilterView, type GameProcess,
-  type BrowserMusicView, type NetworkTuningView, type ReportTelegramState, type ProblemVerdict, type SpeedSample, type TargetGroup, type TelegramRoute, type TelegramState,
+  api, errorText, type AppState, type CustomIPs, type DiagnosticItem, type DiagnosticTone, type DiscordPresenceState, type ErrorReportsState, type GameFilterSettings, type GameFilterView, type GameProcess,
+  type BrowserMusicView, type NetworkTuningView, type ReportTelegramState, type ProblemVerdict, type TargetGroup, type TelegramRoute, type TelegramState,
 } from "../api";
 import { loadOptions, savePreference, servicesOff, type ServiceId } from "../preferences";
 import { gameConnectionNote, gameStatus } from "../gameStatus";
 import { copyAddressAndOpenMusicBrowser, musicBrowsers, type MusicBrowser } from "../musicBrowserSetup";
-import { speedChart } from "../speedChart";
 import { telegramBadge } from "../telegramBadge";
 import { connectionLogs } from "../logFlow";
-import { DisconnectJournalPanel } from "../components/TelegramInsights";
+import { DisconnectJournalPanel, SpeedGraph } from "../components/TelegramInsights";
 import { usePoll } from "../hooks";
 import { Badge, BrandLogo, Button, Collapse, Dialog, Disclosure, Feed, Glass, Icon, Note, PageHead, Row, Segmented, Ticker, Toggle, fileName, traffic, type Tone } from "../ui";
 import type { Page, Theme } from "../types";
@@ -123,11 +122,12 @@ const ipEntries = (text: string) => text.split("\n").map((l) => l.replace(/#.*/,
 
 // Живые строки карточки сервиса: что Evasion сейчас знает о нём.
 type LiveRow = { label: string; value: string; tone?: "ok" | "fail" | "idle" };
-function ServiceLive({ status, tone, rows }: { status: string; tone: "ok" | "fail" | "idle" | "busy"; rows: LiveRow[] }) {
+function ServiceLive({ status, tone, rows, compact = false }: { status: string; tone: "ok" | "fail" | "idle" | "busy"; rows: LiveRow[]; compact?: boolean }) {
+  const shown = compact ? rows.filter((r) => r.tone !== "idle").slice(0, 2) : rows;
   return (
-    <div className="svclive">
-      <div className={`svclive__status svclive__status--${tone}`} role="status"><i />{status}</div>
-      {rows.length > 0 && <ul className="svclive__rows">{rows.map((r, i) => (
+    <div className={`svclive${compact ? " svclive--compact" : ""}`}>
+      <div className={`svclive__status svclive__status--${tone}`} role="status" title={status}><i />{status}</div>
+      {shown.length > 0 && <ul className="svclive__rows">{shown.map((r, i) => (
         <li key={r.label} style={{ animationDelay: `${i * 60}ms` }}><span>{r.label}</span><b className={r.tone ? `svclive__v--${r.tone}` : undefined}>{r.value}</b></li>
       ))}</ul>}
     </div>
@@ -138,6 +138,7 @@ export function ServicesScreen({ state, onOpen }: { state: AppState | null; onOp
   const targets = usePoll<TargetGroup[]>(() => api.getTargets(), 4000);
   const [ips, setIPs] = useState<CustomIPs | null>(null);
   const [editing, setEditing] = useState(false);
+  const [detailsId, setDetailsId] = useState<string | null>(null);
   const [ipError, setIPError] = useState("");
   useEffect(() => { api.getCustomIPs().then(setIPs).catch((e) => setIPError(String(e))); }, []);
   const services = useMemo(() => groupServices(targets.value ?? []), [targets.value]);
@@ -157,9 +158,9 @@ export function ServicesScreen({ state, onOpen }: { state: AppState | null; onOp
   const live = state?.engine?.phase === "running";
   const telegram = state?.telegram;
   const tuning = usePoll<NetworkTuningView>(() => api.getNetworkTuning(loadOptions()), 2500);
-  const liveOf = (x: Service) => {
-    if (!isOn(x.kind)) return <ServiceLive status="Выключен: Evasion не трогает" tone="idle" rows={[]} />;
-    if (!live) return <ServiceLive status="Обход выключен" tone="idle" rows={[]} />;
+  const liveOf = (x: Service, compact = false) => {
+    if (!isOn(x.kind)) return <ServiceLive status="Выключен: Evasion не трогает" tone="idle" rows={[]} compact={compact} />;
+    if (!live) return <ServiceLive status="Обход выключен" tone="idle" rows={[]} compact={compact} />;
     const strategy = x.groups.find((g) => g.active)?.active;
     const domains = x.groups.reduce((n, g) => n + g.domains.length, 0);
     if (x.kind === "youtube") {
@@ -171,13 +172,13 @@ export function ServicesScreen({ state, onOpen }: { state: AppState | null; onOp
         return { label: ytTargets[c.target], value: waitingMedia ? "ждём видео" : c.ok ? `${c.ms} мс` : ytDNS[c.dns ?? ""] ?? ytStages[c.stage] ?? "сбой", tone: waitingMedia ? "idle" : c.ok ? "ok" : "fail" };
       }) : [];
       if (h?.fresh && h.profile) rows.push({ label: "Способ", value: ytProfiles[h.profile] ?? h.profile });
-      return <ServiceLive status={ytPhases[phase] ?? "Проверка недоступна"} tone={tone} rows={rows} />;
+      return <ServiceLive status={ytPhases[phase] ?? "Проверка недоступна"} tone={tone} rows={rows} compact={compact} />;
     }
     const rows: LiveRow[] = [{ label: "Доменов", value: String(domains) }];
     if (strategy) rows.unshift({ label: "Способ", value: strategy });
-    return <ServiceLive status="Обход включён" tone="ok" rows={rows} />;
+    return <ServiceLive status="Обход включён" tone="ok" rows={rows} compact={compact} />;
   };
-  const telegramLive = () => {
+  const telegramLive = (compact = false) => {
     const phases: Record<string, string> = { stopped: "Прокси выключен", waiting: "Ждём Telegram", connecting: "Подключаемся", online: "Подключён", degraded: "Связь нестабильна" };
     const phase = telegram?.phase ?? "stopped";
     const tone = phase === "online" ? "ok" : phase === "connecting" ? "busy" : phase === "degraded" ? "fail" : "idle";
@@ -186,11 +187,10 @@ export function ServicesScreen({ state, onOpen }: { state: AppState | null; onOp
       { label: "Получено", value: traffic(telegram.bytesDown) },
       ...(telegram.dialMs > 0 ? [{ label: "Отклик", value: `${telegram.dialMs} мс` }] : []),
     ] : [];
-    return <ServiceLive status={phases[phase] ?? "Прокси выключен"} tone={tone} rows={rows} />;
+    return <ServiceLive status={phases[phase] ?? "Прокси выключен"} tone={tone} rows={rows} compact={compact} />;
   };
-  const hasTelegram = services.some((x) => x.kind === "telegram");
-  const discord = services.find((x) => x.kind === "discord");
-  const rest = services.filter((x) => x !== discord);
+  const listed = services.filter((x) => x.kind !== "telegram");
+  const details = services.find((x) => x.id === detailsId);
   const removed = state?.ruGuard ?? [];
   const entries = ipEntries(ips?.text ?? "");
   return (
@@ -198,47 +198,38 @@ export function ServicesScreen({ state, onOpen }: { state: AppState | null; onOp
       <PageHead title="Сервисы" />
       {targets.error && <Note tone="warn" icon="alert">{targets.error}</Note>}
       {editing ? <CustomIPEditor running={running} initial={ips} onClose={(v) => { if (v) setIPs(v); setEditing(false); }} /> : (
-        <div className="svcgrid">
-          {discord && (
-            <article className="svccard svccard--big">
-              <header className="svccard__head">
-                <ServiceMark kind="discord" big />
-                <div style={{ flex: 1 }}><strong>Discord</strong></div>
-                <Toggle label="Discord" checked={isOn("discord")} onChange={(v) => setService("discord", v)} />
-              </header>
-              <ul className="svcparts">
-                {discord.groups.map((g) => (
-                  <li key={g.name} tabIndex={0} data-tip={groupTip(g, live)}>
-                    <PartGlyph name={g.name} />
-                    <span>{discordParts[g.name] ?? g.name}</span>
-                    <i className={live && isOn("discord") ? "svc-dot svc-dot--on" : "svc-dot"} />
-                  </li>
-                ))}
-                <li tabIndex={0} data-tip={"Без стороннего VPN звук, видео и демонстрация экрана Discord идут через туннель Cloudflare WARP.\nВыключено: звук идёт напрямую"}>
-                  <PartGlyph name="discord_voice" />
-                  <span>Голос через WARP</span>
-                  <Toggle label="Голос Discord через WARP" checked={isOn("discord") && isOn("voice-warp")} disabled={!isOn("discord")} onChange={(v) => setService("voice-warp", v)} />
-                </li>
-              </ul>
-            </article>
-          )}
-          {rest.map((x) => {
-            const strategy = x.groups.find((g) => g.active)?.active;
-            return (
-              <article className="svccard" key={x.id} data-tip={!isOn(x.kind) ? "Сервис выключен: Evasion его не трогает" : !live ? "Обход выключен" : strategy ? `Обход включён · стратегия ${strategy}` : "Обход включён"}>
-                <div className="svccard__top"><ServiceMark kind={x.kind} />{canToggle(x.kind) ? <Toggle label={x.name} checked={isOn(x.kind)} onChange={(v) => canToggle(x.kind) && setService(x.kind, v)} /> : <i className={live ? "svc-dot svc-dot--on" : "svc-dot"} />}</div>
-                {liveOf(x)}
-                <div className="svccard__name"><strong>{x.name}</strong>{x.kind === "other" && <small>{x.note}</small>}</div>
+        <div className="svc-layout">
+          <div className="svc-list">
+            {listed.map((x) => (
+              <article className="svc-row" key={x.id}>
+                <ServiceMark kind={x.kind} />
+                <div className="svc-row__body">
+                  <h2>{x.name}</h2>
+                  {x.kind === "discord" ? <>
+                    <ServiceLive status={!isOn("discord") ? "Выключен: Evasion не трогает" : live ? "Обход включён" : "Обход выключен"} tone={live && isOn("discord") ? "ok" : "idle"} rows={[]} compact />
+                    <div className="svc-voice" data-tip="Звук, видео и демонстрация экрана Discord: напрямую или через Cloudflare WARP. Изменение применится при следующем подключении.">
+                      <span>Голос</span>
+                      <div className="svc-voice__options" role="radiogroup" aria-label="Маршрут голоса Discord" aria-disabled={!isOn("discord")}>
+                        {([false, true] as const).map((warp) => <label className="svc-voice__option" key={String(warp)}>
+                          <input type="radio" name="discord-voice-route" checked={isOn("voice-warp") === warp} disabled={!isOn("discord")} onChange={() => setService("voice-warp", warp)} />
+                          <span>{warp ? "WARP" : "Напрямую"}</span>
+                        </label>)}
+                      </div>
+                    </div>
+                  </> : liveOf(x, true)}
+                </div>
+                <div className="svc-row__actions">
+                  {canToggle(x.kind) && <Toggle label={x.name} checked={isOn(x.kind)} onChange={(v) => canToggle(x.kind) && setService(x.kind, v)} />}
+                  <button type="button" className="svc-row__more" aria-label={`Подробнее: ${x.name}`} onClick={() => setDetailsId(x.id)}><Icon name="chevron" size={15} /></button>
+                </div>
               </article>
-            );
-          })}
-          {!hasTelegram && (
-            <button type="button" className="svccard" onClick={() => onOpen?.("telegram")} data-tip={telegram?.running ? "Встроенный прокси включён" : "Встроенный прокси выключен"}>
-              <div className="svccard__top"><ServiceMark kind="telegram" /><i className={telegram?.phase === "online" ? "svc-dot svc-dot--on" : "svc-dot"} /></div>
-              {telegramLive()}
-              <div className="svccard__name"><strong>Telegram</strong></div>
+            ))}
+            <button type="button" className="svc-row svc-row--link" onClick={() => onOpen?.("telegram")} disabled={!onOpen} aria-label="Открыть настройки Telegram">
+              <ServiceMark kind="telegram" />
+              <div className="svc-row__body"><h2>Telegram</h2>{telegramLive(true)}</div>
+              <span className="svc-row__more"><Icon name="chevron" size={15} /></span>
             </button>
-          )}
+          </div>
           <article className="svccard svccard--lumen">
             <div className="lumen" aria-hidden="true"><i /><i /><i /></div>
             <strong className="svccard__title">Свои IP-адреса</strong>
@@ -246,12 +237,23 @@ export function ServicesScreen({ state, onOpen }: { state: AppState | null; onOp
               {entries.length > 0 && <div className="ipchips">{entries.slice(0, 3).map((e) => <span key={e} className="mono">{e}</span>)}{entries.length > 3 && <span>+{entries.length - 3}</span>}</div>}
               <div className="svccard__foot">
                 <small>{ipError || "Для игр и приложений"}</small>
-                <button type="button" className="lumen-btn" disabled={!ips} onClick={() => setEditing(true)}>{entries.length ? "Изменить" : "Добавить"}</button>
+                <button type="button" className="lumen-btn" disabled={!ips} onClick={() => setEditing(true)}>{entries.length ? "Изменить" : "Добавить"}<Icon name="plus" size={16} /></button>
               </div>
             </div>
           </article>
         </div>
       )}
+      <Dialog open={Boolean(details)} onClose={() => setDetailsId(null)} title={details?.name ?? "Сервис"} icon="layers">
+        {details && <div className="svc-detail">
+          {liveOf(details)}
+          <ul className="svcparts">
+            {details.groups.map((g) => <li key={g.name} tabIndex={0} data-tip={groupTip(g, live && isOn(details.kind))}>
+              <PartGlyph name={g.name} /><span>{discordParts[g.name] ?? g.name}</span>
+              <i className={live && isOn(details.kind) ? "svc-dot svc-dot--on" : "svc-dot"} />
+            </li>)}
+          </ul>
+        </div>}
+      </Dialog>
       {dirty && running && <Note tone="warn" icon="alert">Список сервисов изменён. Он применится после переподключения обхода.</Note>}
       <div className="svc-guard" tabIndex={0} data-tip={`Банки, Госуслуги, Яндекс, VK и зоны ${RU_ZONES.slice(0, 3).join(", ")} исключены заранее${removed.length ? `. Из config.json убрано: ${removed.join(", ")}` : ""}`}>
         <Icon name="shield" size={15} />
@@ -401,29 +403,6 @@ export function GamesScreen({ onNavigate }: { onNavigate: (p: Page) => void }) {
 /* ═════════════ Telegram ═════════════ */
 const routeLabels: Record<string, string> = { untested: "Не проверен", checking: "Проверка", verified: "Telegram ответил", opened: "Канал открыт", cooldown: "Пауза после сбоя", failed: "Нет ответа" };
 
-function SpeedGraph({ samples = [], running }: { samples?: SpeedSample[]; running: boolean }) {
-  const chart = speedChart(samples ?? []);
-  const gradient = `g-${useId().replace(/:/g, "")}`;
-  return (
-    <Glass className="card speed">
-      <header className="card-head"><span className="kicker">Скорость · 2 минуты</span></header>
-      <div className="speed__read">
-        <div><Icon name="down" size={14} /><strong>{traffic(running ? chart.current?.down || 0 : 0)}<small>/с</small></strong><span>получение</span></div>
-        <div><Icon name="up" size={14} /><strong>{traffic(running ? chart.current?.up || 0 : 0)}<small>/с</small></strong><span>отправка</span></div>
-      </div>
-      <div className="speed__plot"><span className="speed__scale">{traffic(chart.scale)}/с</span>
-        <svg viewBox="0 0 600 112" preserveAspectRatio="none" role="img" aria-label={chart.count ? "График получения и отправки данных Telegram" : "Нет измерений скорости"}>
-          <defs><linearGradient id={gradient} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="var(--accent)" stopOpacity=".32" /><stop offset="100%" stopColor="var(--accent)" stopOpacity="0" /></linearGradient></defs>
-          {[8, 56, 104].map((y) => <line key={y} x1="0" x2="600" y1={y} y2={y} className="speed__grid" />)}
-          {chart.count > 1 && <><polygon points={`${chart.down.split(" ")[0].split(",")[0]},104 ${chart.down} 600,104`} fill={`url(#${gradient})`} /><polyline points={chart.down} className="speed__line speed__line--down" /><polyline points={chart.up} className="speed__line speed__line--up" /></>}
-        </svg>
-        {chart.count < 2 && <span className="speed__empty">{running ? "Измеряем…" : "Включите Telegram"}</span>}
-      </div>
-      <Note>Скорость Telegram, не всего интернета</Note>
-    </Glass>
-  );
-}
-
 export function TelegramScreen({ state, onRefresh }: { state?: TelegramState; onRefresh: () => unknown }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -435,7 +414,7 @@ export function TelegramScreen({ state, onRefresh }: { state?: TelegramState; on
   const run = async (fn: () => Promise<unknown>) => {
     if (busy) return;
     setBusy(true); setNotice("");
-    try { await fn(); } catch (e) { setNotice(String(e)); } finally { setBusy(false); onRefresh(); }
+    try { await fn(); } catch (e) { setNotice(errorText(e)); } finally { setBusy(false); onRefresh(); }
   };
   const toggle = () => run(async () => {
     if (state?.running) { await api.stopTelegramProxy(); return; }

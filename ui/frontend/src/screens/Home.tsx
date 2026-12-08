@@ -137,6 +137,7 @@ export function HomeScreen({ engine, motion, onConnect }: Props) {
         {state && !state.payload.engine && <Note tone="warn" icon="alert">В сборке нет файлов обхода. Скачайте Evasion.exe заново.</Note>}
         {state && !state.payload.config && !state.userConfig && <Note tone="warn" icon="alert">Нет настроек подключения. Откройте «Проверку связи».</Note>}
         {error && <Note tone="warn" icon="alert">{error}</Note>}
+        {running && state?.engine.notice && <Note icon="info">{state.engine.notice}</Note>}
       </div>
       <section className="dashboard-details" aria-label="Параметры подключения">
         {!active && (

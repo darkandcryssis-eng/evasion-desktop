@@ -2,6 +2,7 @@
 import { Component, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { line as outline, solid as bold } from "./icons";
+import { plain } from "./logPhrases";
 
 /* Service marks (paths: Simple Icons, CC0). */
 const brands = {
@@ -188,12 +189,14 @@ export function Dialog({ open, onClose, title, text, icon, children }: { open: b
   useEffect(() => {
     if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
-    const buttons = () => Array.from(root.current?.querySelectorAll<HTMLButtonElement>("button:not([disabled])") ?? []);
-    (root.current?.querySelector<HTMLButtonElement>("[data-autofocus]") ?? buttons()[1])?.focus();
+    const focusable = () => Array.from(root.current?.querySelectorAll<HTMLElement>("button, input, select, textarea, a[href], [tabindex]") ?? [])
+      .filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length > 0);
+    const initial = focusable();
+    (root.current?.querySelector<HTMLElement>("[data-autofocus]") ?? initial[1] ?? initial[0])?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") close.current();
       if (e.key !== "Tab") return;
-      const list = buttons();
+      const list = focusable();
       if (!list.length) return;
       if (e.shiftKey && document.activeElement === list[0]) { e.preventDefault(); list[list.length - 1].focus(); }
       else if (!e.shiftKey && document.activeElement === list[list.length - 1]) { e.preventDefault(); list[0].focus(); }
@@ -255,6 +258,9 @@ function FeedAction({ kind, tip, run }: { kind: "file" | "copy"; tip: string; ru
   );
 }
 
+// Connectivity loss and the strategy search pass by themselves: the journal says so calmly.
+const PASSING = /^(ТРЕВОГА: связность потеряна|связность восстановлена|полный обвал портфеля|обвал портфеля снят)/;
+
 export function Feed({ logs, limit = 80, empty = "Здесь появятся события", onSave, onCopy }: { logs: FeedLine[]; limit?: number; empty?: string; onSave?: () => Promise<string>; onCopy?: () => Promise<string> }) {
   const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -273,14 +279,15 @@ export function Feed({ logs, limit = 80, empty = "Здесь появятся с
     {save}
     <div className="feed" ref={box} onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }} tabIndex={0} aria-label="Журнал событий">
       {shown.map((l, i) => {
-        const lvl = l.level.toUpperCase();
+        const passing = PASSING.test(l.msg);
+        const lvl = passing ? "INFO" : l.level.toUpperCase();
         const time = clock(l.at);
         // The time is printed once per second of events, not on every line.
         const first = i === 0 || clock(shown[i - 1].at) !== time;
         return (
           <div className={`feed__line feed__line--${lvl === "ERROR" ? "err" : lvl === "WARN" ? "warn" : "info"}`} key={`${l.at}-${i}`}>
             <time>{first ? time : ""}</time>
-            <p><span>{l.msg}</span>{l.attrs && <em>{l.attrs}</em>}</p>
+            <p><span>{passing ? plain(l) || l.msg : l.msg}</span>{l.attrs && <em>{l.attrs}</em>}</p>
           </div>
         );
       })}

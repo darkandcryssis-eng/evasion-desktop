@@ -77,6 +77,7 @@ export type EngineState = {
   // Сторож оболочки: сколько раз движок поднят заново после внезапного выхода.
   restarts?: number;
   guard?: string;
+  notice?: string;
 };
 
 // Автоотправка отчётов об ошибках разработчикам (ui/autoreport.go).
@@ -223,6 +224,9 @@ const normYM = (v: YandexMusicView): YandexMusicView => {
   const st = v?.state;
   return { ...v, state: st ? { ...st, history: arr(st.history), thanks: st.thanks ? { ...st.thanks, items: arr(st.thanks.items) } : null } : null };
 };
+
+// Wails rejects with an Error whose text already says what happened; "Error: " in front is noise.
+export const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export const api = {
  stopGameFilter: (): Promise<void> => StopGameFilter(),

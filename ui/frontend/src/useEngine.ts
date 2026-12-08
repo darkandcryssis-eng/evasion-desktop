@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type AppState, type StartOptions } from "./api";
+import { api, errorText, type AppState, type StartOptions } from "./api";
 import { readPreference, savePreference } from "./preferences";
 import { startVisibleLoop } from "./windowActivity";
 
@@ -50,7 +50,7 @@ export function useEngine() {
     try {
       await action();
     } catch (e) {
-      if (mounted.current) setActionError(String(e));
+      if (mounted.current) setActionError(errorText(e));
     } finally {
       await refresh();
       acting.current = false;
@@ -63,8 +63,8 @@ export function useEngine() {
   const connect = useCallback((opts: StartOptions, telegram: boolean) => run(async () => {
     await api.connectWithTelegram(opts, telegram);
     if (telegram && readPreference("evasion-telegram-link-offered") !== "true") {
-      await api.openTelegramProxy();
       savePreference("evasion-telegram-link-offered", "true");
+      await api.openTelegramProxy();
     }
   }), [run]);
   const restartDiscord = useCallback(() => run(() => api.restartDiscord()), [run]);
