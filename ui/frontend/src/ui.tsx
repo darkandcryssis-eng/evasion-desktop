@@ -188,12 +188,14 @@ export function Dialog({ open, onClose, title, text, icon, children }: { open: b
   useEffect(() => {
     if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
-    const buttons = () => Array.from(root.current?.querySelectorAll<HTMLButtonElement>("button:not([disabled])") ?? []);
-    (root.current?.querySelector<HTMLButtonElement>("[data-autofocus]") ?? buttons()[1])?.focus();
+    const focusable = () => Array.from(root.current?.querySelectorAll<HTMLElement>("button, input, select, textarea, a[href], [tabindex]") ?? [])
+      .filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length > 0);
+    const initial = focusable();
+    (root.current?.querySelector<HTMLElement>("[data-autofocus]") ?? initial[1] ?? initial[0])?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") close.current();
       if (e.key !== "Tab") return;
-      const list = buttons();
+      const list = focusable();
       if (!list.length) return;
       if (e.shiftKey && document.activeElement === list[0]) { e.preventDefault(); list[list.length - 1].focus(); }
       else if (!e.shiftKey && document.activeElement === list[list.length - 1]) { e.preventDefault(); list[0].focus(); }

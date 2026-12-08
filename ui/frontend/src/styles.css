@@ -643,6 +643,7 @@ button.svc-row__more:hover { color: var(--ink); background: var(--raise); }
 .svc-layout > .svccard--lumen .svccard__foot { align-items: stretch; flex-direction: column; gap: 19px; }
 .svc-layout > .svccard--lumen .svccard__foot small { font-size: 13px; max-width: 150px; line-height: 1.5; }
 .svc-layout > .svccard--lumen .lumen-btn { width: 100%; height: 40px; justify-content: space-between; padding: 0 16px; }
+.svc-detail { width: 100%; min-width: 0; text-align: left; }
 .svc-detail .svclive { padding: 0; }
 .svc-detail .svcparts { margin-top: 16px; grid-auto-rows: minmax(42px, auto); }
 @media (max-width: 720px) {
