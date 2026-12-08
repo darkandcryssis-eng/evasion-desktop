@@ -3,7 +3,7 @@ import { UpdateTile } from "../Update";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ClipboardSetText } from "../../wailsjs/runtime/runtime";
 import {
-  api, type AppState, type CustomIPs, type DiagnosticItem, type DiagnosticTone, type DiscordPresenceState, type ErrorReportsState, type GameFilterSettings, type GameFilterView, type GameProcess,
+  api, errorText, type AppState, type CustomIPs, type DiagnosticItem, type DiagnosticTone, type DiscordPresenceState, type ErrorReportsState, type GameFilterSettings, type GameFilterView, type GameProcess,
   type BrowserMusicView, type NetworkTuningView, type ReportTelegramState, type ProblemVerdict, type TargetGroup, type TelegramRoute, type TelegramState,
 } from "../api";
 import { loadOptions, savePreference, servicesOff, type ServiceId } from "../preferences";
@@ -411,7 +411,7 @@ export function TelegramScreen({ state, onRefresh }: { state?: TelegramState; on
   const run = async (fn: () => Promise<unknown>) => {
     if (busy) return;
     setBusy(true); setNotice("");
-    try { await fn(); } catch (e) { setNotice(String(e)); } finally { setBusy(false); onRefresh(); }
+    try { await fn(); } catch (e) { setNotice(errorText(e)); } finally { setBusy(false); onRefresh(); }
   };
   const toggle = () => run(async () => {
     if (state?.running) { await api.stopTelegramProxy(); return; }

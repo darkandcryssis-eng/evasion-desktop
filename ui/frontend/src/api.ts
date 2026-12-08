@@ -225,6 +225,9 @@ const normYM = (v: YandexMusicView): YandexMusicView => {
   return { ...v, state: st ? { ...st, history: arr(st.history), thanks: st.thanks ? { ...st.thanks, items: arr(st.thanks.items) } : null } : null };
 };
 
+// Wails rejects with an Error whose text already says what happened; "Error: " in front is noise.
+export const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
 export const api = {
  stopGameFilter: (): Promise<void> => StopGameFilter(),
  getGameFilter: (): Promise<GameFilterView> => GetGameFilter().then((v) => normGame(v as GameFilterView)),
