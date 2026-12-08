@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/fitting-1c/evasion/internal/albion"
 	"github.com/fitting-1c/evasion/internal/iplist"
@@ -71,21 +74,116 @@ func openAlbionWARP(ctx context.Context, dir string, logger *slog.Logger) (*tunn
 	return openUDPWARP(ctx, dir, albionWARPStateFile, albionWARPProfileFile, logger)
 }
 
+// warpProvenFile — маскировка и адрес, с которыми WARP последним поднялся у
+// любого из туннелей (голос, резерв Instagram, игра). Провайдер режет WARP
+// одинаково для всех, поэтому остальные туннели начинают с проверенной пары,
+// а не перебирают заново все маскировки и порты.
+const (
+	warpProvenFile = "warp-proven.json"
+	warpProvenKeep = 7 * 24 * time.Hour
+)
+
+type warpProven struct {
+	Profile  string    `json:"profile"`
+	Endpoint string    `json:"endpoint"`
+	At       time.Time `json:"at"`
+}
+
+func loadWARPProven(dir string) (warpProven, bool) {
+	var v warpProven
+	data, err := os.ReadFile(filepath.Join(dir, warpProvenFile))
+	if err != nil || json.Unmarshal(data, &v) != nil || time.Since(v.At) > warpProvenKeep {
+		return warpProven{}, false
+	}
+	// Только готовый адрес Cloudflare «IP:порт»: файл состояния не должен
+	// увести туннель на посторонний узел.
+	ap, err := netip.ParseAddrPort(v.Endpoint)
+	if err != nil || !warpEndpointAddr(ap.Addr()) {
+		return warpProven{}, false
+	}
+	return v, true
+}
+
+func saveWARPProven(dir, profile, endpoint string) {
+	if data, err := json.Marshal(warpProven{Profile: profile, Endpoint: endpoint, At: time.Now().UTC()}); err == nil {
+		_ = os.WriteFile(filepath.Join(dir, warpProvenFile), data, 0o600)
+	}
+}
+
+// warpEndpointNets — сети, в которых Cloudflare держит узлы WARP.
+var warpEndpointNets = []netip.Prefix{
+	netip.MustParsePrefix("162.159.192.0/22"),
+	netip.MustParsePrefix("188.114.96.0/22"),
+}
+
+func warpEndpointAddr(addr netip.Addr) bool {
+	for _, n := range warpEndpointNets {
+		if n.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// warpPlan выдаёт попытки подъёма по порядку. Перед каждой маскировкой из
+// списка проверяется пара, с которой WARP только что поднялся у другого
+// туннеля: она могла появиться, пока этот туннель перебирал свои.
+type warpPlan struct {
+	dir      string
+	profiles []tunnel.Obfuscation
+	tried    map[string]bool
+}
+
+func newWARPPlan(dir, profileFile string) *warpPlan {
+	return &warpPlan{dir: dir, profiles: warpUDPProfiles(dir, profileFile), tried: map[string]bool{}}
+}
+
+// next возвращает маскировку и, для проверенной пары, единственный адрес
+// (пустая строка — обычный перебор портов).
+func (p *warpPlan) next() (obfs tunnel.Obfuscation, only string, ok bool) {
+	if proven, found := loadWARPProven(p.dir); found {
+		if key := proven.Profile + "|" + proven.Endpoint; !p.tried[key] {
+			p.tried[key] = true
+			for _, candidate := range append([]tunnel.Obfuscation{{}}, tunnel.WARPObfuscationProfiles...) {
+				if obfuscationLabel(candidate) == proven.Profile {
+					return candidate, proven.Endpoint, true
+				}
+			}
+		}
+	}
+	if len(p.profiles) == 0 {
+		return tunnel.Obfuscation{}, "", false
+	}
+	obfs, p.profiles = p.profiles[0], p.profiles[1:]
+	return obfs, "", true
+}
+
 // openUDPWARP поднимает WARP для UDP одного приложения: stateFile — его
 // устройство WARP, profileFile — маскировка, с которой туннель встал в прошлый
 // раз.
 func openUDPWARP(ctx context.Context, dir, stateFile, profileFile string, logger *slog.Logger) (*tunnel.Tunnel, error) {
 	lastErr := errors.New("туннель WARP не поднялся")
-	for _, obfs := range warpUDPProfiles(dir, profileFile) {
-		tn, err := openWARPTunnelFile(ctx, dir, stateFile, warpPortWait, warpReserveBatch, obfs, true, logger)
-		if err == nil {
-			_ = os.WriteFile(filepath.Join(dir, profileFile), []byte(obfuscationLabel(obfs)), 0o600)
-			return tn, nil
-		}
-		lastErr = err
-		if ctx.Err() != nil || errors.Is(err, errWARPRegister) {
+	var failed []string
+	plan := newWARPPlan(dir, profileFile)
+	for {
+		obfs, only, ok := plan.next()
+		if !ok {
 			break
 		}
+		tn, err := openWARPTunnelFile(ctx, dir, stateFile, warpPortWait, warpReserveBatch, obfs, only, true, logger)
+		if err == nil {
+			_ = os.WriteFile(filepath.Join(dir, profileFile), []byte(obfuscationLabel(obfs)), 0o600)
+			saveWARPProven(dir, obfuscationLabel(obfs), tn.Endpoint())
+			return tn, nil
+		}
+		if ctx.Err() != nil || errors.Is(err, errWARPRegister) {
+			return nil, err
+		}
+		// Проверенная пара — быстрая проба; итог определяет полный перебор.
+		if only == "" {
+			lastErr = err
+			failed = append(failed, obfuscationLabel(obfs))
+		}
 	}
-	return nil, lastErr
+	return nil, fmt.Errorf("%w (маскировки: %s)", lastErr, strings.Join(failed, ", "))
 }

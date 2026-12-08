@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/fitting-1c/evasion/internal/hosts"
 )
@@ -146,5 +147,45 @@ func TestDiscordAddrCarriesVoiceSignallingWhenAddressServesIt(t *testing.T) {
 	}
 	if got := f.dial("c-arn06-0e912530.discord.media:2096"); got != "162.159.136.232:2096" {
 		t.Fatalf("voice signalling on an alternate port dialed %s", got)
+	}
+}
+
+// Пока первый итог подбора не известен, соединение клиента ждёт его, а не
+// уходит на случайный адрес: на замороженном клиент виснет на проверке обновлений.
+func TestDiscordAddrClientWaitsForFirstPick(t *testing.T) {
+	old := discordAddrFirstWait
+	discordAddrFirstWait = 5 * time.Second
+	t.Cleanup(func() { discordAddrFirstWait = old })
+	f := newAddrFixture(map[string][]string{"discord.com": {"162.159.128.233", "162.159.136.232"}},
+		map[string]bool{"162.159.136.232": true}, map[string]bool{"162.159.136.232|discord.com": true})
+	done := make(chan string, 1)
+	go func() { done <- f.dial("discord.com:443") }()
+	select {
+	case got := <-done:
+		t.Fatalf("соединение ушло до подбора на %s", got)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if !f.p.scan(context.Background()) {
+		t.Fatal("подбор не нашёл рабочий адрес")
+	}
+	select {
+	case got := <-done:
+		if got != "162.159.136.232:443" {
+			t.Fatalf("после подбора соединение ушло на %s", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("соединение не продолжилось после подбора")
+	}
+}
+
+func TestDiscordAddrClientDoesNotWaitWithoutAnyWorkingAddress(t *testing.T) {
+	f := newAddrFixture(map[string][]string{"discord.com": {"162.159.128.233"}}, nil, nil)
+	f.p.scan(context.Background())
+	started := time.Now()
+	if got := f.dial("discord.com:443"); got != "discord.com:443" {
+		t.Fatalf("без рабочих адресов соединение ушло на %s", got)
+	}
+	if time.Since(started) > time.Second {
+		t.Fatal("соединение ждало после завершённой проверки")
 	}
 }

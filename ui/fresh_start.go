@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 )
 
 // При обычном запуске другой версии Evasion начинает с чистого листа: папка данных
@@ -21,10 +22,28 @@ const installedVersionFile = "installed-version"
 
 // freshStateKeep — файлы state\, которые переживают обновление.
 var freshStateKeep = map[string]bool{
-	"warp-albion.json":  true,
-	"system.json":       true,
-	"engine.lock":       true,
-	"engine.lock.guard": true,
+	// Устройства WARP и то, с какой маскировкой и на каком адресе туннель
+	// поднимался: без этого после обновления голос Discord, звонки Telegram и
+	// резерв Instagram/Threads заново регистрируются и перебирают все порты.
+	"warp-albion.json":           true,
+	"albion-warp-profile":        true,
+	"warp-discord-voice.json":    true,
+	"warp-discord-voice-2.json":  true,
+	"discord-voice-warp-profile": true,
+	"warp-meta.json":             true,
+	"warp-meta-profile":          true,
+	"warp-meta-hosts.json":       true,
+	"warp-telegram.json":         true,
+	"warp-telegram-obfs.json":    true,
+	"warp-proven.json":           true,
+	// Рабочие адреса Discord и превью YouTube: без них после обновления клиент
+	// Discord уходит на замороженный адрес и виснет на проверке обновлений, а
+	// превью пусты, пока адрес не подобран заново.
+	discordAddrFile:           true,
+	"youtube-image-addr.json": true,
+	"system.json":             true,
+	"engine.lock":             true,
+	"engine.lock.guard":       true,
 }
 
 // freshRuntimeKeep — что остаётся в runtime\: WinDivert (драйвер может быть
@@ -68,6 +87,7 @@ func cleanStartupData(dir, version, exe string, args []string) bool {
 		}
 	}
 	cleanVerifiedUpdateBackup(exe)
+	sweepUpdateLeftovers(exe, time.Now())
 	return cleanDataAfterUpdate(dir, version, exe)
 }
 
@@ -114,6 +134,43 @@ func cleanDataAfterUpdate(dir, version, exe string) bool {
 	}
 	_ = writeInstalledVersion(dir, version)
 	return true
+}
+
+// staleUpdateAge — возраст, после которого папка загрузки обновления считается
+// брошенной: загрузка и проверка новой копии укладываются в минуты.
+const staleUpdateAge = time.Hour
+
+// sweepUpdateLeftovers убирает рядом с Evasion.exe то, что осталось от
+// оборванных обновлений: брошенные папки загрузки и резервную копию без
+// хозяина. Пока рядом есть свежая папка загрузки, обновление может ещё идти,
+// и резервная копия нужна ему для отката.
+func sweepUpdateLeftovers(exe string, now time.Time) {
+	if exe == "" {
+		return
+	}
+	dir := filepath.Dir(exe)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	pending := false
+	for _, e := range entries {
+		if !e.IsDir() || !isUpdateStageName(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || now.Sub(info.ModTime()) < staleUpdateAge || os.RemoveAll(filepath.Join(dir, e.Name())) != nil {
+			pending = true
+		}
+	}
+	if pending {
+		return
+	}
+	// Работающий наблюдатель обновления запущен из .old: Windows не даст
+	// удалить его файл, и откат останется возможен.
+	for _, suffix := range []string{".old", ".old" + updateVerifiedSuffix, ".new"} {
+		_ = os.Remove(exe + suffix)
+	}
 }
 
 func writeInstalledVersion(dir, version string) error {

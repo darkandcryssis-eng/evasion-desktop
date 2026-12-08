@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
@@ -868,6 +869,7 @@ func TestYouTubeImageScanFailureKeepsProfiles(t *testing.T) {
 func TestYouTubeImagePinnedToWorkingAddressWhenNoProfileHelps(t *testing.T) {
 	a, _ := recoveryFixture(t)
 	applied, cleared := "", 0
+	var triedMu sync.Mutex
 	var tried []string
 	a.imagePin = &youtubeImagePin{
 		lookup: func(_ context.Context, host string) []string {
@@ -879,7 +881,12 @@ func TestYouTubeImagePinnedToWorkingAddressWhenNoProfileHelps(t *testing.T) {
 			}
 			return nil
 		},
-		works: func(_ context.Context, ip string) bool { tried = append(tried, ip); return ip == "10.0.0.2" },
+		works: func(_ context.Context, ip string) bool {
+			triedMu.Lock()
+			tried = append(tried, ip)
+			triedMu.Unlock()
+			return ip == "10.0.0.2" || ip == "10.0.0.3"
+		},
 		apply: func(ip string) error { applied = ip; return nil },
 		clear: func() { cleared++ },
 	}
@@ -888,7 +895,8 @@ func TestYouTubeImagePinnedToWorkingAddressWhenNoProfileHelps(t *testing.T) {
 	}
 	a.round(context.Background())
 	a.round(context.Background())
-	if applied != "10.0.0.2" || len(tried) != 2 || a.state.Phase != "recovered" || a.p.current() != "current" || a.p.imageProfile() != "" {
+	// Адреса проверяются разом, но берётся первый годный по порядку списка.
+	if applied != "10.0.0.2" || a.state.Phase != "recovered" || a.p.current() != "current" || a.p.imageProfile() != "" {
 		t.Fatalf("applied=%q tried=%v phase=%q", applied, tried, a.state.Phase)
 	}
 	before := cleared

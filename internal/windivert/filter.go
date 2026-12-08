@@ -422,6 +422,10 @@ func (p *parser) unary() (node, error) {
 	case "":
 		return nil, fmt.Errorf("неожиданный конец")
 	case "not", "!":
+		// Как у настоящего драйвера: отрицается одно условие, не скобки.
+		if p.peek() == "(" {
+			return nil, fmt.Errorf("отрицание выражения в скобках WinDivert не принимает")
+		}
 		x, err := p.unary()
 		if err != nil {
 			return nil, err

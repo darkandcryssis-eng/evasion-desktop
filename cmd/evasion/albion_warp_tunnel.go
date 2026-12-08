@@ -65,7 +65,7 @@ func warpAccountFor(ctx context.Context, path, stateFile string, logger *slog.Lo
 	return acc, nil
 }
 
-func openWARPTunnelFile(ctx context.Context, dir, stateFile string, portWait time.Duration, parallelBatch int, obfs tunnel.Obfuscation, verifyUDP bool, logger *slog.Logger) (*tunnel.Tunnel, error) {
+func openWARPTunnelFile(ctx context.Context, dir, stateFile string, portWait time.Duration, parallelBatch int, obfs tunnel.Obfuscation, only string, verifyUDP bool, logger *slog.Logger) (*tunnel.Tunnel, error) {
 	path := filepath.Join(dir, stateFile)
 	acc, err := warpAccountFor(ctx, path, stateFile, logger)
 	if err != nil {
@@ -74,11 +74,19 @@ func openWARPTunnelFile(ctx context.Context, dir, stateFile string, portWait tim
 	started := time.Now()
 	quiet := slog.New(slog.DiscardHandler)
 	opts := tunnel.Options{Account: acc, Logger: quiet, Obfuscation: obfs, VerifyUDP: verifyUDP}
-	ports := warpPorts(acc.PeerEndpoint)
-	logger.Info(warpOwner(stateFile)+": перебор портов WARP", "портов", len(ports), "параллельно", max(1, parallelBatch), "пир", acc.PeerEndpoint)
-	tn, err := tunnel.OpenWithFallbackParallel(ctx, opts, ports, portWait, parallelBatch)
-	if err != nil {
-		return nil, fmt.Errorf("провайдер не пропускает WARP ни на одном порту: %w", err)
+	var tn *tunnel.Tunnel
+	if only != "" {
+		// Пара, с которой WARP уже поднялся у другого туннеля этой программы.
+		logger.Info(warpOwner(stateFile)+": WARP пробуется на проверенном адресе", "пир", only, "маскировка", obfuscationLabel(obfs))
+		if tn, err = tunnel.OpenWithFallbackEndpoints(ctx, opts, []string{only}, portWait, 1); err != nil {
+			return nil, fmt.Errorf("проверенный адрес WARP не ответил: %w", err)
+		}
+	} else {
+		ports := warpPorts(acc.PeerEndpoint)
+		logger.Info(warpOwner(stateFile)+": перебор портов WARP", "портов", len(ports), "параллельно", max(1, parallelBatch), "пир", acc.PeerEndpoint, "маскировка", obfuscationLabel(obfs))
+		if tn, err = tunnel.OpenWithFallbackParallel(ctx, opts, ports, portWait, parallelBatch); err != nil {
+			return nil, fmt.Errorf("провайдер не пропускает WARP ни на одном порту: %w", err)
+		}
 	}
 	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	conn, err := tn.DialContext(pctx, "tcp", warpProbeAddr)

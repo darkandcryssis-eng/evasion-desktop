@@ -39,6 +39,12 @@ const (
 	discordAddrKeep = 7 * 24 * time.Hour
 )
 
+// discordAddrFirstWait — сколько соединение клиента ждёт первого итога
+// подбора, когда рабочий адрес ещё не известен (первый запуск, очищенное
+// состояние). Без ожидания оно уходит на случайный адрес, а застрявшее на
+// замороженном клиент повторяет нескоро и висит на «Checking for updates».
+var discordAddrFirstWait = 8 * time.Second
+
 // discordAddrPath — адреса, с которых загрузка дошла в прошлый раз: следующий
 // запуск ведёт клиента на них сразу, не дожидаясь новой проверки.
 var discordAddrPath = filepath.Join(defaultStateDir, "discord-addr.json")
@@ -96,10 +102,27 @@ type discordAddrPicker struct {
 	refused map[string]time.Time
 	warned  map[string]bool
 	wake    chan struct{}
+	// settled закрывается, когда известен первый итог: адрес взят из файла,
+	// найден проверкой либо первая проверка закончилась без него.
+	settled    chan struct{}
+	settleOnce sync.Once
+}
+
+func (p *discordAddrPicker) settle() { p.settleOnce.Do(func() { close(p.settled) }) }
+
+// awaitFirst придерживает соединение до первого итога подбора.
+func (p *discordAddrPicker) awaitFirst(ctx context.Context) {
+	timer := time.NewTimer(discordAddrFirstWait)
+	defer timer.Stop()
+	select {
+	case <-p.settled:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
 }
 
 func newDiscordAddrPicker(base netbind.DialContextFunc, logger *slog.Logger) *discordAddrPicker {
-	p := &discordAddrPicker{base: base, log: logger, served: make(map[string]bool), refused: make(map[string]time.Time), warned: make(map[string]bool), wake: make(chan struct{}, 1)}
+	p := &discordAddrPicker{base: base, log: logger, served: make(map[string]bool), refused: make(map[string]time.Time), warned: make(map[string]bool), wake: make(chan struct{}, 1), settled: make(chan struct{})}
 	p.lookup = func(ctx context.Context, host string) ([]string, error) {
 		addrs, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
 		out := make([]string, 0, len(addrs))
@@ -223,6 +246,9 @@ func (p *discordAddrPicker) adopt(ctx context.Context, good []string, save bool)
 		p.served = make(map[string]bool)
 	}
 	p.mu.Unlock()
+	if len(good) > 0 {
+		p.settle()
+	}
 	if !changed && !repin {
 		return false
 	}
@@ -316,6 +342,7 @@ func (p *discordAddrPicker) restore() {
 	p.mu.Lock()
 	p.good, p.known, p.restored = saved.Addrs, saved.Known, true
 	p.mu.Unlock()
+	p.settle()
 	// Закрепление в hosts возвращается сразу: обновлятор Discord идёт мимо
 	// локального прокси и берёт адрес оттуда.
 	if p.pin != nil {
@@ -369,6 +396,7 @@ func (p *discordAddrPicker) scan(ctx context.Context) bool {
 		return false
 	}
 	p.adopt(ctx, good, true)
+	p.settle()
 	if len(good) == 0 && p.path != "" {
 		_ = os.Remove(p.path)
 	}
@@ -388,6 +416,7 @@ func (p *discordAddrPicker) scan(ctx context.Context) bool {
 }
 
 func (p *discordAddrPicker) run(ctx context.Context) {
+	defer p.settle()
 	if p.unpin != nil {
 		defer p.unpin()
 	}
@@ -436,6 +465,7 @@ func (p *discordAddrPicker) dial(ctx context.Context, network, addr string) (net
 	if err != nil || !discordAddrPorts[port] || !discordAddrHost(host) || net.ParseIP(host) != nil {
 		return p.base(ctx, network, addr)
 	}
+	p.awaitFirst(ctx)
 	p.mu.Lock()
 	good := append([]string(nil), p.good...)
 	p.mu.Unlock()

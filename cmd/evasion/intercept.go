@@ -91,13 +91,15 @@ const (
 	// interceptSegments — сегменты, по которым движок что-то решает: с данными
 	// или с флагами жизненного цикла потока.
 	interceptSegments = "(tcp.PayloadLength > 0 or tcp.Syn or tcp.Fin or tcp.Rst)"
-	// localDestinations — адресаты, которые за провайдера не выходят.
-	localDestinations = "(loopback" +
-		" or (ip.DstAddr >= 127.0.0.0 and ip.DstAddr <= 127.255.255.255)" +
-		" or (ip.DstAddr >= 10.0.0.0 and ip.DstAddr <= 10.255.255.255)" +
-		" or (ip.DstAddr >= 172.16.0.0 and ip.DstAddr <= 172.31.255.255)" +
-		" or (ip.DstAddr >= 192.168.0.0 and ip.DstAddr <= 192.168.255.255)" +
-		" or (ip.DstAddr >= 169.254.0.0 and ip.DstAddr <= 169.254.255.255))"
+	// notLocalDestinations — адресат выходит за провайдера: не петля, не
+	// домашняя сеть и не link-local. Записано без «not (...)»: драйвер WinDivert
+	// отрицает только отдельное условие, а не выражение в скобках (иначе код 87).
+	notLocalDestinations = "not loopback and (not ip or (" +
+		"(ip.DstAddr < 127.0.0.0 or ip.DstAddr > 127.255.255.255)" +
+		" and (ip.DstAddr < 10.0.0.0 or ip.DstAddr > 10.255.255.255)" +
+		" and (ip.DstAddr < 172.16.0.0 or ip.DstAddr > 172.31.255.255)" +
+		" and (ip.DstAddr < 192.168.0.0 or ip.DstAddr > 192.168.255.255)" +
+		" and (ip.DstAddr < 169.254.0.0 or ip.DstAddr > 169.254.255.255)))"
 	// rtcRedirectTarget — живой порт, на который уводятся душимые RTC-порты.
 	// 8443 выбран, потому что на нём голос discord.media стабилен, а входящего
 	// чужого трафика на нём почти нет (в отличие от 443) — фильтр входящих узкий.
@@ -124,11 +126,11 @@ var (
 	// Локальные адресаты (петля, домашняя сеть, link-local) отсекает сам
 	// драйвер: сервисов из списка там нет, движку эти пакеты не нужны.
 	interceptFilter = "outbound and tcp and " + interceptPorts + " and " + interceptSegments +
-		" and not impostor and not " + localDestinations
+		" and not impostor and " + notLocalDestinations
 	// interceptFilterRedirect расширяет фильтр входящими с живого порта 8443:
 	// rtcredirect восстанавливает им исходный порт назначения. Чистые ACK не
 	// отсекаются, поскольку декоратору нужно переписать каждый исходящий сегмент.
-	interceptFilterRedirect = "((outbound and tcp and " + interceptPorts + " and not " + localDestinations +
+	interceptFilterRedirect = "((outbound and tcp and " + interceptPorts + " and " + notLocalDestinations +
 		") or (inbound and tcp and tcp.SrcPort == 8443)) and not impostor"
 	inboundObserveFilter = "inbound and tcp and ((tcp.Syn and tcp.Ack) or tcp.Rst) and " +
 		makePortPredicate("tcp.SrcPort", interceptPortList)
@@ -140,6 +142,16 @@ func makePortPredicate(field string, ports []uint16) string {
 		parts[i] = fmt.Sprintf("%s == %d", field, port)
 	}
 	return "(" + strings.Join(parts, " or ") + ")"
+}
+
+// makePortExclusion — условие «порт не из списка» без «not (...)», которое
+// драйвер WinDivert не принимает.
+func makePortExclusion(field string, ports []uint16) string {
+	parts := make([]string, len(ports))
+	for i, port := range ports {
+		parts[i] = fmt.Sprintf("%s != %d", field, port)
+	}
+	return "(" + strings.Join(parts, " and ") + ")"
 }
 
 // rtcRedirectFrom — душимые TSPU RTC-порты Cloudflare, которые при --rtc-redirect

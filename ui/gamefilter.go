@@ -392,7 +392,7 @@ func (a *App) startGameFilterLocked() error {
 	if !a.engine.active() {
 		resetWinDivertDrivers(filepath.Join(l.Runtime, payloadDivertSys))
 	}
-	if err = extractPayload(l); err != nil {
+	if err = installPayload(l); err != nil {
 		return err
 	}
 	if err = a.games.start(l, StartOptions{Voice: "off", Quic: "off"}, gameStartArgs...); err != nil {

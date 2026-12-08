@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestCleanDataAfterUpdateKeepsSettings(t *testing.T) {
@@ -19,7 +20,7 @@ func TestCleanDataAfterUpdateKeepsSettings(t *testing.T) {
 	}
 	keep := []string{"launch-settings.json", "game-filter.json", "telegram-proxy.json", customIPsFile, "reports/settings.json", "reports/outbox/1.json",
 		"Evasion.exe", "Evasion.exe.old", ".evasion-update-1234/ready",
-		"runtime/WinDivert.dll", "state/warp-albion.json", "state/system.json", "state/engine.lock.guard"}
+		"runtime/WinDivert.dll", "state/warp-albion.json", "state/discord-addr.json", "state/warp-meta.json", "state/warp-meta-profile", "state/warp-meta-hosts.json", "state/warp-discord-voice.json", "state/warp-telegram.json", "state/warp-proven.json", "state/youtube-image-addr.json", "state/system.json", "state/engine.lock.guard"}
 	gone := []string{"state/rotation.json", "state/events.jsonl", "state/youtube-known-good.json", "state/warp-hosts.json", "state/warp.json", "game-route.dat", "runtime/xray.exe",
 		"telegram-routes-abc.json", "youtube-profile-abc.json", "crash.log", "session.json", "game-runtime/state/gamefilter.json", "config.json", "icon.png", "telegram-disconnects.jsonl", "runtime/evasion.exe", "runtime/old-tool/bin/tool.exe"}
 	for _, f := range append(append([]string{}, keep...), gone...) {
@@ -105,5 +106,85 @@ func TestVerifiedUpdateDoesNotWipeNewRoutingStateOnRestart(t *testing.T) {
 	}
 	if b, err := os.ReadFile(routes); err != nil || string(b) != "new routing state" {
 		t.Fatalf("routing state = %q (%v)", b, err)
+	}
+}
+
+func TestSweepUpdateLeftovers(t *testing.T) {
+	now := time.Now()
+	setup := func(stageAge time.Duration) (string, string) {
+		dir := t.TempDir()
+		exe := filepath.Join(dir, "Evasion.exe")
+		stage := filepath.Join(dir, updateDirPrefix+"1234")
+		write(t, filepath.Join(stage, "download.exe"), "partial")
+		for _, p := range []string{exe, exe + ".old", exe + ".new", filepath.Join(dir, "notes.txt")} {
+			write(t, p, "x")
+		}
+		if err := os.Chtimes(stage, now.Add(-stageAge), now.Add(-stageAge)); err != nil {
+			t.Fatal(err)
+		}
+		return exe, stage
+	}
+	exists := func(p string) bool { _, err := os.Lstat(p); return err == nil }
+
+	exe, stage := setup(2 * staleUpdateAge)
+	sweepUpdateLeftovers(exe, now)
+	for _, p := range []string{stage, exe + ".old", exe + ".new"} {
+		if exists(p) {
+			t.Errorf("%s остался", p)
+		}
+	}
+	for _, p := range []string{exe, filepath.Join(filepath.Dir(exe), "notes.txt")} {
+		if !exists(p) {
+			t.Errorf("%s удалён", p)
+		}
+	}
+
+	exe, stage = setup(time.Minute)
+	sweepUpdateLeftovers(exe, now)
+	for _, p := range []string{stage, exe + ".old", exe} {
+		if !exists(p) {
+			t.Errorf("идущее обновление: %s удалён", p)
+		}
+	}
+}
+
+func TestAwaitDiscordAddress(t *testing.T) {
+	path := filepath.Join(t.TempDir(), discordAddrFile)
+	started := time.Now()
+	if awaitDiscordAddress(path, started, 150*time.Millisecond, 10*time.Millisecond) {
+		t.Fatal("адрес признан известным без файла")
+	}
+	if time.Since(started) < 150*time.Millisecond {
+		t.Fatal("ожидание кончилось раньше срока")
+	}
+
+	stamp := func(at time.Time) string {
+		return `{"addrs":["162.159.136.232"],"at":"` + at.UTC().Format(time.RFC3339) + `"}`
+	}
+	write(t, path, stamp(time.Now().Add(-2*discordAddrFresh)))
+	if discordAddressKnown(path, time.Now()) {
+		t.Fatal("устаревший адрес признан годным")
+	}
+	write(t, path, `{"addrs":[],"at":"`+time.Now().UTC().Format(time.RFC3339)+`"}`)
+	if discordAddressKnown(path, time.Now()) {
+		t.Fatal("пустой список признан годным")
+	}
+
+	// Адрес прошлого запуска: Discord стартует без задержки.
+	write(t, path, stamp(time.Now().Add(-time.Hour)))
+	started = time.Now()
+	if !awaitDiscordAddress(path, started, 5*time.Second, 10*time.Millisecond) || time.Since(started) > time.Second {
+		t.Fatal("известный адрес заставил ждать")
+	}
+
+	// Адрес появляется во время ожидания.
+	_ = os.Remove(path)
+	go func() {
+		time.Sleep(60 * time.Millisecond)
+		_ = os.WriteFile(path, []byte(stamp(time.Now())), 0o644)
+	}()
+	started = time.Now()
+	if !awaitDiscordAddress(path, started, 5*time.Second, 10*time.Millisecond) || time.Since(started) > 2*time.Second {
+		t.Fatal("появившийся адрес не замечен")
 	}
 }
