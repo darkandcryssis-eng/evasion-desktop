@@ -64,12 +64,8 @@ func assocExecutable(protocol string) string {
 }
 
 func telegramDesktopExe() string {
-	if paths, err := runningProcessPaths(); err == nil {
-		for _, path := range paths {
-			if isTelegramDesktop(path) && !strings.Contains(strings.ToLower(path), `\windowsapps\`) {
-				return path
-			}
-		}
+	if exe := runningTelegramOfThisUser(); exe != "" {
+		return exe
 	}
 	for _, base := range []string{os.Getenv("APPDATA"), filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs"), os.Getenv("ProgramFiles")} {
 		if base == "" || base == "Programs" {
@@ -91,4 +87,52 @@ func isTelegramDesktop(path string) bool {
 		}
 	}
 	return false
+}
+
+// runningTelegramOfThisUser returns the path of a Telegram Desktop that runs
+// under this Windows account: another account's program must not be started.
+func runningTelegramOfThisUser() string {
+	me, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return ""
+	}
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return ""
+	}
+	defer windows.CloseHandle(snap)
+	var entry windows.ProcessEntry32
+	entry.Size = uint32(unsafe.Sizeof(entry))
+	for err = windows.Process32First(snap, &entry); err == nil; err = windows.Process32Next(snap, &entry) {
+		if !isTelegramDesktop(windows.UTF16ToString(entry.ExeFile[:])) {
+			continue
+		}
+		if path := processPathOfUser(entry.ProcessID, me.User.Sid); path != "" && !strings.Contains(strings.ToLower(path), `\windowsapps\`) {
+			return path
+		}
+	}
+	return ""
+}
+
+func processPathOfUser(pid uint32, sid *windows.SID) string {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return ""
+	}
+	defer windows.CloseHandle(h)
+	var token windows.Token
+	if windows.OpenProcessToken(h, windows.TOKEN_QUERY, &token) != nil {
+		return ""
+	}
+	user, err := token.GetTokenUser()
+	token.Close()
+	if err != nil || !user.User.Sid.Equals(sid) {
+		return ""
+	}
+	buf := make([]uint16, 1024)
+	size := uint32(len(buf))
+	if windows.QueryFullProcessImageName(h, 0, &buf[0], &size) != nil {
+		return ""
+	}
+	return windows.UTF16ToString(buf[:size])
 }
