@@ -188,7 +188,8 @@ func (e *telegramCallEngine) Classify(buf []byte, d packet.Dissection, payload [
 	dstIP := packetDstIP(buf, d)
 	dstPort := u.DstPort()
 	// LAN, оверлейные VPN (Radmin, Hamachi), CGNAT: провайдерского DPI на пути
-	// нет, decoy туда бесполезны.
+	// нет, decoy туда бесполезны, а молчание таких P2P-кандидатов не повод
+	// поднимать резерв WARP.
 	if !isTelegramCallInternetTarget(dstIP) {
 		return tgCallNone
 	}
@@ -291,7 +292,7 @@ func (e *telegramCallEngine) advanceFlow(srcIP netip.Addr, srcPort uint16, dstIP
 		e.legacyN++
 	}
 	e.lastStr = st.stage
-	trigger := telegramCallUnansweredTrigger
+	trigger := telegramCallWARPTrigger
 	if kind == tgCallLegacy {
 		trigger = telegramReflectorBurst
 	}
@@ -409,50 +410,4 @@ func buildSingleVoiceCover(pkt capture.Packet, sni string) (capture.Packet, bool
 		return capture.Packet{}, false
 	}
 	return capture.Packet{Data: cover, Dir: pkt.Dir, Reinject: pkt.Reinject}, true
-}
-
-// telegramCallUnansweredTrigger — столько пакетов звонка без ответа, после
-// которых поток считается неотвеченным (для диагностики и смены приёма).
-const telegramCallUnansweredTrigger = 4
-
-// telegramCallDirectPrefixes — адреса, на которые decoy бесполезны:
-// оверлейные VPN (Hamachi 25/8, Radmin VPN 26/8), CGNAT и Tailscale
-// (100.64/10), fake-ip TUN прокси (198.18/15) и служебные диапазоны.
-var telegramCallDirectPrefixes = mustParseCallPrefixes([]string{
-	"0.0.0.0/8",
-	"25.0.0.0/8",
-	"26.0.0.0/8",
-	"100.64.0.0/10",
-	"192.0.0.0/24",
-	"198.18.0.0/15",
-	"240.0.0.0/4",
-	"64:ff9b:1::/48",
-})
-
-// isTelegramCallInternetTarget сообщает, идёт ли пакет звонка в обычный
-// интернет (а не в LAN, оверлейный VPN или служебный диапазон).
-func isTelegramCallInternetTarget(ip netip.Addr) bool {
-	if !isGlobalRoutableUDP(ip) {
-		return false
-	}
-	ip = ip.Unmap()
-	for _, p := range telegramCallDirectPrefixes {
-		if p.Contains(ip) {
-			return false
-		}
-	}
-	return true
-}
-
-func isGlobalRoutableUDP(ip netip.Addr) bool {
-	if !ip.IsValid() {
-		return false
-	}
-	ip = ip.Unmap()
-	return !ip.IsLoopback() &&
-		!ip.IsPrivate() &&
-		!ip.IsLinkLocalUnicast() &&
-		!ip.IsLinkLocalMulticast() &&
-		!ip.IsMulticast() &&
-		!ip.IsUnspecified()
 }

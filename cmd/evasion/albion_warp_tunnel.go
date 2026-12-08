@@ -35,8 +35,9 @@ const warpReserveBatch = 8
 // на регистрацию не влияет, поэтому перебор профилей при ней бесполезен.
 var errWARPRegister = errors.New("регистрация")
 
-func openWARPTunnelFile(ctx context.Context, dir, stateFile string, portWait time.Duration, parallelBatch int, obfs tunnel.Obfuscation, verifyUDP bool, logger *slog.Logger) (*tunnel.Tunnel, error) {
-	path := filepath.Join(dir, stateFile)
+// warpAccountFor возвращает учётную запись WARP из файла, а если её нет,
+// регистрирует устройство и сохраняет запись.
+func warpAccountFor(ctx context.Context, path, stateFile string, logger *slog.Logger) (*warp.Account, error) {
 	acc, err := loadWARPAccount(path)
 	if err != nil {
 		logger.Info(warpOwner(stateFile)+": WARP регистрация устройства")
@@ -60,6 +61,15 @@ func openWARPTunnelFile(ctx context.Context, dir, stateFile string, portWait tim
 		if err = saveWARPAccount(path, acc); err != nil {
 			return nil, err
 		}
+	}
+	return acc, nil
+}
+
+func openWARPTunnelFile(ctx context.Context, dir, stateFile string, portWait time.Duration, parallelBatch int, obfs tunnel.Obfuscation, verifyUDP bool, logger *slog.Logger) (*tunnel.Tunnel, error) {
+	path := filepath.Join(dir, stateFile)
+	acc, err := warpAccountFor(ctx, path, stateFile, logger)
+	if err != nil {
+		return nil, err
 	}
 	started := time.Now()
 	quiet := slog.New(slog.DiscardHandler)
@@ -166,6 +176,8 @@ func warpOwner(stateFile string) string {
 		return "голос Discord"
 	case metaWARPStateFile:
 		return "резерв Instagram"
+	case telegramCallWARPStateFile:
+		return "звонки Telegram"
 	}
 	return "маршрут Albion"
 }
