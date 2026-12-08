@@ -77,6 +77,7 @@ export type EngineState = {
   // Сторож оболочки: сколько раз движок поднят заново после внезапного выхода.
   restarts?: number;
   guard?: string;
+  notice?: string;
 };
 
 // Автоотправка отчётов об ошибках разработчикам (ui/autoreport.go).

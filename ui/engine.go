@@ -121,7 +121,9 @@ type EngineState struct {
 	Strategies []GroupStrategy `json:"strategies"`
 	Hello      *HelloStats     `json:"hello"`
 	Discord    string          `json:"discord"`
-	Logs       []LogLine       `json:"logs"`
+	// Notice — спокойное пояснение состояния, которое проходит само (пропала сеть).
+	Notice string    `json:"notice"`
+	Logs   []LogLine `json:"logs"`
 	// Сторож: число автоподъёмов после внезапного выхода и его сообщение.
 	Restarts      int    `json:"restarts"`
 	Guard         string `json:"guard"`
@@ -140,6 +142,8 @@ type engineManager struct {
 	startedAt     time.Time
 	opts          StartOptions
 	lastErr       string
+	offline       bool
+	searching     bool
 	filter        string
 	quicMode      string
 	strategies    map[string]string
@@ -277,6 +281,7 @@ func (m *engineManager) start(l layout, opts StartOptions, gameFlags ...string) 
 	m.startedAt = time.Now()
 	m.opts = opts
 	m.lastErr, m.filter, m.quicMode, m.discord = "", "", "", ""
+	m.offline, m.searching = false, false
 	m.discordProxy = ""
 	m.discordForce = false
 	m.strategies = map[string]string{}
@@ -472,6 +477,7 @@ func (m *engineManager) consumeLogLine(text string) {
 	case line.Level == "TEXT":
 		// main печатает итоговую ошибку команды одной строкой без JSON.
 		m.lastErr = strings.TrimPrefix(text, "evasion run: ")
+	case m.passingState(line.Msg):
 	case line.Level == "ERROR":
 		m.lastErr = line.Msg + attrSuffix(line.Attrs)
 	}
@@ -525,6 +531,35 @@ func (m *engineManager) note(msg string) {
 	m.keep(line)
 }
 
+// passingState отмечает состояния движка, которые проходят сами: потерю сети
+// (killswitch) и поиск нового способа обхода. Движок пишет их как ERROR, но
+// для человека это не авария, и окно говорит о них спокойно, а не тревогой.
+func (m *engineManager) passingState(msg string) bool {
+	switch {
+	case strings.HasPrefix(msg, "ТРЕВОГА: связность потеряна"):
+		m.offline = true
+	case strings.HasPrefix(msg, "связность восстановлена"):
+		m.offline = false
+	case strings.HasPrefix(msg, "полный обвал портфеля"):
+		m.searching = true
+	case strings.HasPrefix(msg, "обвал портфеля снят"):
+		m.searching = false
+	default:
+		return false
+	}
+	return true
+}
+
+func (m *engineManager) notice() string {
+	switch {
+	case m.offline:
+		return "Интернет пропал. Обход ждёт сеть и продолжит сам"
+	case m.searching:
+		return "Подбираем способ обхода, это займёт немного времени"
+	}
+	return ""
+}
+
 func attrSuffix(a string) string {
 	if a == "" {
 		return ""
@@ -570,6 +605,7 @@ func (m *engineManager) snapshot() EngineState {
 		Filter:            m.filter,
 		QuicMode:          m.quicMode,
 		Discord:           m.discord,
+		Notice:            m.notice(),
 		Logs:              append([]LogLine(nil), m.logs...),
 		Restarts:          m.restarts,
 		Guard:             m.guard,

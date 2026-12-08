@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/fitting-1c/evasion-ui/internal/tgproxy"
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -297,8 +298,25 @@ func (a *App) OpenTelegramProxy() error {
 	if a.ctx == nil {
 		return errors.New("окно приложения недоступно")
 	}
-	wr.BrowserOpenURL(a.ctx, state.Link)
-	return nil
+	if openTelegramLink(state.Link, func() { wr.BrowserOpenURL(a.ctx, state.Link) }) {
+		return nil
+	}
+	// Ссылку tg:// открыть нечем: даём https-ссылку, которую Telegram сам
+	// откроет из любого чата.
+	web := telegramWebLink(state.Link)
+	return errors.New(telegramManualHint(wr.ClipboardSetText(a.ctx, web) == nil, state.Port))
+}
+
+// telegramWebLink — та же ссылка в виде t.me: в чате Telegram она кликабельна.
+func telegramWebLink(link string) string {
+	return strings.Replace(link, "tg://proxy?", "https://t.me/proxy?", 1)
+}
+
+func telegramManualHint(copied bool, port int) string {
+	if copied {
+		return "Windows не нашёл, чем открыть ссылку Telegram. Ссылка скопирована: отправьте её себе в «Избранное» в Telegram и нажмите на неё"
+	}
+	return fmt.Sprintf("Windows не нашёл, чем открыть ссылку Telegram. Добавьте прокси вручную: Настройки → Продвинутые настройки → Тип соединения → MTProto, сервер 127.0.0.1, порт %d, ключ из «Скопировать ссылку»", port)
 }
 
 func (a *App) TelegramProxyLicense() string { return tgproxy.License }
