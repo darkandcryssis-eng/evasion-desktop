@@ -36,7 +36,7 @@ func sanitizeYouTubeHealth(v YouTubeHealthView) YouTubeHealthView {
 		v.Phase = "awaiting_media"
 	}
 	v.Profile = allowed(v.Profile, "current", "split", "split-forward", "overlap", "multisplit", "fake-split", "fake-overlap", "fake-multisplit", "fake-disorder", "fake-forward", "split-sld", "fake-sld", "badsum-split", "media-sld")
-	v.Route = allowed(v.Route, "", "direct", "vpn")
+	v.Route = allowed(v.Route, "", "direct", "vpn", "warp")
 	if v.Route == "unknown" {
 		v.Route = ""
 	}
