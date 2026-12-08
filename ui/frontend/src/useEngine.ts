@@ -63,8 +63,8 @@ export function useEngine() {
   const connect = useCallback((opts: StartOptions, telegram: boolean) => run(async () => {
     await api.connectWithTelegram(opts, telegram);
     if (telegram && readPreference("evasion-telegram-link-offered") !== "true") {
-      await api.openTelegramProxy();
       savePreference("evasion-telegram-link-offered", "true");
+      await api.openTelegramProxy();
     }
   }), [run]);
   const restartDiscord = useCallback(() => run(() => api.restartDiscord()), [run]);
