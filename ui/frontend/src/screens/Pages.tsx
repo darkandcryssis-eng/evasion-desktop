@@ -1,18 +1,17 @@
 // Остальные разделы: сервисы, игры, Telegram, диагностика, настройки.
 import { UpdateTile } from "../Update";
-import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ClipboardSetText } from "../../wailsjs/runtime/runtime";
 import {
   api, errorText, type AppState, type CustomIPs, type DiagnosticItem, type DiagnosticTone, type DiscordPresenceState, type ErrorReportsState, type GameFilterSettings, type GameFilterView, type GameProcess,
-  type BrowserMusicView, type NetworkTuningView, type ReportTelegramState, type ProblemVerdict, type SpeedSample, type TargetGroup, type TelegramRoute, type TelegramState,
+  type BrowserMusicView, type NetworkTuningView, type ReportTelegramState, type ProblemVerdict, type TargetGroup, type TelegramRoute, type TelegramState,
 } from "../api";
 import { loadOptions, savePreference, servicesOff, type ServiceId } from "../preferences";
 import { gameConnectionNote, gameStatus } from "../gameStatus";
 import { copyAddressAndOpenMusicBrowser, musicBrowsers, type MusicBrowser } from "../musicBrowserSetup";
-import { speedChart } from "../speedChart";
 import { telegramBadge } from "../telegramBadge";
 import { connectionLogs } from "../logFlow";
-import { DisconnectJournalPanel } from "../components/TelegramInsights";
+import { DisconnectJournalPanel, SpeedGraph } from "../components/TelegramInsights";
 import { usePoll } from "../hooks";
 import { Badge, BrandLogo, Button, Collapse, Dialog, Disclosure, Feed, Glass, Icon, Note, PageHead, Row, Segmented, Ticker, Toggle, fileName, traffic, type Tone } from "../ui";
 import type { Page, Theme } from "../types";
@@ -400,29 +399,6 @@ export function GamesScreen({ onNavigate }: { onNavigate: (p: Page) => void }) {
 
 /* ═════════════ Telegram ═════════════ */
 const routeLabels: Record<string, string> = { untested: "Не проверен", checking: "Проверка", verified: "Telegram ответил", opened: "Канал открыт", cooldown: "Пауза после сбоя", failed: "Нет ответа" };
-
-function SpeedGraph({ samples = [], running }: { samples?: SpeedSample[]; running: boolean }) {
-  const chart = speedChart(samples ?? []);
-  const gradient = `g-${useId().replace(/:/g, "")}`;
-  return (
-    <Glass className="card speed">
-      <header className="card-head"><span className="kicker">Скорость · 2 минуты</span></header>
-      <div className="speed__read">
-        <div><Icon name="down" size={14} /><strong>{traffic(running ? chart.current?.down || 0 : 0)}<small>/с</small></strong><span>получение</span></div>
-        <div><Icon name="up" size={14} /><strong>{traffic(running ? chart.current?.up || 0 : 0)}<small>/с</small></strong><span>отправка</span></div>
-      </div>
-      <div className="speed__plot"><span className="speed__scale">{traffic(chart.scale)}/с</span>
-        <svg viewBox="0 0 600 112" preserveAspectRatio="none" role="img" aria-label={chart.count ? "График получения и отправки данных Telegram" : "Нет измерений скорости"}>
-          <defs><linearGradient id={gradient} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="var(--accent)" stopOpacity=".32" /><stop offset="100%" stopColor="var(--accent)" stopOpacity="0" /></linearGradient></defs>
-          {[8, 56, 104].map((y) => <line key={y} x1="0" x2="600" y1={y} y2={y} className="speed__grid" />)}
-          {chart.count > 1 && <><polygon points={`${chart.down.split(" ")[0].split(",")[0]},104 ${chart.down} 600,104`} fill={`url(#${gradient})`} /><polyline points={chart.down} className="speed__line speed__line--down" /><polyline points={chart.up} className="speed__line speed__line--up" /></>}
-        </svg>
-        {chart.count < 2 && <span className="speed__empty">{running ? "Измеряем…" : "Включите Telegram"}</span>}
-      </div>
-      <Note>Скорость Telegram, не всего интернета</Note>
-    </Glass>
-  );
-}
 
 export function TelegramScreen({ state, onRefresh }: { state?: TelegramState; onRefresh: () => unknown }) {
   const [busy, setBusy] = useState(false);
