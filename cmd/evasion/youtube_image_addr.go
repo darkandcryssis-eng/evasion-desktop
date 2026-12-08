@@ -25,6 +25,8 @@ const (
 	youtubeImageHost    = "i.ytimg.com"
 	youtubeImageBlockID = "youtube-image"
 	youtubeImageURL     = "https://i.ytimg.com/vi/M7lc1UVf-VE/default.jpg"
+	// youtubeImageParallel — сколько адресов превью проверяется одновременно.
+	youtubeImageParallel = 8
 )
 
 // youtubeImageSources — узлы, чьи адреса пробуются для превью: сначала свои,
@@ -126,38 +128,86 @@ func newYouTubeImagePin(p *youtubeMux, logger *slog.Logger) *youtubeImagePin {
 func (y *youtubeImagePin) pin(ctx context.Context) bool {
 	// Пока блок стоит, DNS отдаёт для узла превью только закреплённый адрес.
 	y.clear()
+	type candidate struct{ ip, host string }
 	seen := map[string]bool{}
-	var tried []string
+	var list []candidate
 	for _, host := range youtubeImageSources {
 		for _, ip := range y.lookup(ctx, host) {
-			if seen[ip] {
-				continue
+			if !seen[ip] {
+				seen[ip] = true
+				list = append(list, candidate{ip, host})
 			}
-			seen[ip] = true
-			if ctx.Err() != nil {
-				return false
-			}
-			if !y.works(ctx, ip) {
-				tried = append(tried, ip)
-				continue
-			}
-			if err := y.apply(ip); err != nil {
-				if y.log != nil {
-					y.log.Warn("YouTube: рабочий адрес превью найден, но hosts закрыт для записи", "адрес", ip, "err", err)
-				}
-				return false
-			}
-			if y.path != "" {
-				if data, err := json.Marshal(youtubeImageSaved{Addr: ip, At: time.Now().UTC()}); err == nil {
-					_ = os.WriteFile(y.path, data, 0o644)
-				}
-			}
-			if y.log != nil {
-				y.log.Info("YouTube: превью закреплены за адресом, с которого картинка скачалась",
-					"узел", youtubeImageHost, "адрес", ip, "взят_у", host, "не_прошли", strings.Join(tried, ", "))
-			}
-			return true
 		}
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	// Адреса проверяются разом: негодный отвечает только по тайм-ауту, и
+	// проверка по очереди оставляла превью пустыми больше минуты. Берётся
+	// первый годный по порядку списка — свои адреса узла идут раньше чужих.
+	type verdict struct {
+		i  int
+		ok bool
+	}
+	probeCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	results := make(chan verdict, len(list))
+	slots := make(chan struct{}, youtubeImageParallel)
+	for i, c := range list {
+		go func() {
+			select {
+			case slots <- struct{}{}:
+				defer func() { <-slots }()
+			case <-probeCtx.Done():
+				results <- verdict{i, false}
+				return
+			}
+			results <- verdict{i, y.works(probeCtx, c.ip)}
+		}()
+	}
+	state := make([]int8, len(list)) // 0 — идёт, 1 — годен, -1 — нет
+	picked := -1
+	for done := 0; done < len(list) && picked < 0; done++ {
+		v := <-results
+		state[v.i] = -1
+		if v.ok {
+			state[v.i] = 1
+		}
+		for i := 0; i < len(list) && state[i] != 0; i++ {
+			if state[i] == 1 {
+				picked = i
+				break
+			}
+		}
+	}
+	stop()
+	if ctx.Err() != nil {
+		return false
+	}
+	var tried []string
+	for i, c := range list {
+		if state[i] == -1 && (picked < 0 || i < picked) {
+			tried = append(tried, c.ip)
+		}
+	}
+	if picked >= 0 {
+		ip, host := list[picked].ip, list[picked].host
+		if err := y.apply(ip); err != nil {
+			if y.log != nil {
+				y.log.Warn("YouTube: рабочий адрес превью найден, но hosts закрыт для записи", "адрес", ip, "err", err)
+			}
+			return false
+		}
+		if y.path != "" {
+			if data, err := json.Marshal(youtubeImageSaved{Addr: ip, At: time.Now().UTC()}); err == nil {
+				_ = os.WriteFile(y.path, data, 0o644)
+			}
+		}
+		if y.log != nil {
+			y.log.Info("YouTube: превью закреплены за адресом, с которого картинка скачалась",
+				"узел", youtubeImageHost, "адрес", ip, "взят_у", host, "не_прошли", strings.Join(tried, ", "))
+		}
+		return true
 	}
 	if y.log != nil {
 		y.log.Warn("YouTube: превью не скачались ни с одного адреса", "не_прошли", strings.Join(tried, ", "))

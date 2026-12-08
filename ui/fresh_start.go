@@ -22,10 +22,15 @@ const installedVersionFile = "installed-version"
 
 // freshStateKeep — файлы state\, которые переживают обновление.
 var freshStateKeep = map[string]bool{
-	"warp-albion.json":  true,
-	"system.json":       true,
-	"engine.lock":       true,
-	"engine.lock.guard": true,
+	"warp-albion.json": true,
+	// Рабочие адреса Discord и превью YouTube: без них после обновления клиент
+	// Discord уходит на замороженный адрес и виснет на проверке обновлений, а
+	// превью пусты, пока адрес не подобран заново.
+	discordAddrFile:           true,
+	"youtube-image-addr.json": true,
+	"system.json":             true,
+	"engine.lock":             true,
+	"engine.lock.guard":       true,
 }
 
 // freshRuntimeKeep — что остаётся в runtime\: WinDivert (драйвер может быть

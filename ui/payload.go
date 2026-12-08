@@ -107,12 +107,30 @@ func resolveLayout() (layout, error) {
 // errNoEngine — сборка без встроенного движка (собрана голым `wails build`).
 var errNoEngine = errors.New("движок не встроен в эту сборку: соберите Evasion.exe через ui\\build-and-run.bat")
 
-// extractPayload раскладывает встроенный пакет в runtime\.
+// installPayload готовит папку движка перед его запуском. Если папку
+// распаковала другая сборка Evasion (другой отпечаток пакета), она очищается
+// целиком и распаковывается заново: после обновления в ней не остаётся ни
+// одного файла прошлой версии. Вызывать, только когда движок из этой папки
+// остановлен.
+func installPayload(l layout) error {
+	if err := os.MkdirAll(l.Runtime, 0o755); err != nil {
+		return fmt.Errorf("не удалось создать %s: %w", l.Runtime, err)
+	}
+	fresh := beginRuntime(l.Runtime, payloadStamp())
+	if err := extractPayload(l); err != nil {
+		return err
+	}
+	if fresh {
+		// Не записался — очистка повторится при следующем запуске.
+		_ = writeAtomic(filepath.Join(l.Runtime, payloadStampFile), []byte(payloadStamp()))
+	}
+	return nil
+}
+
+// extractPayload раскладывает встроенный пакет в runtime\, ничего не удаляя:
+// его вызывают и при работающем движке (диагностика, подбор).
 //
 // Политика по файлам:
-//   - если папку распаковала другая сборка Evasion (другой отпечаток пакета),
-//     она очищается целиком и распаковывается заново: после обновления в ней
-//     не остаётся ни одного файла прошлой версии;
 //   - evasion.exe и config.json перезаписываются, если отличаются;
 //   - WinDivert.dll/.sys пишутся только если их нет. Так между обновлениями
 //     файлы можно заменить своей сборкой (LGPLv3 требует заменяемости).
@@ -124,7 +142,6 @@ func extractPayload(l layout) error {
 	if err := os.MkdirAll(l.Runtime, 0o755); err != nil {
 		return fmt.Errorf("не удалось создать %s: %w", l.Runtime, err)
 	}
-	fresh := beginRuntime(l.Runtime, payloadStamp())
 	if err := writeIfChanged(l.Engine, engine); err != nil {
 		return fmt.Errorf("не удалось обновить %s (не запущен ли движок отдельно?): %w", l.Engine, err)
 	}
@@ -141,10 +158,6 @@ func extractPayload(l layout) error {
 		if err := writeIfMissing(filepath.Join(l.Runtime, name), data); err != nil {
 			return err
 		}
-	}
-	if fresh {
-		// Не записался — очистка повторится при следующем запуске.
-		_ = writeAtomic(filepath.Join(l.Runtime, payloadStampFile), []byte(payloadStamp()))
 	}
 	if runtime.GOOS != "windows" {
 		return nil
