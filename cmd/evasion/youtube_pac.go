@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 type internetSettings struct {
@@ -97,4 +98,18 @@ func loadYouTubePACBackup(path, url string) (youtubePACBackup, error) {
 		return backup, errors.New("резервная копия настроек PAC повреждена")
 	}
 	return backup, nil
+}
+
+// clearStaleSitePAC снимает сценарий резерва сайтов, оставшийся в Windows от
+// аварийно завершённого запуска. Вызывается при каждом старте, в том числе
+// при стороннем VPN, когда сам резерв не включается: иначе запись указывала бы
+// на прокси, который сценарий уже не отдаёт.
+func clearStaleSitePAC(settings pacSettings, listen string) bool {
+	current, err := settings.Snapshot()
+	if err != nil || !strings.HasPrefix(current.AutoConfigURL, "http://"+listen+"/proxy.pac") {
+		return false
+	}
+	_ = settings.SetAutoConfigURL("")
+	_ = settings.Notify()
+	return true
 }

@@ -12,7 +12,6 @@ export function GamesScreen({onDiagnosticsRequested}:{onDiagnosticsRequested:()=
  const [view,setView]=useState<GameFilterView>();
  const [busy,setBusy]=useState(false);
  const [error,setError]=useState("");
- const [routeInput,setRouteInput]=useState("");
  const settings=view?.settings??defaults;
  const active=Boolean(view?.engineRunning && view.activeMode!=="off");
  const status=gameStatus(view,busy);
@@ -33,13 +32,6 @@ export function GamesScreen({onDiagnosticsRequested}:{onDiagnosticsRequested:()=
  const toggle=async()=>{
   if(!active){await persist({},true);return}
   setBusy(true);setError("");try{await api.stopGameFilter();setView(await api.getGameFilter())}catch(e){setError(String(e))}finally{setBusy(false)}
- };
- const importRoute=async()=>{
-  setBusy(true);setError("");
-  try{await api.importGameRoute(routeInput);setRouteInput("");if(active)await api.applyGameFilter(loadOptions());setView(await api.getGameFilter())}catch(e){setError(String(e))}finally{setBusy(false)}
- };
- const removeRoute=async()=>{
-  setBusy(true);setError("");try{await api.removeGameRoute();if(active)await api.applyGameFilter(loadOptions());setView(await api.getGameFilter())}catch(e){setError(String(e))}finally{setBusy(false)}
  };
  const add=async()=>{try{const path=await api.selectGameExecutable();if(path&&!settings.executables.some(p=>p.toLowerCase()===path.toLowerCase()))await persist({executables:[...settings.executables,path]},active)}catch(e){setError(String(e))}};
  return <div className="screen games-screen">
@@ -62,11 +54,6 @@ export function GamesScreen({onDiagnosticsRequested}:{onDiagnosticsRequested:()=
    {view?.stats.tunnel&&<p className="local-note">Получено {((view.stats.tunnelReceived??0)/1024).toLocaleString("ru",{maximumFractionDigits:1})} КБ · Отправлено {((view.stats.tunnelSent??0)/1024).toLocaleString("ru",{maximumFractionDigits:1})} КБ</p>}
    <p className="local-note">{view?.stats.tunnel?"Через сервер идут только выбранные игры и лаунчеры. Вход в игру проверяется в самой игре.":"Сетевой обмен не подтверждает запуск игры или вход в аккаунт. Внешний IP не меняется."}</p>
   </section>
-  <details className="settings-section game-extra"><summary><ShieldCheck size={16}/>Личный игровой маршрут{view?.route?.configured?" · подключён":""}</summary>
-   <p className="local-note">Для сетей, где игра работает только через VPN. Добавьте свою подписку VLESS/Reality один раз — дальше используется основная кнопка. Профиль сохраняется только на этом компьютере.</p>
-   {view?.route?.configured&&<div className="setting-row"><div><strong>Сервер выбирается автоматически</strong><small>Серверов в профиле: {view.route.nodes}</small></div><button className="quiet-button" disabled={busy} onClick={()=>void removeRoute()}>Убрать маршрут</button></div>}
-   <div className="setting-row"><input className="game-select" type="password" autoComplete="off" spellCheck={false} aria-label="Подписка, VLESS или JSON из Happ" placeholder="Подписка, VLESS или JSON из Happ" value={routeInput} disabled={busy} onChange={e=>setRouteInput(e.target.value)}/><button className="secondary-button" type="button" disabled={busy||!routeInput.trim()} onClick={()=>void importRoute()}>{view?.route?.configured?"Заменить профиль":"Добавить профиль"}</button></div>
-  </details>
   <details className="settings-section game-extra"><summary><Gamepad2 size={16}/>Другие игры</summary><p className="local-note">Выберите .exe игры или её лаунчера один раз.</p>
    {settings.executables.map(path=><div className="game-executable" key={path}><span><strong>{path.split(/[\\/]/).pop()}</strong><small>{path}</small></span><button className="quiet-button" type="button" disabled={busy} aria-label={`Убрать ${path.split(/[\\/]/).pop()}`} onClick={()=>void persist({executables:settings.executables.filter(item=>item!==path)},active)}><Trash2 size={14}/></button></div>)}
    <button className="secondary-button" type="button" disabled={!view||busy||settings.executables.length>=16} onClick={()=>void add()}><FolderPlus size={14}/>Добавить игру</button>

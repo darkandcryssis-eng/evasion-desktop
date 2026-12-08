@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fitting-1c/evasion-ui/internal/netcheck"
 	"github.com/fitting-1c/evasion-ui/internal/tgproxy"
@@ -292,5 +293,31 @@ func TestTelegramCallDiagnosticsAreSeparateFromProxyAndPrivate(t *testing.T) {
 	engine.phase = phaseStopped
 	if engine.snapshot().telegramCalls != nil {
 		t.Fatal("stopped engine reported stale call statistics")
+	}
+}
+
+func TestLogReportTextKeepsEveryLineWithAddresses(t *testing.T) {
+	lines := []LogLine{
+		{At: "2026-12-08T03:18:32+03:00", Level: "INFO", Msg: "поток звука Discord: сводка", Attrs: "адрес=104.29.149.23:19320 пакетов_сервера=1"},
+		{At: "not a time", Level: "WARN", Msg: "строка без времени"},
+	}
+	got := logReportText("0.1.90", time.Date(2026, 12, 8, 3, 20, 0, 0, time.Local), lines)
+	for _, want := range []string{"Evasion 0.1.90", "Событий: 2", "INFO поток звука Discord: сводка адрес=104.29.149.23:19320 пакетов_сервера=1\r\n", "not a time WARN строка без времени\r\n"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("report misses %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestLogHistoryOutlivesWindowRing(t *testing.T) {
+	m := &engineManager{}
+	for i := 0; i < logHistorySize*2; i++ {
+		m.note("событие")
+	}
+	if got := len(m.logHistory()); got < logHistorySize || got > logHistorySize+logHistorySize/4 {
+		t.Fatalf("history holds %d lines", got)
+	}
+	if len(m.logs) != logRingSize {
+		t.Fatalf("window ring holds %d lines", len(m.logs))
 	}
 }

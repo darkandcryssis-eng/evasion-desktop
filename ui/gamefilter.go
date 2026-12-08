@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -73,8 +74,9 @@ type GameAdaptiveState struct {
 }
 type GameFilterView struct {
 	// Armed — фильтр включён «по требованию» и ждёт запуска выбранной игры.
-	Armed          bool               `json:"armed"`
-	Route          GameRouteView      `json:"route"`
+	Armed bool `json:"armed"`
+	// Running — добавленные игры, процессы которых сейчас запущены.
+	Running        []string           `json:"running"`
 	Transport      GameTransportState `json:"transport"`
 	Processes      []GameProcessState `json:"processes"`
 	Adaptive       GameAdaptiveState  `json:"adaptive"`
@@ -103,21 +105,66 @@ func (s GameFilterSettings) validate() error {
 		return errors.New("можно добавить не более 16 файлов игр")
 	}
 	for _, path := range s.Executables {
-		if !filepath.IsAbs(path) || !strings.EqualFold(filepath.Ext(path), ".exe") {
-			return errors.New("выберите полный путь к .exe игры")
-		}
-		switch strings.ToLower(filepath.Base(path)) {
-		case "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "epicwebhelper.exe", "beservice.exe", "beservice_x64.exe", "easyanticheat.exe", "easyanticheat_eos.exe", "svchost.exe", "lsass.exe", "services.exe", "wininit.exe", "winlogon.exe", "csrss.exe", "explorer.exe", "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "browser.exe", "msedgewebview2.exe", "discord.exe", "telegram.exe", "evasion.exe", "evasionv2.exe":
-			return errors.New("выберите игру, а не системную программу или браузер")
-		}
-		if strings.Contains(strings.ToLower(filepath.Clean(path)), "\\windows\\") {
-			return errors.New("системные программы нельзя добавить как игру")
+		if err := gameExecutableOK(path); err != nil {
+			return err
 		}
 	}
 	if s.Mode != "off" && len(s.Executables) == 0 {
 		return errors.New("выберите хотя бы одну игру")
 	}
 	return nil
+}
+
+// gameExecutableOK — можно ли добавить файл как игру: полный путь к .exe, не
+// системная программа, не браузер и не магазин.
+func gameExecutableOK(path string) error {
+	if !filepath.IsAbs(path) || !strings.EqualFold(filepath.Ext(path), ".exe") {
+		return errors.New("выберите полный путь к .exe игры")
+	}
+	switch strings.ToLower(filepath.Base(path)) {
+	case "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "epicwebhelper.exe", "beservice.exe", "beservice_x64.exe", "easyanticheat.exe", "easyanticheat_eos.exe", "svchost.exe", "lsass.exe", "services.exe", "wininit.exe", "winlogon.exe", "csrss.exe", "explorer.exe", "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "browser.exe", "msedgewebview2.exe", "discord.exe", "telegram.exe", "evasion.exe", "evasionv2.exe":
+		return errors.New("выберите игру, а не системную программу или браузер")
+	}
+	if strings.Contains(strings.ToLower(filepath.Clean(path)), "\\windows\\") {
+		return errors.New("системные программы нельзя добавить как игру")
+	}
+	return nil
+}
+
+// GameProcess — запущенная программа, которую можно добавить как игру.
+type GameProcess struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+// ListGameProcesses — запущенные программы для выбора игры без поиска файла.
+// Системные программы, браузеры и магазины в список не попадают.
+func (a *App) ListGameProcesses() ([]GameProcess, error) {
+	paths, err := runningProcessPaths()
+	if err != nil {
+		return nil, err
+	}
+	return gameProcessList(paths), nil
+}
+
+func gameProcessList(paths []string) []GameProcess {
+	seen := map[string]bool{}
+	out := []GameProcess{}
+	for _, path := range paths {
+		key := strings.ToLower(path)
+		if seen[key] || gameExecutableOK(path) != nil {
+			continue
+		}
+		seen[key] = true
+		out = append(out, GameProcess{Name: winBase(path), Path: path})
+	}
+	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name) })
+	return out
+}
+
+// winBase — имя файла из пути Windows (работает и в тестах на другой ОС).
+func winBase(path string) string {
+	return path[strings.LastIndexAny(path, `\/`)+1:]
 }
 func readGameSettings(base string) (GameFilterSettings, error) {
 	s := defaultGameSettings()
@@ -168,9 +215,6 @@ func readGameRunArgs(args []string) (active []string, mode, protocol string) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch arg {
-		case "--game-vless-profile":
-			i++
-			continue
 		case "--game-mode", "--game-protocol":
 			if i+1 < len(args) {
 				if arg == "--game-mode" {
@@ -214,19 +258,21 @@ func readGameSnapshot(base string, pid int, mode, protocol string, now time.Time
 }
 
 func (a *App) GetGameFilter() GameFilterView {
-	v := GameFilterView{Settings: defaultGameSettings(), ActiveMode: "off", ActiveProtocol: "both", Targets: []string{}, Processes: []GameProcessState{}}
+	v := GameFilterView{Settings: defaultGameSettings(), ActiveMode: "off", ActiveProtocol: "both", Targets: []string{}, Processes: []GameProcessState{}, Running: []string{}}
 	l, err := resolveLayout()
 	if err != nil {
 		v.Error = err.Error()
 		return v
 	}
-	v.Route = gameRouteView(l.Base)
 	v.Armed = a.gameArmed.Load()
 	a.gameMu.Lock()
 	v.Settings, err = readGameSettings(l.Base)
 	a.gameMu.Unlock()
 	if err != nil {
 		v.Error = err.Error()
+	}
+	if games, gerr := runningGames(v.Settings); gerr == nil && games != nil {
+		v.Running = games
 	}
 	phase, lastErr, pid, args := a.games.gameRun()
 	var activeArgs []string
@@ -300,7 +346,8 @@ func (a *App) ApplyGameFilter(opts StartOptions) error {
 	if err != nil {
 		return err
 	}
-	if settings.Mode == "off" {
+	// Без добавленных игр игровой обход не работает вовсе.
+	if settings.Mode == "off" || len(settings.Executables) == 0 {
 		a.gameArmed.Store(false)
 		return a.games.stop()
 	}
@@ -310,8 +357,8 @@ func (a *App) ApplyGameFilter(opts StartOptions) error {
 	if settings.OnDemand {
 		// Взвести сторожа; сам фильтр поднимается только при запущенной игре.
 		a.gameArmed.Store(true)
-		names, perr := runningProcessNames()
-		if perr == nil && !anyGameRunning(settings, names) {
+		games, perr := runningGames(settings)
+		if perr == nil && len(games) == 0 {
 			return a.games.stop()
 		}
 	} else {
@@ -333,16 +380,13 @@ func (a *App) startGameFilterLocked() error {
 	if err != nil {
 		return err
 	}
-	if settings.Mode == "off" {
+	if settings.Mode == "off" || len(settings.Executables) == 0 {
 		return a.games.stop()
 	}
 	if err = a.games.stop(); err != nil {
 		return err
 	}
 	gameStartArgs := gameArgs(settings)
-	if gameRouteView(l.Base).Configured {
-		gameStartArgs = append(gameStartArgs, "--game-vless-profile", filepath.Join(l.Base, gameRouteFile))
-	}
 	l = gameEngineLayout(l)
 	killStrayEngine(l.Engine)
 	if !a.engine.active() {

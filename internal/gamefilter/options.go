@@ -10,6 +10,9 @@ type Options struct {
 	Mode        string   `json:"mode"`
 	Protocol    string   `json:"protocol"`
 	Executables []string `json:"executables"`
+	// System — набор процессов задал сам Evasion, а не пользователь: имена из
+	// Executables разрешены, даже если они защищённые (клиент Discord).
+	System bool `json:"-"`
 }
 
 func Default() Options {
@@ -59,10 +62,26 @@ func Protected(name string) bool {
 }
 
 // Targets are the user-added executables, matched by full path.
+// trusted сообщает, что имя процесса входит в набор, который задал сам Evasion
+// (System): для него запрет на защищённые имена не действует.
+func (o Options) trusted(name string) bool {
+	if !o.System {
+		return false
+	}
+	for _, p := range o.Executables {
+		if strings.EqualFold(p[strings.LastIndexAny(p, `\/`)+1:], name) {
+			return true
+		}
+	}
+	return false
+}
+
+func (o Options) protected(name string) bool { return Protected(name) && !o.trusted(name) }
+
 func (o Options) Match(image string) string {
 	image = strings.ReplaceAll(strings.ToLower(image), "\\", "/")
 	name := image[strings.LastIndex(image, "/")+1:]
-	if Protected(name) || strings.Contains(image, "/windows/") {
+	if o.protected(name) || strings.Contains(image, "/windows/") {
 		return ""
 	}
 	for _, p := range o.Executables {

@@ -1,0 +1,519 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// Резерв Instagram и Threads: когда соединения с доменом этой группы под
+// обходом раз за разом срываются (стратегия не прошла или соединение замёрзло
+// после рукопожатия), вся группа уводится в туннель WARP: страница собирается
+// из нескольких её доменов, и по одному их переводить бесполезно.
+// Движок вносит домен в сценарий автонастройки прокси Windows, браузер
+// приводит его на локальный прокси, прокси ведёт соединение через туннель.
+// В сценарии и в туннеле бывают только домены группы; всё остальное идёт
+// прежним путём.
+const (
+	metaStallWindow = 5 * time.Minute
+	metaStallLimit  = 3 // срывов одного домена за окно
+	// Срок долгий намеренно: каждая смена сценария прокси заставляет браузер
+	// переоткрыть все соединения, и это бьёт по остальным сервисам. Группа
+	// уходит в туннель один раз и остаётся в нём, в том числе после перезапуска.
+	metaHostTTL       = 12 * time.Hour
+	metaTunnelRetry   = 3 * time.Minute
+	metaBrokenDials   = 3
+	metaWARPStateFile = "warp-meta.json" // своё устройство: общий ключ с голосом или игрой рвал бы оба туннеля
+	metaWARPProfile   = "warp-meta-profile"
+	metaHostsFile     = "warp-meta-hosts.json"
+)
+
+// metaStallHook — куда перехват сообщает о соединении, сорванном под обходом.
+var metaStallHook atomic.Pointer[func(sni string)]
+
+// metaTunneledHook — идёт ли узел сейчас через туннель резерва.
+var metaTunneledHook atomic.Pointer[func(host string) bool]
+
+// metaTunneled — узел уже уведён в туннель: срывы его прямых соединений
+// (их открывают только собственные проверки движка) ничего не значат.
+func metaTunneled(host string) bool {
+	hook := metaTunneledHook.Load()
+	return hook != nil && (*hook)(host)
+}
+
+func reportMetaStall(sni string) {
+	if hook := metaStallHook.Load(); hook != nil {
+		(*hook)(sni)
+	}
+}
+
+type metaDialer interface {
+	DialContext(ctx context.Context, network, addr string) (net.Conn, error)
+	Close() error
+}
+
+type metaReserve struct {
+	ctx          context.Context
+	domains      []string // домены группы, только они могут уйти в туннель
+	direct       func(context.Context, string, string) (net.Conn, error)
+	open         func(context.Context) (metaDialer, error)
+	settings     pacSettings
+	listen       string
+	prefix       string
+	file         string
+	log          *slog.Logger
+	now          func() time.Time
+	foreignRetry time.Duration
+
+	mu        sync.Mutex
+	stalls    map[string][]time.Time
+	until     map[string]time.Time // домен → до какого времени идёт через туннель
+	tunnel    metaDialer
+	opening   bool
+	retryAt   time.Time
+	broken    int
+	version   int
+	installed bool
+	refused   bool
+	blocked   bool // в Windows стоит чужой прокси; сценарий ждёт, пока его уберут
+	closed    bool
+}
+
+// metaForeignRetry — как часто проверяется, убран ли чужой прокси из Windows.
+const metaForeignRetry = 20 * time.Second
+
+func newMetaReserve(ctx context.Context, dir string, domains []string, direct func(context.Context, string, string) (net.Conn, error), settings pacSettings, listen string, logger *slog.Logger) *metaReserve {
+	r := &metaReserve{ctx: ctx, direct: direct, settings: settings, listen: listen, prefix: "http://" + listen + "/proxy.pac",
+		file: filepath.Join(dir, metaHostsFile), log: logger, now: time.Now, stalls: map[string][]time.Time{}, until: map[string]time.Time{}, foreignRetry: metaForeignRetry}
+	for _, d := range domains {
+		if d = strings.ToLower(strings.TrimSuffix(d, ".")); siteHostOK(d) {
+			r.domains = append(r.domains, d)
+		}
+	}
+	r.open = func(ctx context.Context) (metaDialer, error) {
+		return openUDPWARP(ctx, dir, metaWARPStateFile, metaWARPProfile, logger)
+	}
+	r.restore()
+	hook := r.Stall
+	metaStallHook.Store(&hook)
+	tunneled := func(host string) bool {
+		d := r.domain(host)
+		if d == "" {
+			return false
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.now().Before(r.until[d])
+	}
+	metaTunneledHook.Store(&tunneled)
+	context.AfterFunc(ctx, func() {
+		metaStallHook.CompareAndSwap(&hook, nil)
+		metaTunneledHook.CompareAndSwap(&tunneled, nil)
+	})
+	return r
+}
+
+// domain — домен группы, которому принадлежит узел ("" — узел не из группы).
+func (r *metaReserve) domain(host string) string {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	for _, d := range r.domains {
+		if host == d || strings.HasSuffix(host, "."+d) {
+			return d
+		}
+	}
+	return ""
+}
+
+// restore возвращает в туннель домены прошлого запуска, срок которых не истёк:
+// сервис открывается сразу, без новой серии зависаний.
+func (r *metaReserve) restore() {
+	data, err := os.ReadFile(r.file)
+	if err != nil || len(data) > 1<<16 {
+		return
+	}
+	var saved map[string]time.Time
+	if json.Unmarshal(data, &saved) != nil {
+		return
+	}
+	now := r.now()
+	for host, until := range saved {
+		if r.domain(host) == host && now.Before(until) && until.Sub(now) <= metaHostTTL {
+			r.until[host] = until
+		}
+	}
+	if len(r.until) > 0 {
+		r.log.Info("резерв Instagram: домены из прошлого запуска сразу идут через WARP", "домены", r.tunneled())
+		go r.engage()
+	}
+}
+
+func (r *metaReserve) persist() {
+	r.mu.Lock()
+	data, err := json.Marshal(r.until)
+	r.mu.Unlock()
+	if err == nil {
+		_ = os.MkdirAll(filepath.Dir(r.file), 0o755)
+		_ = os.WriteFile(r.file, data, 0o600)
+	}
+}
+
+// tunneled — домены, которые сейчас ведутся через туннель.
+func (r *metaReserve) tunneled() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.now()
+	var out []string
+	for host, until := range r.until {
+		if now.Before(until) {
+			out = append(out, host)
+		} else {
+			delete(r.until, host)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Stall засчитывает домену сорванное соединение. Вызывается с горячего пути
+// перехвата, поэтому сам ничего не ждёт.
+func (r *metaReserve) Stall(sni string) {
+	d := r.domain(sni)
+	if d == "" {
+		return
+	}
+	r.mu.Lock()
+	now := r.now()
+	if r.closed || now.Before(r.until[d]) {
+		r.mu.Unlock()
+		return
+	}
+	kept := r.stalls[d][:0]
+	for _, at := range r.stalls[d] {
+		if now.Sub(at) < metaStallWindow {
+			kept = append(kept, at)
+		}
+	}
+	kept = append(kept, now)
+	if len(kept) < metaStallLimit {
+		r.stalls[d] = kept
+		r.mu.Unlock()
+		return
+	}
+	clear(r.stalls)
+	for _, host := range r.domains {
+		r.until[host] = now.Add(metaHostTTL)
+	}
+	r.mu.Unlock()
+	r.log.Warn("резерв Instagram: соединения срываются под обходом, Instagram и Threads переводятся в WARP", "домен", d, "на", metaHostTTL.String())
+	go func() {
+		r.persist()
+		if r.engage() {
+			r.log.Info("резерв Instagram: Instagram и Threads идут через WARP", "доменов", len(r.domains))
+		}
+	}()
+}
+
+// engage поднимает туннель и прописывает сценарий. Пока в Windows стоит чужой
+// прокси, браузер до туннеля не дойдёт — туннель не поднимается.
+func (r *metaReserve) engage() bool {
+	if r.held() {
+		return false
+	}
+	return r.waitTunnel() && r.publish()
+}
+
+func foreignSettings(current internetSettings, prefix string) bool {
+	ours := strings.HasPrefix(current.AutoConfigURL, prefix)
+	return (current.AutoConfigURL != "" && !ours) || (current.ProxyEnable != 0 && current.ProxyServer != "")
+}
+
+// held — в Windows стоит чужой прокси; резерв ждёт, пока его уберут.
+func (r *metaReserve) held() bool {
+	current, err := r.settings.Snapshot()
+	if err != nil || !foreignSettings(current, r.prefix) {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.blocked && !r.closed {
+		r.blocked = true
+		r.log.Warn("резерв Instagram: в Windows уже настроен свой прокси или сценарий, он не тронут; домены остаются на прямом пути")
+		go r.republish()
+	}
+	return true
+}
+
+// waitTunnel поднимает туннель и ждёт его готовности.
+func (r *metaReserve) waitTunnel() bool {
+	r.ensure()
+	deadline := time.Now().Add(4 * time.Minute)
+	for {
+		r.mu.Lock()
+		ready, closed := r.tunnel != nil, r.closed
+		r.mu.Unlock()
+		if ready {
+			return true
+		}
+		if closed || r.ctx.Err() != nil || time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// ensure поднимает туннель в фоне: соединения клиента подъёма не ждут.
+func (r *metaReserve) ensure() {
+	r.mu.Lock()
+	if r.closed || r.tunnel != nil || r.opening || r.now().Before(r.retryAt) {
+		r.mu.Unlock()
+		return
+	}
+	r.opening = true
+	r.mu.Unlock()
+	go func() {
+		tn, err := r.open(r.ctx)
+		r.mu.Lock()
+		r.opening = false
+		if err == nil && r.closed {
+			r.mu.Unlock()
+			_ = tn.Close()
+			return
+		}
+		if err != nil {
+			r.retryAt = r.now().Add(metaTunnelRetry)
+			r.mu.Unlock()
+			r.log.Warn("резерв Instagram: туннель WARP не поднялся, домены остаются на прямом пути", "err", err, "повтор_через", metaTunnelRetry.String())
+			return
+		}
+		r.tunnel = tn
+		r.mu.Unlock()
+		r.log.Info("резерв Instagram: туннель WARP готов")
+	}()
+}
+
+// Dial ведёт соединение прямым путём, а домен группы, ушедший в резерв, —
+// через туннель. Узлы вне группы в туннель не попадают никогда.
+func (r *metaReserve) Dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return r.direct(ctx, network, addr)
+	}
+	if tn := r.routed(host); tn != nil {
+		if conn, err := r.viaTunnel(ctx, tn, network, addr); err == nil {
+			return conn, nil
+		}
+	}
+	return r.direct(ctx, network, addr)
+}
+
+func (r *metaReserve) routed(host string) metaDialer {
+	d := r.domain(host)
+	if d == "" {
+		return nil
+	}
+	r.mu.Lock()
+	until, ok := r.until[d]
+	if !ok {
+		r.mu.Unlock()
+		return nil
+	}
+	if !r.now().Before(until) {
+		delete(r.until, d)
+		r.mu.Unlock()
+		r.log.Info("резерв Instagram: домен снова пробуется напрямую", "домен", d)
+		go func() { r.persist(); r.publish() }()
+		return nil
+	}
+	tn := r.tunnel
+	r.mu.Unlock()
+	if tn == nil {
+		r.ensure()
+	}
+	return tn
+}
+
+func (r *metaReserve) viaTunnel(ctx context.Context, tn metaDialer, network, addr string) (net.Conn, error) {
+	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	conn, err := tn.DialContext(dctx, network, addr)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err == nil {
+		if r.tunnel == tn {
+			r.broken = 0
+		}
+		return conn, nil
+	}
+	if ctx.Err() != nil || r.tunnel != tn {
+		return nil, err
+	}
+	r.broken++
+	r.log.Warn("резерв Instagram: соединение через WARP не установлено", "адрес", addr, "err", err)
+	if r.broken >= metaBrokenDials {
+		r.broken = 0
+		r.tunnel = nil
+		r.retryAt = r.now().Add(time.Minute)
+		go tn.Close()
+		r.log.Warn("резерв Instagram: туннель перестал отвечать и будет поднят заново")
+	}
+	return nil, err
+}
+
+// publish прописывает сценарий в Windows или убирает его, когда доменов в
+// резерве не осталось. Адрес каждый раз новый: по смене адреса браузер
+// перечитывает список.
+func (r *metaReserve) publish() bool {
+	hosts := r.tunneled()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.refused || r.closed {
+		return false
+	}
+	current, err := r.settings.Snapshot()
+	if err != nil {
+		r.refused = true
+		r.log.Warn("резерв Instagram: настройки прокси Windows не читаются, домены остаются на прямом пути", "err", err)
+		return false
+	}
+	ours := strings.HasPrefix(current.AutoConfigURL, r.prefix)
+	if foreignSettings(current, r.prefix) {
+		// Чужой прокси могут выключить (VPN-клиент отключили): тогда сценарий ставится без перезапуска.
+		if !r.blocked {
+			r.blocked = true
+			r.log.Warn("резерв Instagram: в Windows уже настроен свой прокси или сценарий, он не тронут; домены остаются на прямом пути")
+			go r.republish()
+		}
+		return false
+	}
+	r.blocked = false
+	url := ""
+	if len(hosts) > 0 {
+		r.version++
+		url = fmt.Sprintf("%s?v=%d", r.prefix, r.version)
+	} else if !ours {
+		return false
+	}
+	if err = r.settings.SetAutoConfigURL(url); err == nil {
+		err = r.settings.Notify()
+	}
+	if err != nil {
+		r.log.Warn("резерв Instagram: сценарий прокси не установлен", "err", err)
+		return false
+	}
+	// Браузер после смены сценария переоткрывает соединения разом; этот
+	// всплеск не должен выглядеть для автоподбора YouTube как плохой профиль.
+	youtubeFlakyQuiet.Store(time.Now().Add(youtubeFlakyQuietFor).Unix())
+	if url != "" && !r.installed {
+		r.log.Info("резерв Instagram: в Windows прописан сценарий прокси только для доменов Instagram и Threads; при выходе он убирается", "адрес", r.prefix)
+	}
+	r.installed = url != ""
+	return r.installed
+}
+
+// republish ждёт, пока чужой прокси уберут из Windows, и ставит сценарий.
+func (r *metaReserve) republish() {
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-time.After(r.foreignRetry):
+		}
+		if current, err := r.settings.Snapshot(); err == nil && foreignSettings(current, r.prefix) {
+			continue
+		}
+		installed := r.waitTunnel() && r.publish()
+		r.mu.Lock()
+		done := r.closed || r.refused || !r.blocked
+		r.mu.Unlock()
+		if done {
+			if installed {
+				r.log.Info("резерв Instagram: чужой прокси убран, Instagram и Threads идут через WARP")
+			}
+			return
+		}
+	}
+}
+
+// PAC возвращает сценарий: домены резерва — через локальный прокси, с прямым
+// путём про запас, всё остальное — напрямую.
+func (r *metaReserve) PAC() string {
+	hosts := r.tunneled()
+	var b strings.Builder
+	b.WriteString("function FindProxyForURL(url, host) {\n  host = host.toLowerCase();\n")
+	if len(hosts) > 0 {
+		b.WriteString("  if (shExpMatch(url, \"https://*\") && (\n")
+		for i, host := range hosts {
+			if i > 0 {
+				b.WriteString(" ||\n")
+			}
+			fmt.Fprintf(&b, "      host == %q || dnsDomainIs(host, %q)", host, "."+host)
+		}
+		fmt.Fprintf(&b, ")) {\n    return \"PROXY %s; DIRECT\";\n  }\n", r.listen)
+	}
+	b.WriteString("  return \"DIRECT\";\n}\n")
+	return b.String()
+}
+
+// Close опускает туннель и убирает сценарий из Windows, если он всё ещё наш.
+func (r *metaReserve) Close() {
+	r.mu.Lock()
+	r.closed = true
+	tn := r.tunnel
+	r.tunnel = nil
+	installed := r.installed
+	r.installed = false
+	r.mu.Unlock()
+	if tn != nil {
+		_ = tn.Close()
+	}
+	if !installed {
+		return
+	}
+	if current, err := r.settings.Snapshot(); err == nil && strings.HasPrefix(current.AutoConfigURL, r.prefix) {
+		_ = r.settings.SetAutoConfigURL("")
+		_ = r.settings.Notify()
+	}
+}
+
+// siteHostOK пропускает только обычные имена сайтов: имя попадает в текст
+// сценария, поэтому посторонних символов в нём быть не должно.
+func siteHostOK(host string) bool {
+	if host == "" || len(host) > 253 || !strings.Contains(host, ".") || net.ParseIP(host) != nil {
+		return false
+	}
+	for _, c := range host {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+// metaReserveDomains — домены групп Instagram, входящих в радиус. Пусто, если
+// сервис выключен или не выбран: тогда резерв не создаётся вовсе.
+func metaReserveDomains(groups map[string][]string, selected []string) []string {
+	var out []string
+	for name, domains := range groups {
+		if groupService(name) != serviceInstagram {
+			continue
+		}
+		chosen := len(selected) == 0
+		for _, s := range selected {
+			chosen = chosen || s == name
+		}
+		if chosen {
+			out = append(out, domains...)
+		}
+	}
+	sort.Strings(out)
+	return out
+}

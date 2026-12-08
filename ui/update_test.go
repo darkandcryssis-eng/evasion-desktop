@@ -461,3 +461,33 @@ func TestUpdateLoopAnnouncesNewVersion(t *testing.T) {
 		t.Fatalf("announced %v, want [0.1.2]", got)
 	}
 }
+
+func TestUpdateBackupRemovedAfterWatcherConfirms(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "Evasion.exe")
+	old := exe + ".old"
+	if err := os.WriteFile(old, []byte("previous"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		removeUpdateBackupLater(exe, 5*time.Millisecond, 5*time.Second)
+		close(done)
+	}()
+	time.Sleep(30 * time.Millisecond)
+	if _, err := os.Stat(old); err != nil {
+		t.Fatalf("backup removed before the watcher confirmed the update: %v", err)
+	}
+	if err := os.WriteFile(old+updateVerifiedSuffix, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cleanup did not finish")
+	}
+	for _, p := range []string{old, old + updateVerifiedSuffix} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s remains: %v", p, err)
+		}
+	}
+}

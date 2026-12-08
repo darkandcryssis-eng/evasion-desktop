@@ -107,10 +107,13 @@ func appendStrictEndpoint(dst []string, ep string) []string {
 // and DNS stay in the kernel.
 const voiceFilter = "((outbound and udp and udp.DstPort != 443 and (" +
 	voiceDiscoveryMatch + " or " + voiceSTUNMatch + " or " + telegramDTLSMatch + " or " + telegramReflectorMatch +
-	")) or " + telegramInboundReplyMatch + ") and not impostor"
+	")) or " + telegramInboundReplyMatch + " or " + voiceDiscoveryReplyMatch + ") and not impostor"
 
 const (
-	voiceDiscoveryMatch = "(udp.PayloadLength == 74 and udp.Payload16[0] == 0x0001 and udp.Payload16[1] == 70)"
+	// Ответ сервера на IP discovery: по нему видно, что способ открытия
+	// голосового потока прошёл.
+	voiceDiscoveryReplyMatch = "(inbound and udp and udp.PayloadLength == 74 and udp.Payload16[0] == 0x0002 and udp.Payload16[1] == 70)"
+	voiceDiscoveryMatch      = "(udp.PayloadLength == 74 and udp.Payload16[0] == 0x0001 and udp.Payload16[1] == 70)"
 	// STUN Binding (0x0001) and TURN Allocate/Refresh/CreatePermission/ChannelBind
 	// open WebRTC media paths (Discord screen share, Telegram calls). Userspace
 	// filters down to Discord media ports, Telegram CIDRs, and Telegram Desktop
@@ -575,13 +578,15 @@ func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Foolin
 	var lastReport, lastTelegramReport time.Time
 	owner := newTelegramUDPOwner()
 	tgEngine := newTelegramCallEngine(owner, newTelegramReflectorTracker())
-	tgTunnel := newTelegramCallTunnel(ctx, owner, logger)
-	defer tgTunnel.Close()
+	tuner := newVoiceTuner(voiceRecipePath)
+	flows := newVoiceFlows(ctx, logger)
+	local := newVoiceLocal(ctx, flows.probes)
+	flows.local = local
 	diagnosticsCtx, stopDiagnostics := context.WithCancel(ctx)
 	diagnosticsDone := make(chan struct{})
 	go func() {
 		defer close(diagnosticsDone)
-		logTelegramCallDiagnostics(diagnosticsCtx, tgEngine, tgTunnel, logger)
+		logTelegramCallDiagnostics(diagnosticsCtx, tgEngine, logger)
 	}()
 	defer func() {
 		stopDiagnostics()
@@ -589,11 +594,9 @@ func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Foolin
 	}()
 	logStop := func() {
 		tg := tgEngine.Stats()
-		ws := tgTunnel.Stats()
 		logger.Info("десинк голоса остановлен",
 			"применено", acted, "применено_telegram", actedTelegram, "датаграмм_udp", dgrams,
-			"telegram_stun", tg.STUN, "telegram_dtls", tg.DTLS, "telegram_ответов", tg.Replies,
-			"telegram_warp", ws.Active, "telegram_warp_tx", ws.Sent, "telegram_warp_rx", ws.Received)
+			"telegram_stun", tg.STUN, "telegram_dtls", tg.DTLS, "telegram_ответов", tg.Replies)
 	}
 	for {
 		pkt, err := conn.Recv()
@@ -608,8 +611,14 @@ func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Foolin
 			return
 		}
 		if pkt.Dir == core.DirectionInbound {
-			if tgEngine.ObserveInbound(pkt) {
-				tgTunnel.notifyDirectReply()
+			tgEngine.ObserveInbound(pkt)
+			if _, dstPort, ok := voiceUDPPorts(pkt); ok && flows.probes.owns(dstPort) {
+				// Ответ на проверочный запрос: его читает сама проверка.
+			} else if isDiscordVoiceReply(pkt) {
+				tuner.reply()
+				if server, clientPort, ok := voiceReplySource(pkt); ok {
+					flows.Watch(server, clientPort, tuner)
+				}
 			}
 			if err := conn.Send(pkt); err != nil {
 				logger.Warn("десинк голоса: не удалось пропустить входящий пакет", "ошибка", err)
@@ -622,15 +631,13 @@ func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Foolin
 		}
 		dgrams++
 
-		if tg, ok := dispatchTelegramCall(pkt, tgEngine, tgTunnel, conn.Send, logger); ok {
+		if tg, ok := dispatchTelegramCall(pkt, tgEngine, conn.Send, logger); ok {
 			acted++
 			actedTelegram++
 			if actedTelegram == 1 || time.Since(lastTelegramReport) >= voiceReportEvery {
-				ws := tgTunnel.Stats()
 				logger.Info("десинк голоса применён (звонок Telegram)",
 					"применено_telegram", actedTelegram, "stun", tg.STUN, "dtls", tg.DTLS,
 					"ответов", tg.Replies, "стратегия", tg.Strategy, "целей", tg.Targets,
-					"telegram_warp", ws.Active, "telegram_warp_peer", ws.Peer, "telegram_warp_tx", ws.Sent, "telegram_warp_rx", ws.Received,
 					"применено", acted, "датаграмм_udp", dgrams)
 				lastTelegramReport = time.Now()
 			}
@@ -642,17 +649,63 @@ func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Foolin
 		}
 
 		ttl := hops.Default.FakeTTL(voicePacketDestination(pkt), 1, voiceDecoyTTL)
-		if pkts, target := buildVoiceDecoysFor(pkt, fool, ttl, voiceDecoyRepeats, payload, nil, nil); target == voiceTargetDiscord {
-			pkts = append(buildVoiceCovers(pkt, voiceDecoyRepeats), pkts...)
-			for _, p := range pkts {
+		if srcPort, _, ok := voiceUDPPorts(pkt); ok {
+			if recipe, first, probe := flows.probes.outbound(srcPort); probe {
+				pkts := []capture.Packet{pkt}
+				if first {
+					pkts = buildVoiceRecipe(pkt, recipe, ttl)
+				}
+				for _, p := range pkts {
+					if err := conn.Send(p); err != nil {
+						logger.Warn("десинк голоса: не удалось отправить пакет", "ошибка", err)
+					}
+				}
+				continue
+			}
+		}
+		if server, clientPort, ok := voiceDiscoveryRequest(pkt); ok {
+			now := time.Now()
+			mode, ext, note := local.decide(server, now)
+			if note != "" {
+				logger.Info("голос Discord: "+note, "адрес", server.String())
+			}
+			if mode == voiceLocalUnknown {
+				// Идёт разведка внешнего адреса: клиент повторит запрос сам.
+				continue
+			}
+			if mode == voiceLocalAnswer {
+				if pkts, ok := local.answer(pkt, server, clientPort, ext, now); ok {
+					for _, p := range pkts {
+						if err := conn.Send(p); err != nil {
+							logger.Warn("десинк голоса: не удалось отправить пакет", "ошибка", err)
+						}
+					}
+					acted++
+					logger.Info("голос Discord: клиенту дан местный ответ IP discovery, запрос на сервер не ушёл",
+						"адрес", server.String(), "внешний_адрес", netip.AddrPortFrom(ext, clientPort).String())
+					flows.Watch(server, clientPort, tuner)
+					continue
+				}
+			}
+		}
+		if _, target := buildVoiceDecoysFor(pkt, fool, ttl, voiceDecoyRepeats, payload, nil, nil); target == voiceTargetDiscord {
+			recipe, changed := tuner.request(time.Now())
+			if changed {
+				requests, replies := tuner.counts()
+				logger.Info("десинк голоса: сервер Discord не отвечает, взят другой способ",
+					"способ", recipe.name, "запросов", requests, "ответов", replies)
+			}
+			for _, p := range buildVoiceRecipe(pkt, recipe, ttl) {
 				if err := conn.Send(p); err != nil {
 					logger.Warn("десинк голоса: не удалось отправить пакет", "ошибка", err)
 				}
 			}
 			acted++
-			if acted == 1 || time.Since(lastReport) >= voiceReportEvery {
+			if acted == 1 || changed || time.Since(lastReport) >= voiceReportEvery {
+				_, replies := tuner.counts()
 				logger.Info("десинк голоса применён (Discord IP discovery / STUN)",
-					"применено", acted, "датаграмм_udp", dgrams)
+					"применено", acted, "датаграмм_udp", dgrams, "способ", recipe.name,
+					"ответов", replies, "адрес", voicePacketDestination(pkt).String())
 				lastReport = time.Now()
 			}
 			if ctx.Err() != nil {
@@ -670,12 +723,10 @@ func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Foolin
 		// voiceReportEvery и только когда датаграммы вообще были.
 		if dgrams > 0 && time.Since(lastReport) >= voiceReportEvery {
 			tg := tgEngine.Stats()
-			ws := tgTunnel.Stats()
 			logger.Info("десинк голоса: сводка",
 				"датаграмм_udp", dgrams, "применено", acted, "применено_telegram", actedTelegram,
 				"telegram_stun", tg.STUN, "telegram_dtls", tg.DTLS, "telegram_ответов", tg.Replies,
-				"telegram_стратегия", tg.Strategy,
-				"telegram_warp", ws.Active, "telegram_warp_peer", ws.Peer, "telegram_warp_tx", ws.Sent, "telegram_warp_rx", ws.Received)
+				"telegram_стратегия", tg.Strategy)
 			lastReport = time.Now()
 		}
 		if ctx.Err() != nil {
@@ -686,7 +737,7 @@ func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Foolin
 }
 
 // Publish changes even if the call stalls and no more packets arrive.
-func dispatchTelegramCall(pkt capture.Packet, engine *telegramCallEngine, fallback *telegramCallTunnel, send func(capture.Packet) error, logger *slog.Logger) (telegramCallStats, bool) {
+func dispatchTelegramCall(pkt capture.Packet, engine *telegramCallEngine, send func(capture.Packet) error, logger *slog.Logger) (telegramCallStats, bool) {
 	pkts, ok := engine.BuildDecoys(pkt)
 	if !ok {
 		return telegramCallStats{}, false
@@ -696,28 +747,20 @@ func dispatchTelegramCall(pkt capture.Packet, engine *telegramCallEngine, fallba
 			logger.Warn("десинк голоса: не удалось отправить пакет", "ошибка", err)
 		}
 	}
-	stats := engine.Stats()
-	if stats.FlowUnanswered {
-		fallback.NotifyUnanswered()
-	}
-	return stats, true
+	return engine.Stats(), true
 }
 
-func logTelegramCallDiagnostics(ctx context.Context, direct *telegramCallEngine, tunnel *telegramCallTunnel, logger *slog.Logger) {
+func logTelegramCallDiagnostics(ctx context.Context, direct *telegramCallEngine, logger *slog.Logger) {
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	var lastTG telegramCallStats
-	var lastWARP tgCallTunnelStats
 	first := true
 	for {
-		tg, warp := direct.Stats(), tunnel.Stats()
-		if first || tg != lastTG || warp != lastWARP {
+		tg := direct.Stats()
+		if first || tg != lastTG {
 			logger.Info("telegram_call_diagnostics",
-				"stun", tg.STUN, "dtls", tg.DTLS, "legacy", tg.Legacy, "directReplies", tg.Replies,
-				"relayOpening", warp.Opening, "relayActive", warp.Active,
-				"relayAttempts", warp.Attempts, "relayFailures", warp.Failures,
-				"relayTx", warp.Sent, "relayRx", warp.Received, "relaySendErrors", warp.SendErrors)
-			lastTG, lastWARP, first = tg, warp, false
+				"stun", tg.STUN, "dtls", tg.DTLS, "legacy", tg.Legacy, "directReplies", tg.Replies)
+			lastTG, first = tg, false
 		}
 		select {
 		case <-ctx.Done():

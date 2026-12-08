@@ -5,15 +5,19 @@ import (
 	"time"
 )
 
-func TestGameProcessNamesFollowSelection(t *testing.T) {
-	s := GameFilterSettings{Executables: []string{`C:\Games\Warframe\Warframe.x64.exe`}}
-	if !anyGameRunning(s, []string{"WARFRAME.X64.EXE"}) {
-		t.Fatal("добавленная игра должна распознаваться по имени файла")
+func TestGamesRunningMatchByFullPath(t *testing.T) {
+	s := GameFilterSettings{Executables: []string{`C:\Games\Warframe\Warframe.x64.exe`, `D:\Albion\Albion-Online.exe`}}
+	got := gamesRunning(s, []string{"WARFRAME.X64.EXE", "steam.exe"}, []string{`c:\games\warframe\warframe.x64.exe`, `C:\Steam\steam.exe`})
+	if len(got) != 1 || got[0] != s.Executables[0] {
+		t.Fatalf("запущена только Warframe, получено %v", got)
 	}
-	if anyGameRunning(s, []string{"upc.exe", "cs2.exe", "steam.exe", "albion-online.exe"}) {
-		t.Fatal("невыбранные игры и лаунчеры не должны включать фильтр")
+	if got = gamesRunning(s, []string{"Warframe.x64.exe"}, []string{`E:\Other\Warframe.x64.exe`}); len(got) != 0 {
+		t.Fatalf("чужая программа с тем же именем не должна включать фильтр: %v", got)
 	}
-	if anyGameRunning(GameFilterSettings{}, []string{"albion-online.exe"}) {
+	if got = gamesRunning(s, []string{"Albion-Online.exe"}, nil); len(got) != 1 || got[0] != s.Executables[1] {
+		t.Fatalf("игра с закрытым путём узнаётся по имени: %v", got)
+	}
+	if got = gamesRunning(GameFilterSettings{}, []string{"albion-online.exe"}, []string{`D:\Albion\Albion-Online.exe`}); len(got) != 0 {
 		t.Fatal("без выбранных игр фильтр не нужен")
 	}
 }

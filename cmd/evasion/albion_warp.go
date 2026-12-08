@@ -46,8 +46,12 @@ func albionRouteFilter() string {
 const albionWARPProfileFile = "albion-warp-profile"
 
 func albionWARPProfiles(dir string) []tunnel.Obfuscation {
+	return warpUDPProfiles(dir, albionWARPProfileFile)
+}
+
+func warpUDPProfiles(dir, file string) []tunnel.Obfuscation {
 	profiles := append([]tunnel.Obfuscation{{}}, tunnel.WARPObfuscationProfiles...)
-	saved, err := os.ReadFile(filepath.Join(dir, albionWARPProfileFile))
+	saved, err := os.ReadFile(filepath.Join(dir, file))
 	if err != nil {
 		return profiles
 	}
@@ -64,11 +68,18 @@ func albionWARPProfiles(dir string) []tunnel.Obfuscation {
 // только если через него проходит двусторонний UDP, а не одно рукопожатие:
 // иначе перебор остановился бы на порту, который игру не пропускает.
 func openAlbionWARP(ctx context.Context, dir string, logger *slog.Logger) (*tunnel.Tunnel, error) {
+	return openUDPWARP(ctx, dir, albionWARPStateFile, albionWARPProfileFile, logger)
+}
+
+// openUDPWARP поднимает WARP для UDP одного приложения: stateFile — его
+// устройство WARP, profileFile — маскировка, с которой туннель встал в прошлый
+// раз.
+func openUDPWARP(ctx context.Context, dir, stateFile, profileFile string, logger *slog.Logger) (*tunnel.Tunnel, error) {
 	lastErr := errors.New("туннель WARP не поднялся")
-	for _, obfs := range albionWARPProfiles(dir) {
-		tn, err := openWARPTunnelFile(ctx, dir, albionWARPStateFile, warpPortWait, warpReserveBatch, obfs, false, false, true, nil, logger)
+	for _, obfs := range warpUDPProfiles(dir, profileFile) {
+		tn, err := openWARPTunnelFile(ctx, dir, stateFile, warpPortWait, warpReserveBatch, obfs, true, logger)
 		if err == nil {
-			_ = os.WriteFile(filepath.Join(dir, albionWARPProfileFile), []byte(obfuscationLabel(obfs)), 0o600)
+			_ = os.WriteFile(filepath.Join(dir, profileFile), []byte(obfuscationLabel(obfs)), 0o600)
 			return tn, nil
 		}
 		lastErr = err

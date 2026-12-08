@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -17,26 +16,47 @@ const (
 	gameLinger    = 20 * time.Second
 )
 
-// gameProcessNames — имена процессов (в нижнем регистре), ради которых фильтр
-// должен работать при данных настройках.
-func gameProcessNames(s GameFilterSettings) map[string]bool {
-	names := map[string]bool{}
-	for _, p := range s.Executables {
-		if base := strings.ToLower(filepath.Base(strings.ReplaceAll(p, "\\", "/"))); base != "" && base != "." {
-			names[base] = true
-		}
-	}
-	return names
+// gamePathKey — путь к файлу в виде, пригодном для сравнения.
+func gamePathKey(path string) string {
+	return strings.ToLower(strings.ReplaceAll(path, "\\", "/"))
 }
 
-func anyGameRunning(s GameFilterSettings, running []string) bool {
-	want := gameProcessNames(s)
-	for _, n := range running {
-		if want[strings.ToLower(n)] {
-			return true
+// gamesRunning — какие из добавленных игр сейчас запущены. Игра узнаётся по
+// полному пути своего файла: чужая программа с тем же именем не считается.
+// Только если Windows не отдаёт путь ни одного процесса с таким именем (игру
+// закрывает античит), она узнаётся по имени.
+func gamesRunning(s GameFilterSettings, names, paths []string) []string {
+	live, readable, named := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, p := range paths {
+		key := gamePathKey(p)
+		live[key] = true
+		readable[key[strings.LastIndex(key, "/")+1:]] = true
+	}
+	for _, n := range names {
+		named[strings.ToLower(n)] = true
+	}
+	var out []string
+	for _, exe := range s.Executables {
+		key := gamePathKey(exe)
+		base := key[strings.LastIndex(key, "/")+1:]
+		if live[key] || (named[base] && !readable[base]) {
+			out = append(out, exe)
 		}
 	}
-	return false
+	return out
+}
+
+// runningGames читает процессы Windows и возвращает запущенные игры из списка.
+func runningGames(s GameFilterSettings) ([]string, error) {
+	if len(s.Executables) == 0 {
+		return nil, nil
+	}
+	names, err := runningProcessNames()
+	if err != nil {
+		return nil, err
+	}
+	paths, _ := runningProcessPaths()
+	return gamesRunning(s, names, paths), nil
 }
 
 // gameWatchStep — чистое решение сторожа: start — поднять фильтр, stop — снять.
@@ -74,12 +94,12 @@ func (a *App) watchGames(ctx context.Context) {
 		if err != nil || settings.Mode == "off" || !settings.OnDemand {
 			continue
 		}
-		names, err := runningProcessNames()
+		games, err := runningGames(settings)
 		if err != nil {
 			continue
 		}
 		now := time.Now()
-		present := anyGameRunning(settings, names)
+		present := len(games) > 0
 		if present {
 			lastSeen = now
 		}

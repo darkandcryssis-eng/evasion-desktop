@@ -61,7 +61,20 @@ var (
 	coverApple     = buildCover681("www.apple.com")
 	coverMicrosoft = buildCover681("www.microsoft.com")
 	coverYandex    = buildCover681("ya.ru")
+	coverVK568     = mustCoverSized("vk.com", 568)
 )
+
+// CoverClientHello568VK возвращает КОПИЮ 568-байтного cover-ClientHello с
+// SNI vk.com для разреза с перекрытием, где 681 байт слишком длинно.
+func CoverClientHello568VK() []byte { return copyBytes(coverVK568) }
+
+func mustCoverSized(sniHost string, size int) []byte {
+	out, ok := BuildCoverSized(sniHost, size)
+	if !ok {
+		panic("tlsfake: cover " + sniHost + " не собирается в заданный размер")
+	}
+	return out
+}
 
 // CoverClientHello681Apple возвращает КОПИЮ 681-байтного cover-ClientHello с
 // SNI www.apple.com.

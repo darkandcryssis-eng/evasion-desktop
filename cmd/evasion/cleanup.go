@@ -63,12 +63,24 @@ func cleanupCommand(ctx context.Context, args []string) error {
 	jsonOut := fs.Bool("json", false, "машинно-читаемый вывод")
 	dryRun := fs.Bool("dry-run", false, "показать что бы откатили, не трогая систему")
 	force := fs.Bool("force", false, "игнорировать ошибки отмены, очистить журнал")
+	pacOnly := fs.Bool("proxy-script", false, "только снять сценарий прокси Evasion, оставшийся в Windows")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if len(fs.Args()) > 0 {
 		fmt.Fprint(os.Stderr, cleanupUsage)
 		return fmt.Errorf("неожиданный аргумент %q", fs.Arg(0))
+	}
+
+	// Сценарий прокси в журнал системных изменений не входит: движок снимает
+	// его при выходе, а после аварийного завершения он остаётся в Windows.
+	if !*dryRun {
+		if live, _ := enginelock.ListLive(filepath.Join(defaultStateDir, "engine.lock"), nil); len(live) == 0 {
+			clearStaleSitePAC(windowsPACSettings{}, defaultDiscordTunnelListen)
+		}
+	}
+	if *pacOnly {
+		return nil
 	}
 
 	manifestPath := filepath.Join(defaultStateDir, "system.json")

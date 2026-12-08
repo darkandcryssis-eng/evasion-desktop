@@ -23,7 +23,7 @@ type ipListProvider struct {
 func newIPListProvider(base proxy.StrategyProvider, set *iplist.Set) (proxy.StrategyProvider, error) {
 	p := &ipListProvider{base: base, set: set}
 	for _, small := range []bool{false, true} {
-		// Та же пара, что у игрового фильтра и у zapret для ipset: перекрытие
+		// Та же пара, что у игрового фильтра: перекрытие
 		// по TCP seq с cover-ClientHello, а для коротких ClientHello — разрез по SNI.
 		strat, err := gameStrategy("balanced", small)
 		if err != nil {

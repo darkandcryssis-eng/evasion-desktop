@@ -44,6 +44,9 @@ const (
 	evolveTrialBytes    = 256 << 10
 	evolveTrialTimeout  = 4 * time.Second
 	evolveTrialGap      = 300 * time.Millisecond
+	evolveRetryPause    = 2 * time.Minute
+	evolveFallbackURL   = "https://discord.com/app"
+	evolveUpdatesGrp    = "discord_updates"
 	evolveFile          = "evolved.json"
 	evolveReferenceGrp  = "discord_cdn"
 )
@@ -63,6 +66,9 @@ type discordEvolver struct {
 	dial     netbind.DialContextFunc
 	log      *slog.Logger
 	gen      *generator.Generator
+	// minBytes — сколько байт загрузки засчитывается как удача; 0 — ответ
+	// должен дойти целиком (запасная цель меньше пакета обновления).
+	minBytes int64
 	groups   []string
 	evolved  map[core.StrategyID]*strategy.Strategy
 	path     string
@@ -213,10 +219,12 @@ func (e *discordEvolver) run(ctx context.Context) {
 		return
 	}
 	for {
+		pause := evolvePause
 		if err := e.cycle(ctx); err != nil && ctx.Err() == nil {
 			e.log.Info("отбор стратегий Discord: круг пропущен", "причина", err.Error())
+			pause = evolveRetryPause
 		}
-		if !sleepContext(ctx, evolvePause) {
+		if !sleepContext(ctx, pause) {
 			return
 		}
 	}
@@ -280,8 +288,8 @@ func (e *discordEvolver) cycle(ctx context.Context) error {
 		results = append(results, result)
 	}
 	sort.SliceStable(results, func(i, j int) bool { return results[i].better(results[j]) })
-	if len(results) == 0 || results[0].passed == 0 {
-		return fmt.Errorf("ни одна стратегия не прошла загрузку с %s", host)
+	if len(results) == 0 {
+		return fmt.Errorf("в группе %s нет стратегий", evolveReferenceGrp)
 	}
 	e.log.Info("отбор стратегий Discord: счёт по загрузкам", "узел", host,
 		"без_приёма", fmt.Sprintf("%d/%d", control.passed, control.trials), "итог", describeResults(results))
@@ -297,13 +305,23 @@ func (e *discordEvolver) cycle(ctx context.Context) error {
 	if len(results) > 1 && results[1].passed > 0 {
 		second = results[1]
 	}
+	children := evolveChildren
+	if best.passed == 0 {
+		// Готовые стратегии не прошли: искать можно только среди потомков,
+		// поэтому их выводится больше и от разных родителей.
+		children = evolveChildren * 4
+		e.log.Warn("отбор стратегий Discord: ни одна готовая стратегия не прошла загрузку, поиск среди потомков", "узел", host)
+	}
 	accepted := 0
 	seen := map[core.StrategyID]bool{}
 	for _, result := range results {
 		seen[result.sel.ID] = true
 	}
 	tested := 0
-	for i := 0; i < evolveChildren*5 && tested < evolveChildren; i++ {
+	for i := 0; i < children*5 && tested < children; i++ {
+		if best.passed == 0 {
+			best, second = results[i%len(results)], results[(i/len(results)+i+1)%len(results)]
+		}
 		child, err := e.breed(best.sel.Strategy, second.sel.Strategy, i)
 		if err != nil {
 			continue
@@ -340,6 +358,9 @@ func (e *discordEvolver) cycle(ctx context.Context) error {
 	e.promote(results)
 	e.prune()
 	e.save()
+	if results[0].passed == 0 {
+		return fmt.Errorf("ни одна стратегия и ни один из %d потомков не прошли загрузку с %s", tested, host)
+	}
 	e.log.Info("отбор стратегий Discord: круг завершён", "проверено_потомков", tested, "принято", accepted, "лучшая", results[0].sel.ID)
 	return nil
 }
@@ -515,13 +536,16 @@ func (e *discordEvolver) download(ctx context.Context, target *url.URL) bool {
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return false
 	}
-	n, _ := io.Copy(io.Discard, io.LimitReader(resp.Body, evolveTrialBytes))
-	return n >= discordUpdateMinBytes
+	n, err := io.Copy(io.Discard, io.LimitReader(resp.Body, evolveTrialBytes))
+	if e.minBytes == 0 {
+		return err == nil && n > 0
+	}
+	return n >= e.minBytes
 }
 
 // target возвращает адрес пакета обновления. Узел обязан быть под обходом, а
 // манифест — прийти: без него проверять нечем.
-func (e *discordEvolver) target(ctx context.Context) (*url.URL, error) {
+func (e *discordEvolver) manifest(ctx context.Context) ([]byte, error) {
 	transport := &http.Transport{Proxy: nil, DialContext: e.dial, ForceAttemptHTTP2: true, DisableCompression: true}
 	defer transport.CloseIdleConnections()
 	requestCtx, cancel := context.WithTimeout(ctx, 7*time.Second)
@@ -540,9 +564,47 @@ func (e *discordEvolver) target(ctx context.Context) (*url.URL, error) {
 	if err != nil {
 		return nil, fmt.Errorf("манифест обновления не дочитан: %w", err)
 	}
-	raw, err := discordUpdateURL(body)
+	return body, nil
+}
+
+// target выбирает, что качать для счёта. Манифест обновления лежит на узле,
+// который фильтр замораживает так же, как пакет, поэтому при срыве манифест
+// запрашивается на каждой стратегии группы обновлений по очереди, а если не
+// дошёл ни на одной, счёт ведётся по странице discord.com: иначе отбор не
+// начался бы именно там, где он нужен.
+func (e *discordEvolver) target(ctx context.Context) (*url.URL, error) {
+	e.minBytes = discordUpdateMinBytes
+	body, err := e.manifest(ctx)
 	if err != nil {
-		return nil, err
+		manifestHost := "updates.discord.com"
+		for _, sel := range e.provider.Strategies(evolveUpdatesGrp) {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			id, ok := e.provider.SetHostOverride(manifestHost, sel.Strategy)
+			if !ok {
+				continue
+			}
+			body, err = e.manifest(ctx)
+			e.provider.ClearHostOverride(manifestHost)
+			if err == nil {
+				if e.provider.SetActive(evolveUpdatesGrp, id) {
+					e.log.Info("отбор стратегий Discord: манифест обновления получен на другой стратегии, она назначена действующей", "strategy", id)
+				}
+				break
+			}
+		}
+	}
+	raw := evolveFallbackURL
+	if err == nil {
+		raw, err = discordUpdateURL(body)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		e.log.Warn("отбор стратегий Discord: манифест обновления не получен ни на одной стратегии, счёт по странице discord.com", "err", err)
+		raw, e.minBytes = evolveFallbackURL, 0
 	}
 	target, err := url.Parse(raw)
 	if err != nil {

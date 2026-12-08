@@ -343,6 +343,23 @@
               "action": {
                 "kind": "tcp_overlap",
                 "params": {
+                  "preset": "tls_cover_568_vk",
+                  "offset": 1
+                }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "tcp_overlap",
+                "params": {
                   "preset": "tls_cover_681_yandex",
                   "offset": 1
                 }
@@ -729,6 +746,23 @@
                 "kind": "tcp_overlap",
                 "params": {
                   "preset": "tls_cover_681",
+                  "offset": 1
+                }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "tcp_overlap",
+                "params": {
+                  "preset": "tls_cover_568_vk",
                   "offset": 1
                 }
               }
@@ -1147,6 +1181,23 @@
               "action": {
                 "kind": "tcp_overlap",
                 "params": {
+                  "preset": "tls_cover_568_vk",
+                  "offset": 1
+                }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "tcp_overlap",
+                "params": {
                   "preset": "tls_cover_681_yandex",
                   "offset": 1
                 }
@@ -1533,6 +1584,23 @@
                 "kind": "tcp_overlap",
                 "params": {
                   "preset": "tls_cover_681",
+                  "offset": 1
+                }
+              }
+            }
+          ]
+        },
+        {
+          "rules": [
+            {
+              "direction": "outbound",
+              "trigger": {
+                "match": "client_hello"
+              },
+              "action": {
+                "kind": "tcp_overlap",
+                "params": {
+                  "preset": "tls_cover_568_vk",
                   "offset": 1
                 }
               }

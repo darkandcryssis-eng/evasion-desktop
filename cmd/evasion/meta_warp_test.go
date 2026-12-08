@@ -1,0 +1,235 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type fakePAC struct {
+	mu  sync.Mutex
+	cur internetSettings
+}
+
+func (f *fakePAC) Snapshot() (internetSettings, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cur, nil
+}
+func (f *fakePAC) SetAutoConfigURL(u string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cur.AutoConfigURL = u
+	return nil
+}
+func (f *fakePAC) Notify() error { return nil }
+
+type fakeMetaTunnel struct {
+	mu     sync.Mutex
+	dials  []string
+	closed bool
+}
+
+func (f *fakeMetaTunnel) DialContext(_ context.Context, _, addr string) (net.Conn, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dials = append(f.dials, addr)
+	a, b := net.Pipe()
+	_ = b.Close()
+	return a, nil
+}
+func (f *fakeMetaTunnel) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed = true
+	return nil
+}
+
+var errMetaDirect = errors.New("direct")
+
+func newTestMeta(t *testing.T, pac *fakePAC, tn *fakeMetaTunnel) (*metaReserve, *time.Time) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	direct := func(context.Context, string, string) (net.Conn, error) { return nil, errMetaDirect }
+	r := newMetaReserve(ctx, t.TempDir(), []string{"instagram.com", "threads.com", "cdninstagram.com"}, direct, pac, "127.0.0.1:1", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	now := time.Unix(1_700_000_000, 0)
+	r.now = func() time.Time { return now }
+	r.open = func(context.Context) (metaDialer, error) { return tn, nil }
+	t.Cleanup(func() { r.Close(); youtubeFlakyQuiet.Store(0) })
+	return r, &now
+}
+
+func waitMeta(t *testing.T, ok func() bool) {
+	t.Helper()
+	for i := 0; i < 200; i++ {
+		if ok() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("условие не наступило")
+}
+
+func TestMetaReserveOnlyGroupDomains(t *testing.T) {
+	pac, tn := &fakePAC{}, &fakeMetaTunnel{}
+	r, _ := newTestMeta(t, pac, tn)
+	for i := 0; i < metaStallLimit*3; i++ {
+		r.Stall("example.com")
+		r.Stall("notinstagram.com")
+		r.Stall("discord.com")
+		r.Stall("www.youtube.com")
+	}
+	if got := r.tunneled(); len(got) != 0 {
+		t.Fatalf("посторонние домены в резерве: %v", got)
+	}
+	for i := 0; i < metaStallLimit-1; i++ {
+		r.Stall("scontent.cdninstagram.com")
+	}
+	if got := r.tunneled(); len(got) != 0 {
+		t.Fatalf("резерв включился раньше порога: %v", got)
+	}
+	r.Stall("scontent.cdninstagram.com")
+	waitMeta(t, func() bool { s, _ := pac.Snapshot(); return strings.HasPrefix(s.AutoConfigURL, r.prefix) })
+	if got := r.tunneled(); len(got) != 3 {
+		t.Fatalf("резерв: %v", got)
+	}
+	script := r.PAC()
+	if !strings.Contains(script, `"cdninstagram.com"`) || !strings.Contains(script, `"threads.com"`) || strings.Contains(script, "example.com") || strings.Contains(script, "discord") {
+		t.Fatalf("сценарий: %s", script)
+	}
+	if conn, err := r.Dial(context.Background(), "tcp", "scontent.cdninstagram.com:443"); err != nil {
+		t.Fatalf("домен резерва не пошёл через туннель: %v", err)
+	} else {
+		_ = conn.Close()
+	}
+	for _, addr := range []string{"example.com:443", "discord.com:443", "www.youtube.com:443", "evilcdninstagram.com:443", "instagram.com.evil.net:443"} {
+		if _, err := r.Dial(context.Background(), "tcp", addr); !errors.Is(err, errMetaDirect) {
+			t.Fatalf("%s ушёл не прямым путём: %v", addr, err)
+		}
+	}
+	if len(tn.dials) != 1 {
+		t.Fatalf("через туннель прошло: %v", tn.dials)
+	}
+}
+
+func TestMetaReserveExpires(t *testing.T) {
+	pac, tn := &fakePAC{}, &fakeMetaTunnel{}
+	r, now := newTestMeta(t, pac, tn)
+	for i := 0; i < metaStallLimit; i++ {
+		r.Stall("www.threads.com")
+	}
+	waitMeta(t, func() bool { s, _ := pac.Snapshot(); return s.AutoConfigURL != "" })
+	*now = now.Add(metaHostTTL + time.Second)
+	if _, err := r.Dial(context.Background(), "tcp", "www.threads.com:443"); !errors.Is(err, errMetaDirect) {
+		t.Fatalf("после срока домен не вернулся на прямой путь: %v", err)
+	}
+	waitMeta(t, func() bool { s, _ := pac.Snapshot(); return s.AutoConfigURL == "" })
+}
+
+func TestMetaReserveStallWindow(t *testing.T) {
+	r, now := newTestMeta(t, &fakePAC{}, &fakeMetaTunnel{})
+	for i := 0; i < metaStallLimit*2; i++ {
+		r.Stall("instagram.com")
+		*now = now.Add(metaStallWindow)
+	}
+	if got := r.tunneled(); len(got) != 0 {
+		t.Fatalf("редкие зависания включили резерв: %v", got)
+	}
+}
+
+func TestMetaReserveKeepsForeignProxy(t *testing.T) {
+	pac := &fakePAC{cur: internetSettings{AutoConfigURL: "http://corp/proxy.pac"}}
+	r, _ := newTestMeta(t, pac, &fakeMetaTunnel{})
+	for i := 0; i < metaStallLimit; i++ {
+		r.Stall("instagram.com")
+	}
+	waitMeta(t, func() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.blocked })
+	if s, _ := pac.Snapshot(); s.AutoConfigURL != "http://corp/proxy.pac" {
+		t.Fatalf("чужой сценарий изменён: %q", s.AutoConfigURL)
+	}
+	r.Close()
+	if s, _ := pac.Snapshot(); s.AutoConfigURL != "http://corp/proxy.pac" {
+		t.Fatalf("чужой сценарий снят при выходе: %q", s.AutoConfigURL)
+	}
+}
+
+func TestMetaReserveInstallsAfterForeignProxyGone(t *testing.T) {
+	pac := &fakePAC{cur: internetSettings{ProxyEnable: 1, ProxyServer: "127.0.0.1:10809"}}
+	r, _ := newTestMeta(t, pac, &fakeMetaTunnel{})
+	r.foreignRetry = 10 * time.Millisecond
+	for i := 0; i < metaStallLimit; i++ {
+		r.Stall("instagram.com")
+	}
+	waitMeta(t, func() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.blocked })
+	if s, _ := pac.Snapshot(); s.AutoConfigURL != "" {
+		t.Fatalf("сценарий поставлен поверх чужого прокси: %q", s.AutoConfigURL)
+	}
+	r.mu.Lock()
+	up := r.tunnel != nil || r.opening
+	r.mu.Unlock()
+	if up {
+		t.Fatal("туннель поднят при чужом прокси")
+	}
+	pac.mu.Lock()
+	pac.cur.ProxyEnable = 0
+	pac.mu.Unlock()
+	waitMeta(t, func() bool { s, _ := pac.Snapshot(); return strings.HasPrefix(s.AutoConfigURL, r.prefix) })
+}
+
+func TestMetaReserveRestoreAndClose(t *testing.T) {
+	pac, tn := &fakePAC{}, &fakeMetaTunnel{}
+	r, _ := newTestMeta(t, pac, tn)
+	for i := 0; i < metaStallLimit; i++ {
+		r.Stall("instagram.com")
+	}
+	waitMeta(t, func() bool { s, _ := pac.Snapshot(); return s.AutoConfigURL != "" })
+	r.Close()
+	if s, _ := pac.Snapshot(); s.AutoConfigURL != "" || !tn.closed {
+		t.Fatalf("после выхода остались сценарий %q или туннель", s.AutoConfigURL)
+	}
+}
+
+func TestMetaReserveDomains(t *testing.T) {
+	groups := map[string][]string{"instagram": {"instagram.com", "threads.com"}, "discord": {"discord.com"}, "video": {"youtube.com"}}
+	if got := metaReserveDomains(groups, nil); len(got) != 2 {
+		t.Fatalf("все группы: %v", got)
+	}
+	if got := metaReserveDomains(groups, []string{"discord", "video"}); len(got) != 0 {
+		t.Fatalf("Instagram выключен, а домены есть: %v", got)
+	}
+}
+
+func TestMetaReserveQuietsYouTubeFlaky(t *testing.T) {
+	youtubeFlakyQuiet.Store(0)
+	t.Cleanup(func() { youtubeFlakyQuiet.Store(0) })
+	pac := &fakePAC{}
+	r, _ := newTestMeta(t, pac, &fakeMetaTunnel{})
+	if metaTunneled("www.threads.com") {
+		t.Fatal("домен в резерве до срывов")
+	}
+	for i := 0; i < metaStallLimit; i++ {
+		r.Stall("www.threads.com")
+	}
+	waitMeta(t, func() bool { s, _ := pac.Snapshot(); return s.AutoConfigURL != "" })
+	if !metaTunneled("www.instagram.com") || metaTunneled("www.youtube.com") {
+		t.Fatal("в резерве должна быть только группа Instagram")
+	}
+	p := &youtubeMux{liveHellos: 90, liveRetx: 65}
+	if _, _, bad := p.flaky(); bad {
+		t.Fatal("всплеск после смены сценария прокси засчитан как плохой профиль")
+	}
+	youtubeFlakyQuiet.Store(0)
+	p.liveHellos, p.liveRetx = 90, 65
+	p.flaky()
+	p.liveHellos, p.liveRetx = 90, 65
+	if _, _, bad := p.flaky(); !bad {
+		t.Fatal("вне паузы плохой профиль не замечен")
+	}
+}

@@ -206,21 +206,21 @@ func TestHasBlock(t *testing.T) {
 	}
 }
 
-// TestZapretBlockNotTouched: блок с другим префиксом (`zapretgui`) не считается
+// TestForeignBlockNotTouched: блок с другим префиксом (`othertool`) не считается
 // нашим и не трогается. Это граница с внешним инструментом.
-func TestZapretBlockNotTouched(t *testing.T) {
-	in := "# >>> zapretgui:hosts managed begin >>>\n" +
+func TestForeignBlockNotTouched(t *testing.T) {
+	in := "# >>> othertool:hosts managed begin >>>\n" +
 		"104.25.158.178 finland14021.discord.media\n" +
-		"# <<< zapretgui:hosts managed end <<<\n"
+		"# <<< othertool:hosts managed end <<<\n"
 	h := Parse([]byte(in))
-	// Удаление нашего ID не должно затронуть Zapret-блок.
+	// Удаление нашего ID не должно затронуть чужой блок.
 	h.Remove("hosts managed")
 	out := h.Render()
-	if !bytes.Contains(out, []byte("zapretgui:hosts managed begin")) {
-		t.Fatal("Zapret-блок не наш; трогать нельзя")
+	if !bytes.Contains(out, []byte("othertool:hosts managed begin")) {
+		t.Fatal("чужой блок не наш; трогать нельзя")
 	}
 	if !bytes.Contains(out, []byte("104.25.158.178 finland14021.discord.media")) {
-		t.Fatal("содержимое Zapret-блока не должно удаляться")
+		t.Fatal("содержимое чужого блока не должно удаляться")
 	}
 }
 
@@ -330,5 +330,23 @@ func TestParseKeepsRealWorldHosts(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("после Apply+Remove потеряна строка %q", want)
 		}
+	}
+}
+
+func TestApplyFirstOverridesLaterEntryAndIsIdempotent(t *testing.T) {
+	h := Parse([]byte("1.1.1.1 a.example\n"))
+	b := ManagedBlock{ID: "top", Entries: []Entry{{IP: "2.2.2.2", Host: "a.example"}}}
+	if changed, err := h.ApplyFirst(b); err != nil || !changed {
+		t.Fatal(changed, err)
+	}
+	out := string(h.Render())
+	if strings.Index(out, "2.2.2.2") > strings.Index(out, "1.1.1.1") {
+		t.Fatalf("block is not first:\n%s", out)
+	}
+	if changed, _ := h.ApplyFirst(b); changed {
+		t.Fatal("second apply rewrote the file")
+	}
+	if !h.Remove("top") || strings.Contains(string(h.Render()), "2.2.2.2") {
+		t.Fatal("block not removed")
 	}
 }

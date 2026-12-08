@@ -21,7 +21,7 @@ const ipListDesyncPriority = 800
 
 // ipListDesyncFilter — всё, что идёт к адресам из своего списка, кроме того, что
 // уже обрабатывает основной движок: TLS на HTTPS-портах (там работает
-// ipListProvider), DNS и QUIC. Так список работает как ipset в zapret — для игр
+// ipListProvider), DNS и QUIC. Так список работает по адресу назначения — для игр
 // и программ на любых портах, по UDP и TCP, а не только для HTTPS.
 func ipListDesyncFilter(set *iplist.Set) string {
 	dst := set.DestinationFilter()
@@ -43,8 +43,7 @@ type anyOwner struct{}
 func (anyOwner) Owns(string, uint16) bool { return true }
 
 // newIPListProcessor — те же ложные пакеты, что у игрового фильтра в сильном
-// режиме (до 3 первых пакетов соединения, по 6 копий), как
-// --dpi-desync=fake --dpi-desync-any-protocol у zapret для ipset.
+// режиме (до 3 первых пакетов соединения, по 6 копий) для любого протокола.
 func newIPListProcessor() *gamefilter.Processor {
 	return gamefilter.New(gamefilter.Options{Mode: "strong", Protocol: "both", Executables: []string{}}, anyOwner{})
 }

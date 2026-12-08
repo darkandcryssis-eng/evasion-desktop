@@ -41,6 +41,9 @@ type Server struct {
 	NoReply time.Duration
 	// OnStall вызывается для каждого соединения, оборванного по NoReply.
 	OnStall func(host string)
+	// SplitHello, если задан и вернул true для узла Discord, отправляет его
+	// ClientHello двумя записями TLS с границей внутри имени узла.
+	SplitHello func(host string) bool
 	// PAC, если задан, отдаётся по GET /proxy.pac: сценарий автонастройки
 	// прокси, по которому браузер приводит сюда выбранные сайты.
 	PAC    func() string
@@ -65,6 +68,8 @@ type hostStats struct {
 	replied                atomic.Int64
 	up, down               atomic.Int64
 	lastDown               atomic.Int64 // UnixNano последнего входящего блока
+	remote                 string       // адрес последнего соединения с узлом
+	idleDrops              []time.Time  // обрывы «тихих» соединений за последнее время
 }
 
 type hostReport struct {
@@ -131,6 +136,9 @@ func (s *Server) Summary() string {
 			host, st.opened, st.active, st.silent, st.up.Load(), st.down.Load())
 		if last := st.lastDown.Load(); last != 0 && st.active > 0 {
 			fmt.Fprintf(&b, ", тишина %d с", int(now.Sub(time.Unix(0, last)).Seconds()))
+			if st.remote != "" {
+				fmt.Fprintf(&b, ", адрес %s", st.remote)
+			}
 		}
 		b.WriteByte('\n')
 	}
@@ -354,8 +362,10 @@ func (s *Server) handle(ctx context.Context, client net.Conn) {
 	if dial == nil {
 		dial = (&net.Dialer{}).DialContext
 	}
+	own := true
 	target, err := allowedTarget(req.Host)
 	if err != nil {
+		own = false
 		target, err = passthroughTarget(req.Host)
 		if err != nil || s.Passthrough == nil {
 			s.warn("прокси Discord: адрес отклонён", "адрес", req.Host)
@@ -386,7 +396,11 @@ func (s *Server) handle(ctx context.Context, client net.Conn) {
 	s.register(host, client, upstream)
 	defer s.unregister(client)
 	var up, down atomic.Int64
-	stats := s.track(host, func(st *hostStats) { st.opened++; st.active++ })
+	remote := ""
+	if addr, ok := upstream.RemoteAddr().(*net.TCPAddr); ok {
+		remote = addr.IP.String()
+	}
+	stats := s.track(host, func(st *hostStats) { st.opened++; st.active++; st.remote = remote })
 	defer func() {
 		s.track(host, func(st *hostStats) {
 			st.active--
@@ -401,13 +415,15 @@ func (s *Server) handle(ctx context.Context, client net.Conn) {
 
 	var lastUp, connDown, discard atomic.Int64
 	var pending atomic.Int64 // сколько клиент отправил после последнего байта от узла
+	var answers atomic.Int64 // сколько раз узел ответил на отправленное клиентом
 	var finished atomic.Bool // клиент отправил первую запись с данными приложения
 	var flight atomic.Int64  // сколько узел прислал к моменту, когда клиент завершил рукопожатие
-	records := &tlsRecords{done: &finished, down: &down, flight: &flight}
+	var asked atomic.Int64 // сколько клиент отправил к концу своего рукопожатия
+	records := &tlsRecords{done: &finished, down: &down, flight: &flight, up: &up, asked: &asked}
 	if s.NoReply > 0 {
 		watchCtx, stopWatch := context.WithCancel(ctx)
 		defer stopWatch()
-		go s.watch(watchCtx, host, &up, &down, &lastUp, &connDown, &flight, &pending, &finished, func() {
+		go s.watch(watchCtx, host, &up, &down, &lastUp, &connDown, &flight, &pending, &asked, &answers, &finished, func() {
 			_ = upstream.Close()
 			_ = client.Close()
 		})
@@ -425,13 +441,23 @@ func (s *Server) handle(ctx context.Context, client net.Conn) {
 
 	done := make(chan struct{})
 	go func() {
-		_, _ = io.Copy(clientReply{countingWriter{w: upstream, n: &up, total: &stats.up, stamp: &lastUp}, records, &pending}, reader)
+		toUpstream := clientReply{countingWriter{w: upstream, n: &up, total: &stats.up, stamp: &lastUp}, records, &pending}
+		var err error
+		if own && s.SplitHello != nil && s.SplitHello(host) {
+			var hello []byte
+			if hello, err = splitHello(reader, host); err == nil && hello != nil {
+				_, err = toUpstream.Write(hello)
+			}
+		}
+		if err == nil {
+			_, _ = io.Copy(toUpstream, reader)
+		}
 		_ = upstream.Close()
 		_ = client.Close()
 		close(done)
 	}()
 	replies := countingWriter{w: client, n: &down, total: &stats.down, stamp: &stats.lastDown, first: &stats.replied}
-	_, _ = io.Copy(serverReply{countingWriter{w: replies, n: &discard, total: &discard, stamp: &connDown}, &pending, &recordCut{partial: &partial}}, upstream)
+	_, _ = io.Copy(serverReply{countingWriter{w: replies, n: &discard, total: &discard, stamp: &connDown}, &pending, &answers, &recordCut{partial: &partial}}, upstream)
 	_ = upstream.Close()
 	_ = client.Close()
 	<-done
@@ -445,6 +471,8 @@ type tlsRecords struct {
 	done   *atomic.Bool
 	down   *atomic.Int64
 	flight *atomic.Int64
+	up     *atomic.Int64
+	asked  *atomic.Int64
 	header [5]byte
 	have   int
 	skip   int
@@ -469,6 +497,9 @@ func (t *tlsRecords) feed(p []byte) {
 		switch t.header[0] {
 		case 23:
 			t.flight.Store(t.down.Load())
+			if t.up != nil && t.asked != nil {
+				t.asked.Store(t.up.Load())
+			}
 			t.done.Store(true)
 		case 20, 21, 22:
 			t.skip = int(t.header[3])<<8 | int(t.header[4])
@@ -494,11 +525,14 @@ func (c clientReply) Write(p []byte) (int, error) {
 type serverReply struct {
 	countingWriter
 	pending *atomic.Int64
+	answers *atomic.Int64
 	cut     *recordCut
 }
 
 func (r serverReply) Write(p []byte) (int, error) {
-	r.pending.Store(0)
+	if r.pending.Swap(0) > 0 {
+		r.answers.Add(1)
+	}
 	r.cut.feed(p)
 	return r.countingWriter.Write(p)
 }
@@ -569,6 +603,44 @@ func (s *Server) watchCut(ctx context.Context, host string, up, down, lastDown *
 // настроек HTTP/2, пинг) мельче и ответа не требуют.
 const requestBytes = 200
 
+// quietRequestBytes и quietReplyBytes описывают соединение, где клиент после
+// рукопожатия отправил запрос, а узел прислал лишь билеты сеанса и настройки.
+const (
+	quietRequestBytes = 300
+	quietReplyBytes   = 1024
+	quietDropWindow   = 10 * time.Minute
+	quietDropLimit    = 3
+)
+
+// liveSocketAnswers — столько ответов узла отличают живой обмен от билетов
+// сеанса, пришедших после первого запроса.
+const liveSocketAnswers = 3
+
+func liveSocket(host string, answers int64) bool {
+	return answers >= liveSocketAnswers && strings.HasSuffix(strings.ToLower(host), ".discord.media")
+}
+
+// allowQuietDrop ограничивает обрывы таких соединений: так же выглядит и
+// исправное соединение, открытое клиентом про запас.
+func (s *Server) allowQuietDrop(host string) bool {
+	allowed := false
+	s.track(host, func(st *hostStats) {
+		now := time.Now()
+		kept := st.idleDrops[:0]
+		for _, at := range st.idleDrops {
+			if now.Sub(at) < quietDropWindow {
+				kept = append(kept, at)
+			}
+		}
+		st.idleDrops = kept
+		if len(kept) < quietDropLimit {
+			st.idleDrops = append(st.idleDrops, now)
+			allowed = true
+		}
+	})
+	return allowed
+}
+
 // stallChecks — сколько интервалов NoReply соединение наблюдается: начало
 // обмена либо проходит за это время, либо уже не пройдёт.
 const stallChecks = 6
@@ -582,7 +654,7 @@ const stallChecks = 6
 // Живой узел присылает свою часть рукопожатия разом, а на его завершение
 // сразу отвечает билетами сеанса и настройками HTTP/2, поэтому тишина в любой
 // из этих точек означает обмен, замороженный по дороге.
-func (s *Server) watch(ctx context.Context, host string, up, down, lastUp, lastDown, flight, pending *atomic.Int64, finished *atomic.Bool, drop func()) {
+func (s *Server) watch(ctx context.Context, host string, up, down, lastUp, lastDown, flight, pending, asked, answers *atomic.Int64, finished *atomic.Bool, drop func()) {
 	ticker := time.NewTicker(s.NoReply / 2)
 	defer ticker.Stop()
 	for range stallChecks * 2 {
@@ -603,8 +675,18 @@ func (s *Server) watch(ctx context.Context, host string, up, down, lastUp, lastD
 			switch {
 			case got <= flight.Load():
 				reason = "узел молчит после рукопожатия"
+			case liveSocket(host, answers.Load()):
+				// Постоянное соединение голосового узла: клиент шлёт по нему
+				// сообщения, на которые узел и не должен отвечать, а зависшее
+				// клиент замечает сам по пропущенному heartbeat.
+				continue
 			case pending.Load() >= requestBytes:
 				reason = "узел не отвечает на запрос"
+			case sent-asked.Load() >= quietRequestBytes && got-flight.Load() < quietReplyBytes &&
+				time.Since(time.Unix(0, lastDown.Load())) >= 2*s.NoReply && s.allowQuietDrop(host):
+				// Билеты сеанса узел шлёт сам, и они приходят уже после запроса
+				// клиента, поэтому pending обнулён, хотя ответа на запрос нет.
+				reason = "после рукопожатия пришло только служебное начало, ответа на запрос нет"
 			default:
 				continue
 			}

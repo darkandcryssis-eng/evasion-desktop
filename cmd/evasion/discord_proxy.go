@@ -6,17 +6,15 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,88 +22,13 @@ import (
 
 	"github.com/fitting-1c/evasion/internal/core"
 	"github.com/fitting-1c/evasion/internal/discordproxy"
-	"github.com/fitting-1c/evasion/internal/gameproxy"
+	"github.com/fitting-1c/evasion/internal/gamefilter"
 	"github.com/fitting-1c/evasion/internal/netbind"
 	"github.com/fitting-1c/evasion/internal/proxy"
 	"github.com/fitting-1c/evasion/internal/windivert"
-	xproxy "golang.org/x/net/proxy"
 )
 
 const defaultDiscordTunnelListen = "127.0.0.1:17657"
-
-type discordTunnel struct {
-	Listen string
-	worker *gameproxy.Worker
-	ln     net.Listener
-	cancel context.CancelFunc
-	done   chan struct{}
-	err    error
-	once   sync.Once
-}
-
-func startDiscordTunnel(parent context.Context, profile, xray, listen string, logger *slog.Logger) (*discordTunnel, error) {
-	if profile == "" {
-		return nil, errors.New("не задан профиль маршрута Discord")
-	}
-	host, _, err := net.SplitHostPort(listen)
-	if err != nil {
-		return nil, errors.New("некорректный адрес локального прокси Discord")
-	}
-	ip, err := netip.ParseAddr(host)
-	if err != nil || !ip.IsLoopback() {
-		return nil, errors.New("прокси Discord разрешён только на loopback")
-	}
-	if xray == "" {
-		exe, err := os.Executable()
-		if err != nil {
-			return nil, err
-		}
-		xray = filepath.Join(filepath.Dir(exe), "xray.exe")
-	}
-	ctx, cancel := context.WithCancel(parent)
-	worker, err := gameproxy.StartWorker(ctx, profile, xray)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	dialer, err := xproxy.SOCKS5("tcp", worker.Endpoint, nil, xproxy.Direct)
-	if err != nil {
-		worker.Close()
-		cancel()
-		return nil, fmt.Errorf("не удалось настроить локальный канал Discord: %w", err)
-	}
-	contextDialer, ok := dialer.(xproxy.ContextDialer)
-	if !ok {
-		worker.Close()
-		cancel()
-		return nil, errors.New("локальный канал Discord не поддерживает контекст")
-	}
-	ln, err := net.Listen("tcp4", listen)
-	if err != nil {
-		worker.Close()
-		cancel()
-		return nil, fmt.Errorf("не удалось открыть локальный прокси Discord: %w", err)
-	}
-	t := &discordTunnel{Listen: ln.Addr().String(), worker: worker, ln: ln, cancel: cancel, done: make(chan struct{})}
-	server := &discordproxy.Server{Dial: contextDialer.DialContext, Logger: logger, StatsFile: discordProxyStatsPath}
-	go func() {
-		err := server.Serve(ctx, ln)
-		if ctx.Err() == nil {
-			t.err = err
-		}
-		close(t.done)
-	}()
-	go func() {
-		select {
-		case <-worker.Done():
-			logger.Error("резервный маршрут Discord остановился")
-			cancel()
-			_ = ln.Close()
-		case <-ctx.Done():
-		}
-	}()
-	return t, nil
-}
 
 // discordDirectProxy — loopback CONNECT-прокси Discord, чьи исходящие
 // соединения привязаны к физическому адаптеру. Поднимается, когда маршрут по
@@ -152,41 +75,51 @@ func startDiscordDirectProxy(parent context.Context, route netbind.Route, listen
 // Маршрут он не меняет: соединения идут обычным путём под десинк. Нужен он,
 // чтобы журнал показывал, на каком узле застрял клиент, и чтобы соединение без
 // ответа обрывалось сразу — клиент повторяет его уже со следующей стратегией.
-func startDiscordWatchProxy(parent context.Context, listen string, sites bool, logger *slog.Logger) (*discordDirectProxy, error) {
+func startDiscordWatchProxy(parent context.Context, listen string, metaDomains []string, logger *slog.Logger) (*discordDirectProxy, error) {
 	ln, err := net.Listen("tcp4", listen)
 	if err != nil {
 		return nil, fmt.Errorf("не удалось открыть локальный прокси Discord: %w", err)
 	}
 	ctx, cancel := context.WithCancel(parent)
 	p := &discordDirectProxy{Listen: ln.Addr().String(), cancel: cancel, done: make(chan struct{})}
-	dial := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
-	// Узел Discord, который не открывается напрямую ни на одной стратегии,
-	// уходит в туннель WARP; сторонние узлы остаются на прямом пути.
-	reserve := newWARPRoute(defaultStateDir, dial, logger)
-	go reserve.Prewarm(ctx)
-	// Через тот же прокси и тот же туннель идут сайты, которые браузер
-	// приводит сюда по PAC: их соединения замерзали на прямом пути.
-	var siteList *siteReserve
-	passthrough := discordproxy.DialContextFunc(dial)
-	if sites {
-		siteList = newSiteReserve(ctx, reserve, windowsPACSettings{}, p.Listen, logger)
-		passthrough = reserve.Dial
+	dial := discordproxy.DialContextFunc((&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext)
+	picker := newDiscordAddrPicker(netbind.DialContextFunc(dial), logger)
+	picker.path, picker.pin, picker.unpin = discordAddrPath, pinDiscordAddrBlock, unpinDiscordAddrBlock
+	// Через тот же прокси идут домены Instagram и Threads, которые браузер
+	// приводит сюда по сценарию прокси: их соединения замерзали под обходом.
+	passthrough := dial
+	var meta *metaReserve
+	if len(metaDomains) > 0 {
+		meta = newMetaReserve(ctx, defaultStateDir, metaDomains, dial, windowsPACSettings{}, p.Listen, logger)
+		passthrough = meta.Dial
 	}
-	server := &discordproxy.Server{Dial: reserve.Dial, Passthrough: passthrough, NoReply: discordNoReply, Logger: logger, StatsFile: discordProxyStatsPath, OnStall: func(host string) {
+	var server *discordproxy.Server
+	picker.onPick = func() { server.Drop(discordAddrHost) }
+	split := newHelloSplit(logger)
+	server = &discordproxy.Server{Dial: picker.dial, Passthrough: passthrough, NoReply: discordNoReply, Logger: logger, StatsFile: discordProxyStatsPath, SplitHello: split.enabled, OnStall: func(host string) {
+		split.stalled(host)
+		if discordAddrHost(host) {
+			picker.recheck()
+		}
 		if report := discordStallReport.Load(); report != nil {
 			(*report)(host)
 		}
-		reserve.Stall(ctx, host)
 	}}
-	if siteList != nil {
-		server.PAC = siteList.PAC
+	reconnectVoice := func() { server.Drop(isDiscordVoiceHost) }
+	voiceReconnect.Store(&reconnectVoice)
+	context.AfterFunc(ctx, func() { voiceReconnect.CompareAndSwap(&reconnectVoice, nil) })
+	if meta != nil {
+		server.PAC = meta.PAC
 	}
+	picker.restore()
+	pickerDone := make(chan struct{})
+	go func() { picker.run(ctx); close(pickerDone) }()
 	go func() {
 		_ = server.Serve(ctx, ln)
-		if siteList != nil {
-			siteList.Close()
+		if meta != nil {
+			meta.Close()
 		}
-		reserve.Close()
+		<-pickerDone
 		close(p.done)
 	}()
 	return p, nil
@@ -246,14 +179,83 @@ func detectBypassRoute(logger *slog.Logger) netbind.Route {
 		return netbind.Route{}
 	}
 	if !route.Tunnel {
-		logger.Info("маршрут по умолчанию: стороннего VPN нет",
-			"по_умолчанию", route.Default.Name, "физический", route.Physical.Name)
+		// VPN в режиме прокси туннеля не создаёт: маршрут прежний, но программы,
+		// читающие настройки Windows, ходят через него.
+		logProxyVPN(logger, currentProxyVPN(), route.Default.Name)
 		return route
 	}
 	windivert.SetExcludedInterface(route.Default.Index)
 	logger.Warn("обнаружен сторонний VPN: его интерфейс исключён из обхода",
 		"vpn", route.Default.Name, "адаптер", route.Physical.Name)
 	return route
+}
+
+// proxyVPN — сторонний VPN без туннеля: прокси в настройках Windows или, если
+// его там нет, запущенная программа VPN с собственным локальным портом.
+type proxyVPN struct{ proxy, client string }
+
+func currentProxyVPN() proxyVPN {
+	if settings, err := (windowsPACSettings{}).Snapshot(); err == nil {
+		if proxy := foreignProxy(settings); proxy != "" {
+			return proxyVPN{proxy: proxy}
+		}
+	}
+	if clients := gamefilter.SystemImages(vpnClientImages...); len(clients) > 0 {
+		return proxyVPN{client: filepath.Base(clients[0])}
+	}
+	return proxyVPN{}
+}
+
+func logProxyVPN(logger *slog.Logger, v proxyVPN, adapter string) {
+	switch {
+	case v.proxy != "":
+		logger.Warn("маршрут по умолчанию: VPN-туннеля нет, в Windows включён сторонний прокси", "прокси", v.proxy, "по_умолчанию", adapter)
+	case v.client != "":
+		logger.Warn("маршрут по умолчанию: VPN-туннеля нет, запущен VPN-клиент", "клиент", v.client, "по_умолчанию", adapter)
+	default:
+		logger.Info("маршрут по умолчанию: стороннего VPN нет", "по_умолчанию", adapter)
+	}
+}
+
+// watchProxyVPN пишет в журнал, когда VPN в режиме прокси включили или
+// выключили при работающем обходе. Смена подтверждается второй проверкой:
+// клиент меняет настройки в несколько шагов.
+func watchProxyVPN(ctx context.Context, detect func() proxyVPN, interval time.Duration, changed func(proxyVPN)) {
+	current, candidate, streak := detect(), proxyVPN{}, 0
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		now := detect()
+		switch {
+		case now == current:
+			streak = 0
+		case streak > 0 && now == candidate:
+			current, streak = now, 0
+			changed(now)
+		default:
+			candidate, streak = now, 1
+		}
+	}
+}
+
+// vpnClientImages — программы VPN, работающие через локальный прокси без туннеля.
+var vpnClientImages = []string{"Happ.exe", "v2rayN.exe", "nekoray.exe", "nekobox.exe", "Hiddify.exe", "xray.exe", "sing-box.exe", "mihomo.exe"}
+
+// foreignProxy возвращает сторонний прокси из настроек Windows (адрес или
+// сценарий) или пустую строку. Собственные сценарии Evasion не считаются.
+func foreignProxy(s internetSettings) string {
+	if s.ProxyEnable != 0 && s.ProxyServer != "" {
+		return s.ProxyServer
+	}
+	if s.AutoConfigURL != "" && !(strings.HasPrefix(s.AutoConfigURL, "http://127.0.0.1:") && strings.Contains(s.AutoConfigURL, "/proxy.pac")) {
+		return s.AutoConfigURL
+	}
+	return ""
 }
 
 // discordSelfCheckHosts — узлы, без которых клиент Discord не проходит запуск.
@@ -293,6 +295,9 @@ func startDiscordSelfCheck(ctx context.Context, route netbind.Route, logger *slo
 			logger.Info("самопроверка Discord: большая загрузка", "маршрут", path.name, "итог", download)
 			// Подбор стратегии по срывам уместен только там, где проверка идёт
 			// под обходом; через VPN срыв к стратегиям отношения не имеет.
+			if !downloaded {
+				logger.Warn("самопроверка Discord: контроль сети Cloudflare", "маршрут", path.name, "итог", discordControlCheck(ctx, path.dial))
+			}
 			discordUpdateSelfCheck(ctx, path.name, path.dial, !route.Tunnel, downloaded, logger)
 		}
 		if !route.Tunnel {
@@ -409,6 +414,88 @@ func discordDownloadCheck(ctx context.Context, dial netbind.DialContextFunc) (st
 		return fmt.Sprintf("страница ok (%d байт); скрипт ОБОРВАН на %d байт за %d мс: %v", pageBytes, assetBytes, time.Since(start).Milliseconds(), err), false
 	}
 	return fmt.Sprintf("страница ok (%d байт); скрипт ok (%d байт за %d мс)", pageBytes, assetBytes, time.Since(start).Milliseconds()), true
+}
+
+const (
+	discordControlHost  = "speed.cloudflare.com"
+	discordControlBytes = 128 << 10
+)
+
+// discordControlFetch качает discordControlBytes с контрольного узла
+// Cloudflare. addrHost — чей адрес набирается: сам контрольный узел или узел
+// Discord (то же имя, но адрес Discord). Возвращает число полученных байт тела.
+func discordControlFetch(ctx context.Context, dial netbind.DialContextFunc, addrHost string) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	transport := &http.Transport{
+		Proxy:              nil,
+		DisableCompression: true,
+		DisableKeepAlives:  true,
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return dial(ctx, "tcp4", net.JoinHostPort(addrHost, "443"))
+		},
+	}
+	defer transport.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		"https://"+discordControlHost+"/__down?bytes="+strconv.Itoa(discordControlBytes), nil)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := (&http.Client{Transport: transport}).Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	n, err := io.Copy(io.Discard, io.LimitReader(resp.Body, discordControlBytes))
+	if err == nil && resp.StatusCode != http.StatusOK {
+		err = fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return n, err
+}
+
+// discordControlFrozen — загрузка не дошла по тайм-ауту: данные перестали
+// идти. Отказ сервера (чужое имя на адресе, код HTTP) заморозкой не считается.
+func discordControlFrozen(n int64, err error) bool {
+	if err == nil || n >= discordControlBytes {
+		return false
+	}
+	var netErr net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) && netErr.Timeout()
+}
+
+// discordControlVerdict объясняет, что именно режет провайдер, по двум
+// загрузкам: с постороннего узла Cloudflare и с адреса Discord под посторонним
+// именем. Имён Discord в них нет, поэтому они показывают сеть как есть.
+func discordControlVerdict(siteBytes int64, siteErr error, addrBytes int64, addrErr error) string {
+	part := func(n int64, err error) string {
+		switch {
+		case err == nil:
+			return fmt.Sprintf("ok (%d байт)", n)
+		case discordControlFrozen(n, err):
+			return fmt.Sprintf("заморожено на %d байт", n)
+		}
+		return fmt.Sprintf("сервер ответил отказом (%v)", err)
+	}
+	siteFrozen, addrFrozen := discordControlFrozen(siteBytes, siteErr), discordControlFrozen(addrBytes, addrErr)
+	verdict := "по адресу провайдер не режет: Discord он узнаёт по имени узла, помогает только подбор стратегии"
+	switch {
+	case addrFrozen && siteFrozen:
+		verdict = "провайдер замораживает сеть Cloudflare по адресам, включая адреса Discord: локальный обход здесь бессилен, нужен внешний VPN"
+	case addrFrozen:
+		verdict = "провайдер замораживает адреса Discord независимо от имени узла: локальный обход здесь бессилен, нужен внешний VPN"
+	case addrErr != nil:
+		verdict = "адрес Discord постороннее имя не обслуживает, проверка по адресу не удалась"
+	case siteFrozen:
+		verdict = "адреса Discord провайдер не режет (посторонний узел Cloudflare заморожен по своему адресу): Discord он узнаёт по имени узла, помогает только подбор стратегии"
+	}
+	return fmt.Sprintf("посторонний узел Cloudflare: %s; адрес Discord с посторонним именем: %s; вывод: %s",
+		part(siteBytes, siteErr), part(addrBytes, addrErr), verdict)
+}
+
+func discordControlCheck(ctx context.Context, dial netbind.DialContextFunc) string {
+	siteBytes, siteErr := discordControlFetch(ctx, dial, discordControlHost)
+	addrBytes, addrErr := discordControlFetch(ctx, dial, "discord.com")
+	return discordControlVerdict(siteBytes, siteErr, addrBytes, addrErr)
 }
 
 const (
@@ -624,46 +711,4 @@ func discordSelfCheck(ctx context.Context, dial netbind.DialContextFunc, host st
 		return fmt.Sprintf("%s; WebSocket ОТКАЗ: HTTP %d", result, response.StatusCode)
 	}
 	return result + "; WebSocket ok"
-}
-
-func (t *discordTunnel) Close() {
-	t.once.Do(func() {
-		t.cancel()
-		_ = t.ln.Close()
-		t.worker.Close()
-		<-t.done
-	})
-}
-
-func discordProxyCommand(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("discord-proxy", flag.ContinueOnError)
-	profile := fs.String("profile", "", "зашифрованный профиль VLESS")
-	xray := fs.String("xray", "", "путь к xray.exe")
-	listen := fs.String("listen", "127.0.0.1:0", "адрес loopback HTTP CONNECT-прокси")
-	jsonOut := fs.Bool("json", false, "машинно-читаемый вывод")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	logger := newLogger(os.Stderr, *jsonOut)
-	t, err := startDiscordTunnel(ctx, *profile, *xray, *listen, logger)
-	if err != nil {
-		return err
-	}
-	defer t.Close()
-	if *jsonOut {
-		if err = json.NewEncoder(os.Stdout).Encode(map[string]string{"listen": t.Listen}); err != nil {
-			return err
-		}
-	} else {
-		fmt.Fprintln(os.Stdout, t.Listen)
-	}
-	select {
-	case <-ctx.Done():
-		return nil
-	case <-t.done:
-		if t.err != nil {
-			return t.err
-		}
-		return errors.New("резервный маршрут Discord остановился")
-	}
 }

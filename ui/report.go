@@ -390,6 +390,46 @@ func (a *App) ExportDiagnosticReport() (string, error) {
 	return path, nil
 }
 
+// SaveLogReport сохраняет журнал подключения текстовым файлом туда, куда
+// укажет пользователь. Пустой путь без ошибки — диалог закрыт без выбора.
+func (a *App) SaveLogReport() (string, error) {
+	path, err := wr.SaveFileDialog(a.ctx, wr.SaveDialogOptions{Title: "Сохранить журнал подключения", DefaultFilename: "Evasion-log-" + time.Now().Format("20060102-150405") + ".txt", Filters: []wr.FileFilter{{DisplayName: "Текст", Pattern: "*.txt"}}, CanCreateDirectories: true})
+	if err != nil || path == "" {
+		return "", err
+	}
+	if filepath.Ext(path) == "" {
+		path += ".txt"
+	}
+	if err := os.WriteFile(path, []byte(logReportText(appVersion, time.Now(), a.engine.logHistory())), 0o644); err != nil {
+		return "", fmt.Errorf("не удалось сохранить журнал: %w", err)
+	}
+	return path, nil
+}
+
+// CopyLogReport кладёт журнал подключения в буфер обмена и возвращает число
+// событий в нём.
+func (a *App) CopyLogReport() (int, error) {
+	lines := a.engine.logHistory()
+	if err := wr.ClipboardSetText(a.ctx, logReportText(appVersion, time.Now(), lines)); err != nil {
+		return 0, fmt.Errorf("не удалось скопировать журнал: %w", err)
+	}
+	return len(lines), nil
+}
+
+func logReportText(version string, now time.Time, lines []LogLine) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Evasion %s, журнал подключения\r\nСохранён: %s\r\nСобытий: %d\r\n\r\n", version, now.Format("2006-01-02 15:04:05"), len(lines))
+	for _, l := range lines {
+		at := l.At
+		if t, err := time.Parse(time.RFC3339Nano, l.At); err == nil {
+			at = t.Local().Format("15:04:05")
+		}
+		b.WriteString(strings.TrimSpace(at + " " + l.Level + " " + l.Msg + " " + l.Attrs))
+		b.WriteString("\r\n")
+	}
+	return b.String()
+}
+
 // collectSafeReport собирает отчёт без секретов из текущего состояния, ничего
 // не проверяя заново. Его же получают разработчики при автоотправке.
 func (a *App) collectSafeReport() safeReport {

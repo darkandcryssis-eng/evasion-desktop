@@ -161,3 +161,31 @@ func TestAlbionWARPProfilesStartFromSaved(t *testing.T) {
 		t.Fatalf("профили повторяются: %v", seen)
 	}
 }
+
+// Молчание сервера считается по пакетам клиента и снимается ответом сервера.
+func TestAlbionLinkCountsServerSilence(t *testing.T) {
+	server := albionEcho(t)
+	link := newAlbionLink(&fakeAlbionTunnel{dead: true})
+	defer link.close()
+	if d, n := link.silence(); d != 0 || n != 0 {
+		t.Fatalf("без пакетов клиента молчания нет: %v %d", d, n)
+	}
+	c, err := link.ListenUDP(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		_, _ = c.WriteTo([]byte("x"), server)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if d, n := link.silence(); d <= 0 || n != 3 {
+		t.Fatalf("ожидалось молчание на 3 пакета: %v %d", d, n)
+	}
+	link.swap(&fakeAlbionTunnel{})
+	if _, err := albionRead(t, c, 2*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if d, n := link.silence(); d != 0 || n != 0 {
+		t.Fatalf("ответ сервера должен снять молчание: %v %d", d, n)
+	}
+}

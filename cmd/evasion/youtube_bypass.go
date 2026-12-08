@@ -13,6 +13,9 @@ import (
 	"github.com/fitting-1c/evasion/internal/youtubeproxy"
 )
 
+// defaultYouTubeTunnelListen — loopback-прокси YouTube мимо стороннего VPN.
+const defaultYouTubeTunnelListen = "127.0.0.1:17658"
+
 // youtubeBypass — локальный прокси YouTube на случай стороннего VPN. Браузер
 // получает его через PAC только для узлов YouTube. Основной путь — мимо VPN,
 // через физический адаптер и под обход: так видео идёт на полной скорости

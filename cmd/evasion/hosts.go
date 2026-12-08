@@ -560,7 +560,7 @@ func selectHealthyTransportFallbackFrom(ctx context.Context, f config.TransportF
 			}
 			// Ни один запасной адрес не ответил, а настоящий (через обычное
 			// разрешение имени) отвечает — закреплять домен в hosts за мёртвым
-			// адресом хуже, чем не трогать его: так он и работает у zapret.
+			// адресом хуже, чем не трогать его.
 			if !ok[n] && direct != nil {
 				if ip, err := direct(ctx, entry.Domains[0]); err == nil && probe(ctx, ip, entry.Domains[0]) == nil {
 					chosen, ok[n] = "", true
@@ -732,13 +732,6 @@ func startTransportFallbackMonitor(ctx context.Context, f, current config.Transp
 				return
 			}
 			warnUnavailableTransportFallback(unavailable, logger)
-			// Обход уже работает, а сервис не отвечает ни по запасным, ни по
-			// настоящим адресам — заблокированы сами адреса. Такой сервис сразу
-			// уходит в туннель WARP (резерв сайтов), не дожидаясь, пока ротация
-			// переберёт все способы.
-			for _, entry := range unavailable {
-				go forceSites(entry.Domains, "сервис не отвечает ни по одному адресу")
-			}
 			rememberTransportDirect(f, next, unavailable, time.Now())
 			if sameTransportFallbackSelection(current, next) {
 				pending = nil

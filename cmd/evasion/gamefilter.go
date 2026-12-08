@@ -127,7 +127,7 @@ func (g *gameRuntime) save() {
 
 // Game ports and new TLS connections are captured at a separate priority.
 // Strategies are selected only for verified game-owned sockets.
-func runGamesOnly(ctx context.Context, o gamefilter.Options, adaptive bool, logger *slog.Logger, jsonOut bool, socksEndpoint ...string) error {
+func runGamesOnly(ctx context.Context, o gamefilter.Options, adaptive bool, logger *slog.Logger, jsonOut bool) error {
 	// Keep a non-capturing handle throughout idle periods and filter replacement.
 	driver, err := windivert.Open("false")
 	if err != nil {
@@ -145,9 +145,6 @@ func runGamesOnly(ctx context.Context, o gamefilter.Options, adaptive bool, logg
 	p.Standalone = true
 	p.Adaptive = adaptive
 	p.TLSHandled = o.TCP()
-	if len(socksEndpoint) > 0 && socksEndpoint[0] != "" {
-		return runGameSOCKS(ctx, o, p, owners, socksEndpoint[0], jsonOut)
-	}
 	flows := flow.NewTable(8192, 5*time.Minute, intercept.TLSHelloDetector)
 	g := &gameRuntime{owners: owners, processor: p}
 	var handle *windivert.Handle

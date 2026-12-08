@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -90,6 +91,13 @@ const (
 	// interceptSegments — сегменты, по которым движок что-то решает: с данными
 	// или с флагами жизненного цикла потока.
 	interceptSegments = "(tcp.PayloadLength > 0 or tcp.Syn or tcp.Fin or tcp.Rst)"
+	// localDestinations — адресаты, которые за провайдера не выходят.
+	localDestinations = "(loopback" +
+		" or (ip.DstAddr >= 127.0.0.0 and ip.DstAddr <= 127.255.255.255)" +
+		" or (ip.DstAddr >= 10.0.0.0 and ip.DstAddr <= 10.255.255.255)" +
+		" or (ip.DstAddr >= 172.16.0.0 and ip.DstAddr <= 172.31.255.255)" +
+		" or (ip.DstAddr >= 192.168.0.0 and ip.DstAddr <= 192.168.255.255)" +
+		" or (ip.DstAddr >= 169.254.0.0 and ip.DstAddr <= 169.254.255.255))"
 	// rtcRedirectTarget — живой порт, на который уводятся душимые RTC-порты.
 	// 8443 выбран, потому что на нём голос discord.media стабилен, а входящего
 	// чужого трафика на нём почти нет (в отличие от 443) — фильтр входящих узкий.
@@ -97,6 +105,8 @@ const (
 	// flowCapacity — ёмкость таблицы потоков; при переполнении новые потоки идут
 	// прозрачно, без вытеснения (4.4).
 	flowCapacity = 4096
+	// engineHangExitCode — код выхода при срабатывании сторожа зависания.
+	engineHangExitCode = 75
 	// flowTTL — срок жизни записи потока без обновления.
 	flowTTL = 2 * time.Minute
 	// ksInterval, ksFailThreshold — период и порог killswitch: столько подряд
@@ -111,11 +121,14 @@ var (
 	// interceptFilter — фильтр WinDivert: исходящие TCP к HTTPS-портам и не наши
 	// собственные инъекции. Узкий фильтр оставляет движку только начало TLS-
 	// соединений; "not impostor" исключает повторный перехват своих инъекций.
-	interceptFilter = "outbound and tcp and " + interceptPorts + " and " + interceptSegments + " and not impostor"
+	// Локальные адресаты (петля, домашняя сеть, link-local) отсекает сам
+	// драйвер: сервисов из списка там нет, движку эти пакеты не нужны.
+	interceptFilter = "outbound and tcp and " + interceptPorts + " and " + interceptSegments +
+		" and not impostor and not " + localDestinations
 	// interceptFilterRedirect расширяет фильтр входящими с живого порта 8443:
 	// rtcredirect восстанавливает им исходный порт назначения. Чистые ACK не
 	// отсекаются, поскольку декоратору нужно переписать каждый исходящий сегмент.
-	interceptFilterRedirect = "((outbound and tcp and " + interceptPorts +
+	interceptFilterRedirect = "((outbound and tcp and " + interceptPorts + " and not " + localDestinations +
 		") or (inbound and tcp and tcp.SrcPort == 8443)) and not impostor"
 	inboundObserveFilter = "inbound and tcp and ((tcp.Syn and tcp.Ack) or tcp.Rst) and " +
 		makePortPredicate("tcp.SrcPort", interceptPortList)
@@ -263,18 +276,20 @@ func buildInterceptProvider(cfg *config.Config, radius *config.DomainSet, groupN
 }
 
 type interceptOptions struct {
-	ctx                                         context.Context
-	cfg                                         *config.Config
-	domainSet                                   *config.DomainSet
-	groupNames                                  []string
-	logger                                      *slog.Logger
-	jsonOut, auto, search                       bool
-	voice                                       voiceMode
-	redirect                                    bool
-	ytStartProfile, discordProfile              string
-	youtubeProfile, telegramProfile, ipListPath string
-	siteReserve                                 bool
-	albionRoute                                 bool
+	ctx                        context.Context
+	cfg                        *config.Config
+	domainSet                  *config.DomainSet
+	groupNames                 []string
+	logger                     *slog.Logger
+	jsonOut, auto, search      bool
+	voice                      voiceMode
+	redirect                   bool
+	ytStartProfile, ipListPath string
+	albionRoute                bool
+	discordVoiceWARP           bool
+	// discordOff — Discord выключен в интерфейсе: ни прокси, ни проверок, ни
+	// десинка его голоса.
+	discordOff bool
 }
 
 // runIntercept запускает системный перехват этапа 1 через WinDivert.
@@ -291,8 +306,7 @@ type interceptOptions struct {
 func runIntercept(opts interceptOptions) error {
 	ctx, cfg, domainSet, groupNames, logger := opts.ctx, opts.cfg, opts.domainSet, opts.groupNames, opts.logger
 	jsonOut, auto, search, voice, redirect := opts.jsonOut, opts.auto, opts.search, opts.voice, opts.redirect
-	ytStartProfile, discordProfile := opts.ytStartProfile, opts.discordProfile
-	youtubeProfile, telegramProfile, ipListPath := opts.youtubeProfile, opts.telegramProfile, opts.ipListPath
+	ytStartProfile, ipListPath := opts.ytStartProfile, opts.ipListPath
 	if !auto {
 		domainSet, _ = prepareYouTubeAuto(cfg, domainSet, groupNames)
 	}
@@ -322,23 +336,21 @@ func runIntercept(opts interceptOptions) error {
 	}
 
 	discordListen := ""
-	if discordProfile != "" {
-		dt, err := startDiscordTunnel(ctx, discordProfile, "", defaultDiscordTunnelListen, logger)
-		if err != nil {
-			logger.Error("резервный маршрут Discord недоступен; основной обход продолжает работать", "err", err)
-		} else {
-			discordListen = dt.Listen
-			defer dt.Close()
-			logger.Info("резервный маршрут Discord готов", "listen", discordListen)
-		}
-	}
 	discordForce := false
 	route := detectBypassRoute(logger)
+	if !route.Tunnel && runtime.GOOS == "windows" {
+		go watchProxyVPN(ctx, currentProxyVPN, vpnWatchInterval, func(v proxyVPN) { logProxyVPN(logger, v, route.Default.Name) })
+	}
 	if clearStaleSitePAC(windowsPACSettings{}, defaultDiscordTunnelListen) {
 		logger.Info("резерв сайтов: снят сценарий прокси, оставшийся от прошлого запуска")
 	}
-	startDiscordSelfCheck(ctx, route, logger)
-	if route.Tunnel && discordListen == "" {
+	if opts.discordOff {
+		voice = voiceMode{}
+		logger.Info("Discord выключен в списке сервисов: его трафик не трогается")
+	} else {
+		startDiscordSelfCheck(ctx, route, logger)
+	}
+	if !opts.discordOff && route.Tunnel && discordListen == "" {
 		dp, err := startDiscordDirectProxy(ctx, route, defaultDiscordTunnelListen, logger)
 		if err != nil {
 			logger.Error("прямой маршрут Discord мимо VPN недоступен", "err", err)
@@ -348,8 +360,8 @@ func runIntercept(opts interceptOptions) error {
 			logger.Info("Discord идёт через VPN; прямой путь — резерв на случай отказа VPN", "listen", discordListen, "адаптер", route.Physical.Name)
 		}
 	}
-	if !route.Tunnel && discordListen == "" {
-		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, opts.siteReserve, logger)
+	if !opts.discordOff && !route.Tunnel && discordListen == "" {
+		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, metaReserveDomains(cfg.Groups, groupNames), logger)
 		if err != nil {
 			logger.Warn("локальный прокси Discord не поднят, клиент идёт без него", "err", err)
 		} else {
@@ -358,16 +370,13 @@ func runIntercept(opts interceptOptions) error {
 			logger.Info("Discord идёт через локальный прокси под обход: соединения без ответа обрываются для повтора", "listen", discordListen)
 		}
 	}
-	if telegramProfile != "" {
-		tt, err := startTelegramTunnel(ctx, telegramProfile, "", defaultTelegramTunnelListen)
-		if err != nil {
-			logger.Error("резервный маршрут Telegram недоступен; прямые WS-каналы продолжают работать", "err", err)
-		} else {
-			defer tt.Close()
-			logger.Info("резервный маршрут Telegram готов", "listen", tt.Listen)
-		}
+	// При стороннем VPN голос идёт через него; в режиме наблюдения трафик не
+	// меняется.
+	if opts.discordVoiceWARP && !route.Tunnel && !cfg.Observe {
+		voiceCtx, stopVoiceWARP := context.WithCancel(ctx)
+		wait := startDiscordVoiceWARP(voiceCtx, defaultStateDir, logger)
+		defer func() { stopVoiceWARP(); wait() }()
 	}
-
 	// Автопилот v2 — отдельный путь сборки: подбор идёт на выделенных
 	// соединениях песочницы (5.2), отбор ведёт контур управления.
 	// Режим сканера голоса (voice.probe) тоже идёт через автопилот: Discord
@@ -403,18 +412,16 @@ func runIntercept(opts interceptOptions) error {
 		rotationProvider = &multi
 		rotationProvider.SetOnExhausted(func(group string) {
 			logger.Warn("все стратегии группы сорвались", "группа", group)
-			// Сервис не пробивается ни одним способом — вероятно, заблокированы
-			// сами адреса. Его домены уходят в туннель WARP через сценарий прокси.
-			// Discord и YouTube ведут свои резервы.
-			if !strings.HasPrefix(group, "discord") && group != "video" {
-				go forceSites(cfg.Groups[group], "ни один способ обхода не сработал")
-			}
 		})
 		rotationProvider.SetOnAdvance(func(group, sni string, from, to core.StrategyID) {
 			logger.Info("ротация: смена стратегии после срыва", "группа", group, "sni", sni, "было", from, "стало", to)
 			// Срыв может быть не в стратегии, а в заблокированном адресе:
 			// запасные адреса перепроверяются сразу, а не по расписанию.
+			if metaTunneled(sni) {
+				return
+			}
 			nudgeTransportFallback(sni)
+			reportMetaStall(sni)
 		})
 	}
 
@@ -562,11 +569,19 @@ func runIntercept(opts interceptOptions) error {
 		Exec:                  packetexec.New(),
 		Parse:                 intercept.TLSHelloParser,
 		Logger:                logger,
+		// Цикл застрял на пакете: перехваченный HTTPS стоит в очереди
+		// драйвера. Снимаем перехват сразу и выходим — оболочка поднимет
+		// движок заново.
+		OnHang: func(stuck time.Duration) {
+			logger.Error("движок завис на обработке пакета: перехват снят, движок перезапускается", "завис", stuck.Round(time.Millisecond))
+			_ = handle.Close()
+			os.Exit(engineHangExitCode)
+		},
 		OnStall: func(sni string, desynced bool) {
 			if desynced {
 				diag.stall(sni)
+				reportMetaStall(sni)
 			}
-			reportSiteStall(sni, desynced)
 		},
 		// Трекер SNI, хук QUIC-only и детектор дёрганья голоса — все слушают
 		// один поток ClientHello.
@@ -603,40 +618,15 @@ func runIntercept(opts interceptOptions) error {
 		monitor := newYouTubeRecovery(youtube, cfg, defaultStateDir)
 		monitor.log = logger
 		monitor.paused = engine.Transparent
+		if !route.Tunnel {
+			monitor.imagePin = newYouTubeImagePin(youtube, logger)
+		}
 		// Провайдер не отдаёт адреса YouTube через свой DNS — подменяем ответы
 		// адресами из DNS-over-HTTPS (включается только при такой поломке).
 		dnsFix := &youtubeDNSFix{ctx: ctx, logger: logger}
 		defer dnsFix.close()
 		monitor.onDNSBlocked = dnsFix.enable
-		monitor.onExhausted = func() {
-			go forceSites(youtubetune.Domains, "ни один способ обхода YouTube не сработал")
-		}
-		if youtubeProfile != "" {
-			yt, err := startYouTubeTunnel(ctx, youtubeProfile, "", defaultYouTubeTunnelListen, defaultStateDir, true, false, logger)
-			if err != nil {
-				logger.Error("автоматический VLESS-резерв YouTube недоступен; прямой обход продолжает работать", "err", err)
-			} else {
-				youtubeListen = yt.Listen
-				monitor.tunnelMeasure = func(ctx context.Context, short bool) []youtubeCheck {
-					checks := yt.Measure(ctx, short)
-					if !youtubeHealthy(checks) {
-						logger.Warn("YouTube: VLESS-резерв не прошёл проверку сайта, превью и видеосети; переключение отменено", "checks", checks)
-					}
-					return checks
-				}
-				monitor.route = func(enabled bool) {
-					yt.Router.SetTunnel(enabled)
-					if enabled {
-						logger.Warn("YouTube: прямой обход нестабилен, новые соединения идут через VLESS")
-					} else {
-						logger.Info("YouTube: прямой обход восстановлен, VLESS-резерв отключён")
-					}
-				}
-				defer yt.Close()
-				logger.Info("автоматический VLESS-резерв YouTube готов", "listen", youtubeListen)
-			}
-		}
-		if youtubeProfile == "" && route.Tunnel {
+		if route.Tunnel {
 			// Сторонний VPN: проверки и сам YouTube идут мимо туннеля, под
 			// обход; VPN остаётся запасным путём.
 			youtube.dial = netbind.Dialer(route.Physical.Index)
@@ -1026,7 +1016,6 @@ func runInterceptAuto(ctx context.Context, cfg *config.Config, domainSet *config
 		Exec:                  packetexec.New(),
 		Parse:                 intercept.TLSHelloParser,
 		Logger:                logger,
-		OnStall:               reportSiteStall,
 		OnClientHello:         composeHooks(sniTrack.Observe, quicClientHelloHook(quicTracker)),
 		// Пассивный сигнал срыва (5.10): повтор ClientHello на живом трафике —
 		// бесплатный признак, что стратегия на этой цели загибается. Вешается

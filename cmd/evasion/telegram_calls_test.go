@@ -364,7 +364,7 @@ func TestTelegramCallEngineDTLSAndAdaptiveRotation(t *testing.T) {
 	curTime := eng.now()
 	eng.now = func() time.Time { return curTime }
 	siblingPkt := buildUDPPacketIPv4(t, "149.154.167.50", 53200, 1400, stunPayload(0x0001, 20))
-	for i := 0; i < telegramCallWARPTrigger; i++ {
+	for i := 0; i < telegramCallUnansweredTrigger; i++ {
 		if _, ok := eng.BuildDecoys(siblingPkt); !ok {
 			t.Fatalf("sibling probe %d should match", i)
 		}
@@ -379,7 +379,7 @@ func TestTelegramCallEngineDTLSAndAdaptiveRotation(t *testing.T) {
 	// allocation remains suppressed.
 	curTime = curTime.Add(tgCallRecentReplyWindow + time.Second)
 	sameSocketSibling := buildUDPPacketIPv4(t, "149.154.167.51", 53000, 1400, stunPayload(0x0001, 20))
-	for i := 0; i < telegramCallWARPTrigger; i++ {
+	for i := 0; i < telegramCallUnansweredTrigger; i++ {
 		if _, ok := eng.BuildDecoys(sameSocketSibling); !ok {
 			t.Fatalf("same-socket sibling %d should match", i)
 		}
@@ -403,20 +403,20 @@ func TestTelegramCallEngineDTLSAndAdaptiveRotation(t *testing.T) {
 	}
 
 	// Same srcPort + peer on a different local IP must start fresh strategy state
-	// and trigger FlowUnanswered after telegramCallWARPTrigger unanswered packets.
+	// and trigger FlowUnanswered after telegramCallUnansweredTrigger unanswered packets.
 	otherLocal := buildUDPPacketIPv4(t, "149.154.167.50", 53000, 1400, stunPayload(0x0003, 48))
 	copy(otherLocal.Data[12:16], net.ParseIP("192.168.1.99").To4())
 	if d, err := packet.Dissect(otherLocal.Data); err != nil || !d.RecomputeChecksums(otherLocal.Data) {
 		t.Fatalf("recompute checksum failed: %v", err)
 	}
-	for i := 1; i <= telegramCallWARPTrigger; i++ {
+	for i := 1; i <= telegramCallUnansweredTrigger; i++ {
 		if _, ok := eng.BuildDecoys(otherLocal); !ok {
 			t.Fatalf("other local IP STUN %d should match", i)
 		}
 		if i == 1 && eng.Stats().Strategy != "ttl-sweep-quic" {
 			t.Fatalf("new local IP must start at stage 0 (ttl-sweep-quic), got %q", eng.Stats().Strategy)
 		}
-		if i < telegramCallWARPTrigger && eng.Stats().FlowUnanswered {
+		if i < telegramCallUnansweredTrigger && eng.Stats().FlowUnanswered {
 			t.Fatalf("FlowUnanswered triggered early on packet %d", i)
 		}
 	}
