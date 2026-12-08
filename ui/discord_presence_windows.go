@@ -15,6 +15,9 @@ import (
 // discordPipe — клиентский конец канала \\.\pipe\discord-ipc-N. Канал открыт
 // с FILE_FLAG_OVERLAPPED: каждая операция ждёт не дольше дедлайна и
 // отменяется через CancelIoEx, поэтому зависший Discord не блокирует выход.
+// SECURITY_IDENTIFICATION: сервер канала (чужой процесс под этим именем) не
+// может выполнять действия от имени Evasion, запущенного с правами
+// администратора.
 type discordPipe struct {
 	mu       sync.Mutex
 	h        windows.Handle
@@ -28,7 +31,7 @@ func dialDiscordIPC() (discordIPCConn, error) {
 		if err != nil {
 			return nil, err
 		}
-		h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OVERLAPPED, 0)
+		h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OVERLAPPED|windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION, 0)
 		if err == nil {
 			return &discordPipe{h: h}, nil
 		}
