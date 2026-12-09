@@ -203,6 +203,7 @@ func runCommand(ctx context.Context, args []string) error {
 		logger.Info("пресеты фейка: своего файла нет, работают встроенные", "файл", fakePresetsFile)
 	}
 	go logFakeVariation(ctx, logger)
+	go logHealth(ctx, logger, healthFirst, healthEvery)
 
 	voice, err := parseVoiceMode(*voiceFlag)
 	if err != nil {

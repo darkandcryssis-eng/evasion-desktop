@@ -111,14 +111,14 @@ func OpenMasque(ctx context.Context, opts MasqueOptions) (*Tunnel, error) {
 		return nil, err
 	}
 	link := newMasqueLink(dev, dial, first, logger)
-	return &Tunnel{
+	return opened(&Tunnel{
 		stack:    stack,
 		logger:   logger,
 		endpoint: endpoint,
 		ipv4:     opts.Account.IPv4,
 		ipv6:     opts.Account.IPv6,
 		masque:   link,
-	}, nil
+	}), nil
 }
 
 // masqueSession — одно подключение QUIC с потоком CONNECT-IP.

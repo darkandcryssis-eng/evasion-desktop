@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/config"
@@ -48,10 +49,17 @@ const warpReserveBatch = 8
 // на регистрацию не влияет, поэтому перебор профилей при ней бесполезен.
 var errWARPRegister = errors.New("регистрация")
 
+var warpAccountLocks sync.Map
+
 // warpAccountFor возвращает учётную запись WARP из файла. Если её нет, берёт
 // устройство из запаса, потом регистрирует новое, а если Cloudflare не
 // регистрирует — берёт файл WireGuard владельца. Запись сохраняется.
 func warpAccountFor(ctx context.Context, path, stateFile string, logger *slog.Logger) (*warp.Account, error) {
+	// Заготовка и туннель могут взять устройство одновременно: без замка
+	// зарегистрировались бы два, и файл достался бы не тому, что в туннеле.
+	lock, _ := warpAccountLocks.LoadOrStore(path, &sync.Mutex{})
+	lock.(*sync.Mutex).Lock()
+	defer lock.(*sync.Mutex).Unlock()
 	acc, err := loadWARPAccount(path)
 	if err != nil {
 		if spare, ok := takeWARPPoolAccount(filepath.Dir(path)); ok {

@@ -41,6 +41,10 @@ var freshStateKeep = map[string]bool{
 	"warp-pool":             true,
 	"warp-import.conf":      true,
 	"warp-import.conf.used": true,
+	// Токен команды Cloudflare Zero Trust, по которому регистрируются
+	// устройства, не зависящие от бесплатного WARP.
+	"warp-team-token.txt":      true,
+	"warp-team-token.txt.used": true,
 	// Устройства MASQUE (запасной транспорт WARP) и отметка, что он работает.
 	"warp-albion-masque.json":          true,
 	"warp-discord-voice-masque.json":   true,

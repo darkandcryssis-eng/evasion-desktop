@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.zx2c4.com/wireguard/conn"
@@ -58,6 +59,18 @@ type Tunnel struct {
 	ipv6     netip.Addr
 	// masque — связь MASQUE вместо WireGuard-устройства (device тогда nil).
 	masque *masqueLink
+	closed atomic.Bool
+}
+
+// live — сколько туннелей открыто и ещё не закрыто.
+var live atomic.Int64
+
+// Live возвращает число открытых туннелей этого процесса.
+func Live() int { return int(live.Load()) }
+
+func opened(t *Tunnel) *Tunnel {
+	live.Add(1)
+	return t
 }
 
 // Transport — чем туннель везёт пакеты: "wireguard" или "masque".
@@ -198,14 +211,14 @@ func Open(opts Options) (*Tunnel, error) {
 		return nil, fmt.Errorf("tunnel: Up: %w", err)
 	}
 
-	return &Tunnel{
+	return opened(&Tunnel{
 		device:   dev,
 		stack:    netStack,
 		logger:   logger,
 		endpoint: endpoint,
 		ipv4:     opts.Account.IPv4,
 		ipv6:     opts.Account.IPv6,
-	}, nil
+	}), nil
 }
 
 // ListenUDP открывает несвязанный UDP-сокет внутри туннеля для IPv4 или IPv6.
@@ -402,6 +415,9 @@ func (t *Tunnel) LookupHost(ctx context.Context, host string) ([]netip.Addr, err
 // Close останавливает туннель и освобождает ресурсы. Безопасно вызывать
 // повторно (идемпотентно) и из любой горутины.
 func (t *Tunnel) Close() error {
+	if t.closed.CompareAndSwap(false, true) {
+		live.Add(-1)
+	}
 	if t.masque != nil {
 		t.masque.close()
 		return nil
