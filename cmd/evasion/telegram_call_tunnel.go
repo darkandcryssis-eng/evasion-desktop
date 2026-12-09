@@ -18,6 +18,7 @@ import (
 	"github.com/fitting-1c/evasion/internal/capture"
 	"github.com/fitting-1c/evasion/internal/core"
 	"github.com/fitting-1c/evasion/internal/packet"
+	"github.com/fitting-1c/evasion/internal/passstat"
 	"github.com/fitting-1c/evasion/internal/tunnel"
 )
 
@@ -296,7 +297,7 @@ func newTelegramCallTunnel(parent context.Context, owner telegramUDPOwner, logge
 		owner:      owner,
 		logger:     logger,
 		now:        time.Now,
-		openHandle: openTelegramCallTunnelHandle,
+		openHandle: func(peer string) (tgTunnelConn, error) { return openTelegramCallTunnelHandle(peer, owner) },
 		idleAfter:  telegramCallWARPIdle,
 		watchEvery: telegramCallWARPWatchEvery,
 		ctx:        ctx,
@@ -667,6 +668,7 @@ func (t *telegramCallTunnel) serve(handle tgTunnelConn, tn tgUDPTunnel) {
 		if err != nil {
 			return
 		}
+		got := time.Now()
 		if health.retired.Load() {
 			// WinDivert can still return packets queued before ShutdownReceive.
 			t.sendPacket(handle, pkt)
@@ -680,6 +682,7 @@ func (t *telegramCallTunnel) serve(handle tgTunnelConn, tn tgUDPTunnel) {
 		srcIP, srcPort, dstIP, dstPort, payload, ok := isTelegramTunnelPacket(d, pkt.Data, t.owner)
 		if !ok {
 			t.sendPacket(handle, pkt)
+			passstat.Record(time.Since(got))
 			continue
 		}
 		relay := t.getOrCreateSocket(watchCtx, &readers, handle, tn, tgLocalSocketKey{ip: srcIP, port: srcPort}, pkt.Reinject, targets, health)

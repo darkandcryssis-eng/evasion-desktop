@@ -42,11 +42,11 @@ func TestHealthFieldsCPU(t *testing.T) {
 	prev := healthSample{at: at, cpu: time.Second}
 	cur := healthSample{at: at.Add(10 * time.Second), cpu: 3 * time.Second}
 	mem := &runtime.MemStats{HeapAlloc: 5 << 20, Sys: 20 << 20, NumGC: 7}
-	f := healthFields(prev, cur, mem, 42, 2, 4)
+	f := healthFields(prev, cur, mem, 42, 2, 4, 7, 1500*time.Microsecond)
 	if v, _ := healthField(f, "процессор_%"); v != 5.0 {
 		t.Fatalf("cpu = %v, want 5", v)
 	}
-	for key, want := range map[string]any{"память_мб": uint64(5), "от_системы_мб": uint64(20), "сборок_мусора": uint32(7), "потоков": 42, "туннелей_warp": 2} {
+	for key, want := range map[string]any{"память_мб": uint64(5), "от_системы_мб": uint64(20), "сборок_мусора": uint32(7), "потоков": 42, "туннелей_warp": 2, "чужих_пакетов": int64(7), "чужие_задержка_макс_мкс": int64(1500)} {
 		if v, _ := healthField(f, key); v != want {
 			t.Fatalf("%s = %v, want %v", key, v, want)
 		}
@@ -67,7 +67,7 @@ func TestHealthFieldsNoCPUWithoutBaseline(t *testing.T) {
 		{"no cpus", healthSample{at: at}, healthSample{at: at.Add(time.Second)}, 0},
 	}
 	for _, tc := range cases {
-		if _, ok := healthField(healthFields(tc.prev, tc.cur, mem, 1, 0, tc.cpus), "процессор_%"); ok {
+		if _, ok := healthField(healthFields(tc.prev, tc.cur, mem, 1, 0, tc.cpus, 0, 0), "процессор_%"); ok {
 			t.Fatalf("%s: cpu field present", tc.name)
 		}
 	}

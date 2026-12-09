@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/yosida95/uritemplate/v3"
 	"golang.zx2c4.com/wireguard/tun"
@@ -123,6 +124,9 @@ func Start(t testing.TB) *Server {
 	s.h3 = &http3.Server{
 		Handler:         mux,
 		EnableDatagrams: true,
+		// Как у Cloudflare: пакет туннеля MTU 1280 помещается в датаграмму
+		// сразу, а не после поиска MTU пути. Иначе эхо иногда стояло 10 с.
+		QUICConfig: &quic.Config{EnableDatagrams: true, InitialPacketSize: 1350},
 		TLSConfig: &tls.Config{
 			Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
 			NextProtos:   []string{http3.NextProtoH3},

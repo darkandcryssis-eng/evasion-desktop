@@ -6,7 +6,7 @@ import "errors"
 
 const telegramCallTunnelSupported = false
 
-func openTelegramCallTunnelHandle(_ string) (tgTunnelConn, error) {
+func openTelegramCallTunnelHandle(_ string, _ telegramUDPOwner) (tgTunnelConn, error) {
 	return nil, errors.ErrUnsupported
 }
 
