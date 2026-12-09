@@ -455,3 +455,42 @@ func TestMetaReserveRetryBackoff(t *testing.T) {
 		}
 	}
 }
+
+func TestMetaReserveRestoresPACRemovedByVPNClient(t *testing.T) {
+	pac := &fakePAC{}
+	r, _ := newTestMeta(t, pac, &fakeMetaTunnel{})
+	r.foreignRetry = 10 * time.Millisecond
+	for i := 0; i < metaStallLimit; i++ {
+		r.Stall("instagram.com")
+	}
+	waitMeta(t, func() bool { s, _ := pac.Snapshot(); return strings.HasPrefix(s.AutoConfigURL, r.prefix) })
+
+	// Happ включился: сценарий затёрт его прокси. Чужой прокси не трогаем.
+	pac.mu.Lock()
+	pac.cur = internetSettings{ProxyEnable: 1, ProxyServer: "127.0.0.1:10809"}
+	pac.mu.Unlock()
+	r.guardPAC()
+	waitMeta(t, func() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.blocked })
+	if s, _ := pac.Snapshot(); s.AutoConfigURL != "" {
+		t.Fatalf("сценарий поставлен поверх чужого прокси: %q", s.AutoConfigURL)
+	}
+
+	// Happ выключился и сценарий не вернул: резерв ставит его сам.
+	pac.mu.Lock()
+	pac.cur = internetSettings{}
+	pac.mu.Unlock()
+	waitMeta(t, func() bool { s, _ := pac.Snapshot(); return strings.HasPrefix(s.AutoConfigURL, r.prefix) })
+
+	// Сценарий просто стёрли, чужого прокси нет: ставится сразу.
+	_ = pac.SetAutoConfigURL("")
+	waitMeta(t, func() bool { r.mu.Lock(); defer r.mu.Unlock(); return !r.blocked })
+	r.guardPAC()
+	if s, _ := pac.Snapshot(); !strings.HasPrefix(s.AutoConfigURL, r.prefix) {
+		t.Fatalf("стёртый сценарий не возвращён: %q", s.AutoConfigURL)
+	}
+	r.Close()
+	r.guardPAC()
+	if s, _ := pac.Snapshot(); s.AutoConfigURL != "" {
+		t.Fatalf("после выхода сценарий вернулся: %q", s.AutoConfigURL)
+	}
+}

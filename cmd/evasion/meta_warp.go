@@ -501,18 +501,47 @@ func (r *metaReserve) viaTunnel(ctx context.Context, tn metaDialer, network, add
 	return nil, err
 }
 
-// watch проверяет туннель резерва, пока движок работает.
+// metaPACGuardEvery — как часто проверяется, что сценарий резерва ещё стоит в
+// Windows. VPN-клиенты (Happ) при включении затирают его своим прокси, а при
+// выключении сценарий сами не возвращают.
+const metaPACGuardEvery = 5 * time.Second
+
+// watch проверяет туннель резерва и сценарий в Windows, пока движок работает.
 func (r *metaReserve) watch() {
 	tick := time.NewTicker(metaHealthEvery)
 	defer tick.Stop()
+	guard := time.NewTicker(metaPACGuardEvery)
+	defer guard.Stop()
 	for {
 		select {
 		case <-r.ctx.Done():
 			return
 		case <-tick.C:
 			r.check()
+		case <-guard.C:
+			r.guardPAC()
 		}
 	}
+}
+
+// guardPAC ставит сценарий заново, если его убрала другая программа. Если на
+// его месте чужой прокси, publish не трогает его и ждёт, пока прокси уберут.
+func (r *metaReserve) guardPAC() {
+	r.mu.Lock()
+	skip := !r.installed || r.closed || r.blocked || r.refused
+	r.mu.Unlock()
+	if skip {
+		return
+	}
+	current, err := r.settings.Snapshot()
+	if err != nil || strings.HasPrefix(current.AutoConfigURL, r.prefix) {
+		return
+	}
+	r.mu.Lock()
+	r.installed = false
+	r.mu.Unlock()
+	r.log.Warn("резерв Instagram: сценарий прокси убран из Windows другой программой, ставлю заново")
+	r.publish()
 }
 
 // check заменяет туннель, через который идут домены группы, если он перестал
