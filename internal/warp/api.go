@@ -42,6 +42,21 @@ const (
 // качестве транспорта). Если nil, используется http.DefaultClient с 30-с
 // таймаутом; производственный путь (команда CLI) передаёт настроенный клиент.
 func Register(ctx context.Context, httpc *http.Client) (*Account, error) {
+	return register(ctx, httpc, "")
+}
+
+// RegisterTeam регистрирует устройство в команде Cloudflare Zero Trust по
+// токену владельца команды (страница https://<команда>.cloudflareaccess.com/warp).
+// Такие устройства не зависят от бесплатной регистрации WARP.
+func RegisterTeam(ctx context.Context, httpc *http.Client, token string) (*Account, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil, fmt.Errorf("warp: пустой токен команды Zero Trust")
+	}
+	return register(ctx, httpc, token)
+}
+
+func register(ctx context.Context, httpc *http.Client, teamToken string) (*Account, error) {
 	if httpc == nil {
 		httpc = &http.Client{Timeout: 30 * time.Second}
 	}
@@ -72,6 +87,9 @@ func Register(ctx context.Context, httpc *http.Client) (*Account, error) {
 	req.Header.Set("User-Agent", ClientUA)
 	req.Header.Set("CF-Client-Version", ClientVersion)
 	req.Header.Set("Accept", "application/json")
+	if teamToken != "" {
+		req.Header.Set("CF-Access-Jwt-Assertion", teamToken)
+	}
 
 	resp, err := httpc.Do(req)
 	if err != nil {

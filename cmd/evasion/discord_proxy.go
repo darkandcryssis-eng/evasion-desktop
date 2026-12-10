@@ -129,6 +129,37 @@ func startDiscordWatchProxy(parent context.Context, listen string, metaDomains, 
 	return p, nil
 }
 
+// startMetaProxy — loopback-прокси только для резерва WARP Instagram, Threads и
+// YouTube, когда прокси Discord не поднят (Discord выключен в списке
+// сервисов). Браузер приводит сюда лишь домены из сценария прокси; узлы
+// Discord он не обслуживает.
+func startMetaProxy(parent context.Context, listen string, metaDomains, youtubeDomains []string, logger *slog.Logger) (*discordDirectProxy, error) {
+	ln, err := net.Listen("tcp4", listen)
+	if err != nil {
+		return nil, fmt.Errorf("не удалось открыть локальный прокси резерва WARP: %w", err)
+	}
+	ctx, cancel := context.WithCancel(parent)
+	p := &discordDirectProxy{Listen: ln.Addr().String(), cancel: cancel, done: make(chan struct{})}
+	direct := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	meta := newMetaReserve(ctx, defaultStateDir, metaDomains, direct, windowsPACSettings{}, p.Listen, logger)
+	meta.allowYouTube(youtubeDomains)
+	p.Meta = meta
+	server := &discordproxy.Server{
+		Dial: func(context.Context, string, string) (net.Conn, error) {
+			return nil, errors.New("Discord выключен в списке сервисов")
+		},
+		Passthrough: meta.Dial,
+		PAC:         meta.PAC,
+		Logger:      logger,
+	}
+	go func() {
+		_ = server.Serve(ctx, ln)
+		meta.Close()
+		close(p.done)
+	}()
+	return p, nil
+}
+
 // discordProxyStatsPath — сводка соединений клиента Discord для отчёта об ошибке.
 var discordProxyStatsPath = filepath.Join(defaultStateDir, "discord-proxy.json")
 

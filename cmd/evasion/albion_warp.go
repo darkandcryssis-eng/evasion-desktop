@@ -132,6 +132,10 @@ type warpPlan struct {
 	dir      string
 	profiles []tunnel.Obfuscation
 	tried    map[string]bool
+	// plain — проверенный адрес, который ещё стоит попробовать без
+	// маскировки: сеть могла начать резать маскировку, а не сам адрес, и
+	// одна короткая попытка дешевле перебора 41 порта.
+	plain string
 }
 
 func newWARPPlan(dir, profileFile string) *warpPlan {
@@ -141,11 +145,22 @@ func newWARPPlan(dir, profileFile string) *warpPlan {
 // next возвращает маскировку и, для проверенной пары, единственный адрес
 // (пустая строка — обычный перебор портов).
 func (p *warpPlan) next() (obfs tunnel.Obfuscation, only string, ok bool) {
+	if p.plain != "" {
+		endpoint := p.plain
+		p.plain = ""
+		if key := obfuscationLabel(tunnel.Obfuscation{}) + "|" + endpoint; !p.tried[key] {
+			p.tried[key] = true
+			return tunnel.Obfuscation{}, endpoint, true
+		}
+	}
 	if proven, found := loadWARPProven(p.dir); found {
 		if key := proven.Profile + "|" + proven.Endpoint; !p.tried[key] {
 			p.tried[key] = true
 			for _, candidate := range append([]tunnel.Obfuscation{{}}, tunnel.WARPObfuscationProfiles...) {
 				if obfuscationLabel(candidate) == proven.Profile {
+					if candidate != (tunnel.Obfuscation{}) {
+						p.plain = proven.Endpoint
+					}
 					return candidate, proven.Endpoint, true
 				}
 			}
@@ -164,6 +179,24 @@ func (p *warpPlan) next() (obfs tunnel.Obfuscation, only string, ok bool) {
 func openUDPWARP(ctx context.Context, dir, stateFile, profileFile string, logger *slog.Logger) (*tunnel.Tunnel, error) {
 	lastErr := errors.New("туннель WARP не поднялся")
 	var failed []string
+	masqueErr := errMasqueSkipped
+	tryMasque := func() *tunnel.Tunnel {
+		tn, err := openMasqueWARP(ctx, dir, stateFile, logger)
+		masqueErr = err
+		if err != nil && ctx.Err() == nil {
+			logger.Info(warpOwner(stateFile)+": WARP через MASQUE не поднялся", "err", err)
+		}
+		return tn
+	}
+	if masqueProven(dir) {
+		if tn := tryMasque(); tn != nil {
+			return tn, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	var regErr error
 	plan := newWARPPlan(dir, profileFile)
 	for {
 		obfs, only, ok := plan.next()
@@ -176,14 +209,36 @@ func openUDPWARP(ctx context.Context, dir, stateFile, profileFile string, logger
 			saveWARPProven(dir, obfuscationLabel(obfs), tn.Endpoint())
 			return tn, nil
 		}
-		if ctx.Err() != nil || errors.Is(err, errWARPRegister) {
+		if ctx.Err() != nil {
 			return nil, err
+		}
+		if errors.Is(err, errWARPRegister) {
+			regErr = err
+			break
 		}
 		// Проверенная пара — быстрая проба; итог определяет полный перебор.
 		if only == "" {
 			lastErr = err
 			failed = append(failed, obfuscationLabel(obfs))
 		}
+		// После первой неудачи WireGuard MASQUE пробуется до долгого перебора
+		// маскировок: если провайдер режет WireGuard целиком, это быстрее.
+		if errors.Is(masqueErr, errMasqueSkipped) {
+			if tn := tryMasque(); tn != nil {
+				return tn, nil
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+		}
 	}
-	return nil, fmt.Errorf("%w (маскировки: %s)", lastErr, strings.Join(failed, ", "))
+	if errors.Is(masqueErr, errMasqueSkipped) {
+		if tn := tryMasque(); tn != nil {
+			return tn, nil
+		}
+	}
+	if regErr != nil {
+		return nil, fmt.Errorf("%w; %v", regErr, masqueErr)
+	}
+	return nil, fmt.Errorf("%w (маскировки: %s); %v", lastErr, strings.Join(failed, ", "), masqueErr)
 }

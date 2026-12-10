@@ -36,7 +36,20 @@ func TestWARPPlanStartsWithProvenPair(t *testing.T) {
 	dir := t.TempDir()
 	saveWARPProven(dir, "quic-ya", "162.159.192.1:1701")
 	labels, only := planLabels(newWARPPlan(dir, "profile"))
-	if len(labels) != 6 || labels[0] != "quic-ya" || only[0] != "162.159.192.1:1701" || labels[1] != "нет" || only[1] != "" {
+	// Следом тот же адрес без маскировки: сеть могла начать резать маскировку,
+	// а не адрес, и короткая попытка дешевле перебора портов.
+	if len(labels) != 7 || labels[0] != "quic-ya" || only[0] != "162.159.192.1:1701" ||
+		labels[1] != "нет" || only[1] != "162.159.192.1:1701" || labels[2] != "нет" || only[2] != "" {
+		t.Fatalf("порядок %v адреса %v", labels, only)
+	}
+}
+
+// Проверенная пара без маскировки второй раз без маскировки не пробуется.
+func TestWARPPlanPlainProvenPairIsTriedOnce(t *testing.T) {
+	dir := t.TempDir()
+	saveWARPProven(dir, "нет", "162.159.192.1:1701")
+	labels, only := planLabels(newWARPPlan(dir, "profile"))
+	if len(labels) != 6 || labels[0] != "нет" || only[0] != "162.159.192.1:1701" || only[1] != "" {
 		t.Fatalf("порядок %v адреса %v", labels, only)
 	}
 }
@@ -51,6 +64,9 @@ func TestWARPPlanPicksUpPairProvenMeanwhile(t *testing.T) {
 	saveWARPProven(dir, "quic-ya", "162.159.192.1:1701")
 	if obfs, only, _ := p.next(); obfuscationLabel(obfs) != "quic-ya" || only != "162.159.192.1:1701" {
 		t.Fatalf("проверенная пара не взята: %s %s", obfuscationLabel(obfs), only)
+	}
+	if obfs, only, _ := p.next(); obfuscationLabel(obfs) != "нет" || only != "162.159.192.1:1701" {
+		t.Fatalf("проверенный адрес не попробован без маскировки: %s %s", obfuscationLabel(obfs), only)
 	}
 	if obfs, only, _ := p.next(); obfuscationLabel(obfs) != "junk" || only != "" {
 		t.Fatal("после проверенной пары перебор не продолжился")
@@ -77,5 +93,15 @@ func TestWARPProvenRejectsForeignStaleAndBrokenRecords(t *testing.T) {
 	saveWARPProven(dir, "junk", "188.114.97.1:500")
 	if v, ok := loadWARPProven(dir); !ok || v.Profile != "junk" || v.Endpoint != "188.114.97.1:500" {
 		t.Fatalf("годная запись не прочитана: %+v", v)
+	}
+}
+
+// Проверенному адресу хватает времени на повтор рукопожатия WireGuard (5 с).
+func TestWARPAttemptWaitCoversHandshakeRetry(t *testing.T) {
+	if got := warpAttemptWait(warpPortWait, "162.159.192.1:1701"); got <= 5*time.Second {
+		t.Fatalf("проверенный адрес ждёт %v", got)
+	}
+	if got := warpAttemptWait(warpPortWait, ""); got != warpPortWait {
+		t.Fatalf("перебор портов ждёт %v", got)
 	}
 }

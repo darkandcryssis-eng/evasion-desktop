@@ -36,6 +36,22 @@ var freshStateKeep = map[string]bool{
 	"warp-telegram.json":         true,
 	"warp-telegram-obfs.json":    true,
 	"warp-proven.json":           true,
+	// Запас устройств WARP и файл WireGuard владельца: на них туннель
+	// поднимается, если Cloudflare перестанет регистрировать устройства.
+	"warp-pool":             true,
+	"warp-import.conf":      true,
+	"warp-import.conf.used": true,
+	// Токен команды Cloudflare Zero Trust, по которому регистрируются
+	// устройства, не зависящие от бесплатного WARP.
+	"warp-team-token.txt":      true,
+	"warp-team-token.txt.used": true,
+	// Устройства MASQUE (запасной транспорт WARP) и отметка, что он работает.
+	"warp-albion-masque.json":          true,
+	"warp-discord-voice-masque.json":   true,
+	"warp-discord-voice-2-masque.json": true,
+	"warp-meta-masque.json":            true,
+	"warp-telegram-masque.json":        true,
+	"warp-masque-proven":               true,
 	// Рабочие адреса Discord и превью YouTube: без них после обновления клиент
 	// Discord уходит на замороженный адрес и виснет на проверке обновлений, а
 	// превью пусты, пока адрес не подобран заново.
@@ -72,6 +88,7 @@ var freshTopKeep = map[string]bool{
 	"game-filter.json":      true,
 	"yandex-music.json":     true,
 	discordPresenceFile:     true,
+	"fake-payloads.json":    true, // пресеты фейка, добавленные пользователем
 	customIPsFile:           true,
 	"reports":               true,
 	"runtime":               true, // распаковывается заново; WinDivert64.sys занят драйвером

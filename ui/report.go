@@ -192,7 +192,7 @@ func reportCode(value string) string {
 			}
 		}
 	}
-	if value == "tls_certificate" || value == "cancelled" || value == "mtproto_unavailable" || value == "proxy_eof" ||
+	if value == "tls_certificate" || value == "cancelled" || value == "mtproto_unavailable" || value == "proxy_eof" || value == "route_foreign_proxy" ||
 		value == "discord_not_running" || value == "discord_unsupported" {
 		return value
 	}
@@ -215,7 +215,7 @@ func buildSafeReport(phase string, telegram TelegramState, services []ServiceDia
 		v := reportService{Service: id, Status: allowed(s.Status, "ok", "fail"), CheckedAt: reportTime(s.CheckedAt), Steps: []reportStep{}}
 		browserRoute := netcheck.UsesBrowserRoute(id)
 		if browserRoute && s.Route != "" {
-			v.Route = allowed(s.Route, netcheck.RouteDirect, netcheck.RouteEvasionProxy, netcheck.RouteDirectFallback, netcheck.RouteUnknown)
+			v.Route = allowed(s.Route, netcheck.RouteDirect, netcheck.RouteEvasionProxy, netcheck.RouteDirectFallback, netcheck.RouteSystemProxy, netcheck.RouteUnknown)
 		}
 		switch id {
 		case netcheck.DiscordAPI.ID:

@@ -28,6 +28,7 @@ const usage = `Evasion — движок обхода DPI (этап 0, режим
   evasion portfolio [флаги]  стратегии портфеля с их ступенями
   evasion doctor [флаги]     проверка окружения: почему не работает (5.9)
   evasion cleanup [флаги]    откат всех системных изменений (hosts, firewall)
+  evasion forget-network     забыть выученные способы обхода для текущей сети
   evasion events [флаги]     поток событий жизненного цикла (events.jsonl)
   evasion blockcheck <host>  перебор портфеля стратегий по одной цели (2.3)
   evasion search [флаги]     генетический поиск стратегий в песочнице (5.6)
@@ -79,6 +80,8 @@ func main() {
 		err = doctorCommand(ctx, args)
 	case "cleanup":
 		err = cleanupCommand(ctx, args)
+	case "forget-network":
+		err = forgetNetworkCommand(ctx, args)
 	case "events":
 		err = eventsCommand(ctx, args)
 	case "blockcheck":

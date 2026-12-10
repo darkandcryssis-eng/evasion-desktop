@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/config"
@@ -25,7 +26,20 @@ const (
 	warpRegisterHost  = "api.cloudflareclient.com"
 	warpRegisterTries = 8
 	warpRegisterWait  = 12 * time.Second
+	// warpProvenWait — сколько ждать рукопожатия на проверенном адресе.
+	// WireGuard повторяет рукопожатие через 5 с: за 3 с одна потерянная
+	// посылка отбрасывала рабочий адрес и запускала перебор всех портов.
+	warpProvenWait = 7 * time.Second
 )
+
+// warpAttemptWait — ожидание рукопожатия на один адрес: проверенному адресу
+// даётся время на повтор рукопожатия.
+func warpAttemptWait(portWait time.Duration, only string) time.Duration {
+	if only != "" {
+		return max(portWait, warpProvenWait)
+	}
+	return portWait
+}
 
 // warpReserveBatch — сколько портов WARP пробуется одновременно: по одному
 // перебор 41 порта занимал до двух минут на каждую маскировку.
@@ -35,19 +49,34 @@ const warpReserveBatch = 8
 // на регистрацию не влияет, поэтому перебор профилей при ней бесполезен.
 var errWARPRegister = errors.New("регистрация")
 
-// warpAccountFor возвращает учётную запись WARP из файла, а если её нет,
-// регистрирует устройство и сохраняет запись.
+var warpAccountLocks sync.Map
+
+// warpAccountFor возвращает учётную запись WARP из файла. Если её нет, берёт
+// устройство из запаса, потом регистрирует новое, а если Cloudflare не
+// регистрирует — берёт файл WireGuard владельца. Запись сохраняется.
 func warpAccountFor(ctx context.Context, path, stateFile string, logger *slog.Logger) (*warp.Account, error) {
+	// Заготовка и туннель могут взять устройство одновременно: без замка
+	// зарегистрировались бы два, и файл достался бы не тому, что в туннеле.
+	lock, _ := warpAccountLocks.LoadOrStore(path, &sync.Mutex{})
+	lock.(*sync.Mutex).Lock()
+	defer lock.(*sync.Mutex).Unlock()
 	acc, err := loadWARPAccount(path)
 	if err != nil {
-		logger.Info(warpOwner(stateFile)+": WARP регистрация устройства")
+		if spare, ok := takeWARPPoolAccount(filepath.Dir(path)); ok {
+			if err = saveWARPAccount(path, spare); err != nil {
+				return nil, err
+			}
+			logger.Info(warpOwner(stateFile) + ": WARP устройство взято из запаса")
+			return spare, nil
+		}
+		logger.Info(warpOwner(stateFile) + ": WARP регистрация устройства")
 		// Провайдер может резать сам узел регистрации по имени. Он входит в
 		// радиус обхода, и каждый срыв сдвигает ротацию стратегий, поэтому
 		// попыток несколько и каждая короткая.
 		for attempt := 1; attempt <= warpRegisterTries; attempt++ {
 			rctx, cancel := context.WithTimeout(ctx, warpRegisterWait)
 			transport := &http.Transport{TLSHandshakeTimeout: warpRegisterWait / 2, DisableKeepAlives: true}
-			acc, err = warp.Register(rctx, &http.Client{Timeout: warpRegisterWait, Transport: transport})
+			acc, err = warpRegister(rctx, &http.Client{Timeout: warpRegisterWait, Transport: transport})
 			cancel()
 			transport.CloseIdleConnections()
 			if err == nil || ctx.Err() != nil {
@@ -56,7 +85,12 @@ func warpAccountFor(ctx context.Context, path, stateFile string, logger *slog.Lo
 			logger.Info(warpOwner(stateFile)+": WARP регистрация не прошла, повтор на другой стратегии", "попытка", attempt, "err", err)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%w: %w", errWARPRegister, err)
+			imported, ierr := takeWARPImport(filepath.Dir(path))
+			if ierr != nil {
+				return nil, fmt.Errorf("%w: %w", errWARPRegister, err)
+			}
+			logger.Info(warpOwner(stateFile)+": WARP регистрация не прошла, взят файл "+warpImportFile, "err", err)
+			acc = imported
 		}
 		if err = saveWARPAccount(path, acc); err != nil {
 			return nil, err
@@ -78,7 +112,7 @@ func openWARPTunnelFile(ctx context.Context, dir, stateFile string, portWait tim
 	if only != "" {
 		// Пара, с которой WARP уже поднялся у другого туннеля этой программы.
 		logger.Info(warpOwner(stateFile)+": WARP пробуется на проверенном адресе", "пир", only, "маскировка", obfuscationLabel(obfs))
-		if tn, err = tunnel.OpenWithFallbackEndpoints(ctx, opts, []string{only}, portWait, 1); err != nil {
+		if tn, err = tunnel.OpenWithFallbackEndpoints(ctx, opts, []string{only}, warpAttemptWait(portWait, only), 1); err != nil {
 			return nil, fmt.Errorf("проверенный адрес WARP не ответил: %w", err)
 		}
 	} else {
@@ -103,6 +137,7 @@ func openWARPTunnelFile(ctx context.Context, dir, stateFile string, portWait tim
 			logger.Warn(warpOwner(stateFile)+": WARP рабочий порт не сохранён", "err", err)
 		}
 	}
+	startWARPPoolFill(dir, tn.DialContext, logger)
 	logger.Info(warpOwner(stateFile)+": WARP туннель готов", "пир", tn.Endpoint(), "маскировка", obfuscationLabel(obfs), "подъём_мс", time.Since(started).Milliseconds())
 	return tn, nil
 }

@@ -35,6 +35,8 @@ const (
 	// валидацию или вышла за возможности. По построению такого быть не должно;
 	// предел — защита от бесконечного цикла при ошибке в правилах построения.
 	maxBuildAttempts = 64
+	// pFakePreset — доля фейков тела, несущих готовый пресет, а не узор.
+	pFakePreset = 0.5
 )
 
 // Config задаёт рамки поиска.
@@ -256,7 +258,12 @@ func (g *Generator) randomLeaf() *strategy.Action {
 func (g *Generator) randomTamperParams() *strategy.TamperParams {
 	f := g.tamperFields[g.rng.IntN(len(g.tamperFields))]
 	if f.IsPayload() {
-		// Тело правится только подменой на фейк заданной длины.
+		// Тело правится только подменой на фейк: готовым пресетом (безобидный
+		// ClientHello, по нему DPI классифицирует соединение) или узором
+		// заданной длины. Выбор пресета — такой же ген, как место разреза.
+		if names := g.fakePresets(); len(names) > 0 && g.rng.Float64() < pFakePreset {
+			return &strategy.TamperParams{Field: f, Mode: strategy.TamperReplace, Preset: names[g.rng.IntN(len(names))]}
+		}
 		return &strategy.TamperParams{
 			Field:  f,
 			Mode:   strategy.TamperReplace,
@@ -339,6 +346,17 @@ func (g *Generator) finalize(s *strategy.Strategy) (*strategy.Strategy, bool) {
 	}
 	s.ID = id
 	return s, true
+}
+
+// fakePresets — пресеты фейка, умещающиеся в предел нагрузки.
+func (g *Generator) fakePresets() []string {
+	var out []string
+	for _, name := range strategy.FakePresetNames() {
+		if b, ok := strategy.FakePreset(name); ok && len(b) <= g.limits.MaxFakePayload {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // fakeLenCap — верхняя граница длины фейка тела: не больше предела и не
