@@ -56,6 +56,7 @@ func TestGatewayPublishesWhileMetaWARPIsUnavailable(t *testing.T) {
 		return nil, errors.New("unused")
 	})
 	r.until["instagram.com"] = now.Add(time.Hour)
+	r.until["threads.com"] = now.Add(time.Hour)
 	r.open = func(context.Context) (metaDialer, error) { return nil, errors.New("WARP unavailable") }
 	r.mu.Unlock()
 
@@ -64,8 +65,43 @@ func TestGatewayPublishesWhileMetaWARPIsUnavailable(t *testing.T) {
 	if !strings.Contains(r.PAC(), `"youtube.com"`) {
 		t.Fatal("ready gateway was not included in the PAC")
 	}
+	assertMetaDirect := func() {
+		t.Helper()
+		script := r.PAC()
+		if strings.Contains(script, `"instagram.com"`) || strings.Contains(script, `"threads.com"`) {
+			t.Fatalf("unready Meta routes were included in the PAC: %s", script)
+		}
+	}
+	assertMetaDirect()
 	if _, err := r.Dial(t.Context(), "tcp", "www.instagram.com:443"); !errors.Is(err, errMetaDirect) {
 		t.Fatalf("Meta must not use the gateway: %v", err)
+	}
+
+	waitMeta(t, func() bool { r.mu.Lock(); defer r.mu.Unlock(); return !r.opening })
+	initial, _ := pac.Snapshot()
+	tn := &fakeMetaTunnel{}
+	r.mu.Lock()
+	*now = r.retryAt
+	r.open = func(context.Context) (metaDialer, error) { return tn, nil }
+	r.mu.Unlock()
+	r.check()
+	waitMeta(t, func() bool {
+		current, _ := pac.Snapshot()
+		return current.AutoConfigURL != initial.AutoConfigURL
+	})
+	if script := r.PAC(); !strings.Contains(script, `"instagram.com"`) || !strings.Contains(script, `"threads.com"`) {
+		t.Fatalf("ready Meta routes were not added to the PAC: %s", script)
+	}
+	tn.mu.Lock()
+	tn.dead = true
+	tn.mu.Unlock()
+	r.mu.Lock()
+	r.open = func(context.Context) (metaDialer, error) { return nil, errors.New("WARP unavailable again") }
+	r.mu.Unlock()
+	r.check()
+	assertMetaDirect()
+	if !r.YouTubePACActive() {
+		t.Fatal("losing Meta WARP disabled the YouTube gateway")
 	}
 }
 

@@ -169,7 +169,7 @@ func newMetaReserve(ctx context.Context, dir string, domains []string, direct fu
 		if yt {
 			return r.youtubeOn
 		}
-		return r.now().Before(r.until[d])
+		return (!r.youtubeGateway || r.tunnel != nil) && r.now().Before(r.until[d])
 	}
 	metaTunneledHook.Store(&tunneled)
 	go r.watch()
@@ -334,6 +334,26 @@ func (r *metaReserve) tunneledLocked() []string {
 	return out
 }
 
+func (r *metaReserve) pacHostsLocked() []string {
+	if r.youtubeGateway && r.tunnel == nil {
+		return r.youtube
+	}
+	return r.tunneledLocked()
+}
+
+func (r *metaReserve) metaPendingLocked() bool {
+	for _, until := range r.until {
+		if r.now().Before(until) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *metaReserve) gatewayPACNeedsWARPLocked() bool {
+	return r.installed && r.youtubeGateway && r.metaPendingLocked()
+}
+
 // Stall засчитывает домену сорванное соединение. Вызывается с горячего пути
 // перехвата, поэтому сам ничего не ждёт.
 func (r *metaReserve) Stall(sni string) {
@@ -406,14 +426,8 @@ func (r *metaReserve) held() bool {
 // waitTunnel поднимает туннель и ждёт его готовности.
 func (r *metaReserve) waitTunnel() bool {
 	r.mu.Lock()
-	gatewayReady := r.youtubeOn && r.youtubeGateway
-	needsWARP := false
-	for _, until := range r.until {
-		if r.now().Before(until) {
-			needsWARP = true
-			break
-		}
-	}
+	gatewayReady := r.youtubeGateway
+	needsWARP := r.metaPendingLocked()
 	r.mu.Unlock()
 	if gatewayReady {
 		if needsWARP {
@@ -468,8 +482,12 @@ func (r *metaReserve) ensure() {
 			return
 		}
 		r.tunnel, r.retryWait = tn, 0
+		refresh := r.gatewayPACNeedsWARPLocked()
 		r.mu.Unlock()
 		r.log.Info("резерв Instagram: туннель WARP готов")
+		if refresh {
+			r.publish()
+		}
 	}()
 }
 
@@ -574,8 +592,12 @@ func (r *metaReserve) viaTunnel(ctx context.Context, tn metaDialer, network, add
 		r.broken = 0
 		r.tunnel = nil
 		r.retryAt = time.Time{}
+		refresh := r.gatewayPACNeedsWARPLocked()
 		go func() {
 			_ = tn.Close()
+			if refresh {
+				r.publish()
+			}
 			r.ensure()
 		}()
 		r.log.Warn("резерв Instagram: туннель перестал отвечать и будет поднят заново")
@@ -636,7 +658,11 @@ func (r *metaReserve) check() {
 	r.mu.Lock()
 	tn := r.tunnel
 	busy := tn == nil || r.closed || r.opening
+	retry := tn == nil && r.gatewayPACNeedsWARPLocked()
 	r.mu.Unlock()
+	if retry {
+		r.ensure()
+	}
 	if busy || r.tunnelAlive(tn) || r.ctx.Err() != nil {
 		return
 	}
@@ -646,8 +672,12 @@ func (r *metaReserve) check() {
 		return
 	}
 	r.tunnel, r.broken, r.retryAt = nil, 0, time.Time{}
+	refresh := r.gatewayPACNeedsWARPLocked()
 	r.mu.Unlock()
 	_ = tn.Close()
+	if refresh {
+		r.publish()
+	}
 	r.log.Warn("резерв Instagram: туннель WARP перестал отвечать, поднимаю новый")
 	r.ensure()
 }
@@ -694,7 +724,7 @@ func (r *metaReserve) publish() bool {
 		return false
 	}
 	r.blocked = false
-	hosts := r.tunneledLocked()
+	hosts := r.pacHostsLocked()
 	url := ""
 	if len(hosts) > 0 {
 		r.version++
@@ -747,7 +777,9 @@ func (r *metaReserve) republish() {
 // PAC возвращает сценарий: домены резерва — через локальный прокси, с прямым
 // путём про запас, всё остальное — напрямую.
 func (r *metaReserve) PAC() string {
-	hosts := r.tunneled()
+	r.mu.Lock()
+	hosts := r.pacHostsLocked()
+	r.mu.Unlock()
 	var b strings.Builder
 	b.WriteString("function FindProxyForURL(url, host) {\n  host = host.toLowerCase();\n")
 	if len(hosts) > 0 {
