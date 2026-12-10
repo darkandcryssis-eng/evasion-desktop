@@ -13,7 +13,8 @@ import (
 
 // rulesMirrors — список зеркал для подписанного rules-bundle.json; можно
 // переопределить через -ldflags "-X main.rulesMirrors=https://a,https://b".
-var rulesMirrors = strings.Join(rulesbundle.DefaultMirrorBases, ",")
+// Пустое значение использует rulesbundle.DefaultMirrorBases.
+var rulesMirrors = ""
 
 // rulesPublicKey — Ed25519 публичный ключ канала правил (отдельный от ключа
 // бинарных релизов updatePublicKey).
