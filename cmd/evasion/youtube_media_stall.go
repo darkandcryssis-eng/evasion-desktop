@@ -16,7 +16,7 @@ import (
 const (
 	youtubeMediaFilter = "inbound and tcp and tcp.SrcPort == 443 and not impostor and " +
 		"(tcp.PayloadLength > 0 or tcp.Fin or tcp.Rst)"
-	youtubeMediaMinBytes   = 2 << 10
+	youtubeMediaMinBytes   = 12 << 10
 	youtubeMediaMaxBytes   = 32 << 10
 	youtubeMediaIdle       = 6 * time.Second
 	youtubeMediaWindow     = 30 * time.Second

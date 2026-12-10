@@ -24,6 +24,7 @@ func TestYouTubeMediaStallNeedsTwoRecentFlows(t *testing.T) {
 		{"idle at 16 KiB", 16 << 10, 0, youtubeMediaIdle, true},
 		{"reset at 16 KiB", 16 << 10, packet.FlagRST, 0, true},
 		{"still progressing", 16 << 10, 0, youtubeMediaIdle - time.Second, false},
+		{"idle preload", 4 << 10, 0, youtubeMediaIdle, false},
 		{"short handshake", youtubeMediaMinBytes - 1, packet.FlagRST, youtubeMediaIdle, false},
 		{"no payload", 0, 0, youtubeMediaWindow, false},
 		{"healthy", youtubeMediaMaxBytes, packet.FlagRST, youtubeMediaIdle, false},
