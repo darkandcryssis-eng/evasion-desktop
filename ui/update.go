@@ -673,12 +673,26 @@ func (a *App) resumeAfterUpdate(ctx context.Context, r resumeState) {
 	}
 }
 
+func (u *updater) macDownloadURL() string {
+	u.mu.Lock()
+	base := strings.TrimRight(strings.TrimSpace(u.activeMirror), "/")
+	if base == "" {
+		base = strings.TrimRight(strings.TrimSpace(u.releases), "/")
+	}
+	latest := strings.TrimSpace(u.state.Latest)
+	u.mu.Unlock()
+	if latest != "" {
+		return base + "/download/v" + latest + "/" + updateAssetMac
+	}
+	return base + "/latest/download/" + updateAssetMac
+}
+
 // InstallUpdate ставит найденную версию и перезапускает Evasion. Всё, что
 // было включено (обход, игровой фильтр), новая копия включит снова.
 func (a *App) InstallUpdate() error {
 	if runtime.GOOS == "darwin" {
 		// Приложение на macOS — пакет .app: новую версию ставит пользователь.
-		return openPath(updateReleases + "/latest/download/" + updateAssetMac)
+		return openPath(a.updates.macDownloadURL())
 	}
 	engine := a.engine.snapshot()
 	games := a.games.snapshot().Phase

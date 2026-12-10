@@ -559,6 +559,9 @@ func TestUpdaterMultiMirrorFallbackAndEd25519Verification(t *testing.T) {
 	if !st.Available || st.Latest != "0.1.6" {
 		t.Fatalf("check state = %+v, want available 0.1.6", st)
 	}
+	if gotMac := u.macDownloadURL(); gotMac != mirror.URL+"/releases/download/v0.1.6/"+updateAssetMac {
+		t.Fatalf("macDownloadURL = %q, want mirror URL", gotMac)
+	}
 
 	// Reset activeMirror to force download to try primary (forged sig) first,
 	// reject it, and fall back to mirror (valid Ed25519 sig).
