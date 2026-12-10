@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/core"
@@ -75,6 +76,7 @@ type discordEvolver struct {
 	path        string
 	watchProbe  probeWatcher
 	allowlist   func() bool
+	networkMu   sync.Mutex
 	fingerprint string
 }
 
@@ -123,14 +125,6 @@ func newDiscordEvolver(provider proxy.MultiGroupProvider, dial netbind.DialConte
 	}
 }
 
-// restore возвращает в ротацию выведенные ранее стратегии этой сети и их счёт.
-// Вызывается до восстановления действующих стратегий, чтобы выбранный потомок
-// нашёлся в группе.
-func (e *discordEvolver) restore() {
-	e.fingerprint = networkFingerprint()
-	e.restoreNetwork(e.fingerprint)
-}
-
 func (e *discordEvolver) restoreNetwork(fingerprint string) {
 	if fingerprint == "" {
 		return
@@ -158,14 +152,11 @@ func (e *discordEvolver) restoreNetwork(fingerprint string) {
 	}
 }
 
-func (e *discordEvolver) syncNetwork() {
-	next := networkFingerprint()
-	if next == e.fingerprint {
-		return
-	}
+func (e *discordEvolver) syncNetwork(next string) {
 	clear(e.evolved)
 	e.minBytes = 0
 	e.fingerprint = next
+	e.restoreNetwork(next)
 }
 
 func (e *discordEvolver) admit(s *strategy.Strategy) (core.StrategyID, bool) {
@@ -238,21 +229,25 @@ func (e *discordEvolver) run(ctx context.Context) {
 		return
 	}
 	for {
-		e.syncNetwork()
+		e.networkMu.Lock()
+		fingerprint := e.fingerprint
 		pause := mobileAllowlistInterval
-		if e.allowlist == nil || !e.allowlist() {
+		if networkFingerprint() != fingerprint {
+			pause = rotationSaveInterval
+		} else if e.allowlist == nil || !e.allowlist() {
 			pause = evolvePause
 			if err := e.cycle(ctx); err != nil && ctx.Err() == nil {
 				e.log.Info("отбор стратегий Discord: круг пропущен", "причина", err.Error())
 				pause = evolveRetryPause
 			}
 		}
+		e.networkMu.Unlock()
 		waitUntil := time.Now().Add(pause)
 		for time.Now().Before(waitUntil) {
 			if !sleepContext(ctx, min(time.Until(waitUntil), mobileAllowlistInterval)) {
 				return
 			}
-			if networkFingerprint() != e.fingerprint {
+			if networkFingerprint() != fingerprint {
 				break
 			}
 		}

@@ -609,13 +609,15 @@ func runIntercept(opts interceptOptions) error {
 	go allowlist.run(ctx, logger, engine.WatchProbe, youtubeWake)
 	if rotationProvider != nil {
 		rotationProvider.SuspendRotationWhen(allowlist.active)
-		if evolver := newDiscordEvolver(*rotationProvider, (&net.Dialer{}).DialContext, logger); evolver != nil {
+		evolver := newDiscordEvolver(*rotationProvider, (&net.Dialer{}).DialContext, logger)
+		if evolver != nil {
 			evolver.watchProbe = engine.WatchProbe
 			evolver.allowlist = allowlist.active
-			evolver.restore()
+		}
+		stopRotationPersistence := startRotationPersistence(*rotationProvider, logger, evolver)
+		if evolver != nil {
 			go evolver.run(ctx)
 		}
-		stopRotationPersistence := startRotationPersistence(*rotationProvider, logger)
 		defer stopRotationPersistence()
 		active := rotationProvider.ActiveStrategies()
 		for i := range overrideInfos {

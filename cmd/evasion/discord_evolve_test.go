@@ -15,6 +15,7 @@ import (
 	"github.com/fitting-1c/evasion/internal/intercept"
 	"github.com/fitting-1c/evasion/internal/packetexec"
 	"github.com/fitting-1c/evasion/internal/proxy"
+	"github.com/fitting-1c/evasion/internal/rotationstore"
 	"github.com/fitting-1c/evasion/internal/strategy"
 	"github.com/fitting-1c/evasion/internal/tlsfake"
 )
@@ -143,9 +144,40 @@ func TestEvolverPromotesAndPrunes(t *testing.T) {
 	evolver.save()
 	fresh := newDiscordEvolver(evolveTestProvider(t), nil, slog.New(slog.DiscardHandler))
 	fresh.path = evolver.path
-	fresh.restore()
+	fresh.restoreNetwork(fresh.fingerprint)
 	if networkFingerprint() != "" && len(fresh.evolved) != evolveKeep {
 		t.Fatalf("восстановлено %d стратегий, ждали %d", len(fresh.evolved), evolveKeep)
+	}
+}
+
+func TestRotationRestoresLearnedDiscordSelectionOnNetworkReturn(t *testing.T) {
+	dir := t.TempDir()
+	logger := slog.New(slog.DiscardHandler)
+	provider := evolveTestProvider(t)
+	evolver := newDiscordEvolver(provider, nil, logger)
+	evolver.path = filepath.Join(dir, "evolved.json")
+	store := rotationstore.New(filepath.Join(dir, "rotation.json"))
+	const home = "known-network"
+	evolver.fingerprint = home
+	child := plainStrategy(provider.Strategies(evolveReferenceGrp)[0].Strategy)
+	id, added := evolver.admit(child)
+	if !added || !provider.SetActive(evolveReferenceGrp, id) {
+		t.Fatal("could not select the learned Discord strategy")
+	}
+	evolver.evolved[id] = child
+	provider.Record(evolveReferenceGrp, id, true)
+	evolver.save()
+	if err := store.Save(home, provider.ActiveStrategies(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	resetRotationNetwork(provider, store, "other-network", logger, evolver)
+	if len(evolver.evolved) != 0 || provider.ActiveStrategies()[evolveReferenceGrp] == id {
+		t.Fatal("learned strategy leaked onto another network")
+	}
+	resetRotationNetwork(provider, store, home, logger, evolver)
+	if evolver.evolved[id] == nil || provider.ActiveStrategies()[evolveReferenceGrp] != id || provider.Scores(evolveReferenceGrp)[id].Rate() != 1 {
+		t.Fatal("returning to a known network did not restore its learned strategy, score and selection")
 	}
 }
 
