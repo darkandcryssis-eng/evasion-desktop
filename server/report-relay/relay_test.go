@@ -451,3 +451,15 @@ func TestScrubStackWindowsException(t *testing.T) {
 		t.Fatalf("стек:\n%s\nожидалось:\n%s", got, want)
 	}
 }
+
+func TestScrubStackWindowsRuntimeSignal(t *testing.T) {
+	const fatal = "fatal error: unexpected signal during runtime execution"
+	const signal = "[signal 0xc0000005 code=0x0 addr=0x18 pc=0x7ffb1c2d3e4f]"
+	in := fatal + "\n" + signal + "\n\nruntime stack:\nruntime.sigpanic()\n" +
+		"\tC:/Users/Ivan/src/go/runtime/signal_windows.go:379 +0xd8 fp=0x20 sp=0x10 pc=0x40\n" +
+		"[signal token=must-not-leak]\n"
+	want := fatal + "\n" + signal + "\nruntime stack:\nruntime.sigpanic(...)\n\truntime/signal_windows.go:379"
+	if got := scrubStack(in); got != want {
+		t.Fatalf("stack = %q, want %q", got, want)
+	}
+}

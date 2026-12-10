@@ -246,3 +246,43 @@ func TestTakeCrashSkipsOlder(t *testing.T) {
 		t.Fatal("старое падение отправлено повторно")
 	}
 }
+
+func TestPreviousAppCrashUsesRuntimeStderr(t *testing.T) {
+	const fatal = "fatal error: unexpected signal during runtime execution"
+	const signal = "[signal 0xc0000005 code=0x0 addr=0x18 pc=0x7ffb1c2d3e4f]"
+	const trace = fatal + "\n" + signal + "\n\nruntime stack:\nruntime.sigpanic()\n" +
+		"\tC:/Users/Ivan/src/go/runtime/signal_windows.go:379 +0xd8 fp=0x20 sp=0x10 pc=0x40\n"
+	for _, tc := range []struct {
+		name, stderr string
+		unclean      bool
+		wantStack    string
+	}{
+		{"prefer full runtime trace", "ordinary startup warning\n" + trace, true,
+			fatal + "\n" + signal + "\nruntime stack:\nruntime.sigpanic(...)\n\truntime/signal_windows.go:379"},
+		{"unrelated stderr", "ordinary startup warning\n", true, fatal},
+		{"clean session stderr", trace, false, fatal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := newTestReporter(t)
+			dir := t.TempDir()
+			stderr := filepath.Join(dir, "stderr.previous.log")
+			if err := os.WriteFile(stderr, []byte(tc.stderr), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if at := r.now().Add(-time.Minute); os.Chtimes(stderr, at, at) != nil {
+				t.Fatal("could not set stderr timestamp")
+			}
+			crash := filepath.Join(dir, "crash.previous.log")
+			if err := os.WriteFile(crash, []byte(fatal+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			summary, stack := r.previousAppCrash(dir, tc.unclean)
+			if got := scrubStack(stack); summary != fatal || got != tc.wantStack {
+				t.Fatalf("summary=%q, stack=%q; want stack=%q", summary, got, tc.wantStack)
+			}
+			if summary, stack := r.previousAppCrash(dir, true); summary != "" || stack != "" {
+				t.Fatalf("crash reported again: %q, %q", summary, stack)
+			}
+		})
+	}
+}

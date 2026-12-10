@@ -47,15 +47,20 @@ func openCrashLog(dir string) (*os.File, error) {
 	return os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 }
 
-func (a *App) startReliabilityLog() {
-	dir := dataDir()
-	a.previousUnclean = sessionWasUnclean(filepath.Join(dir, "session.json"))
-	a.sessionPath = filepath.Join(dir, "session.json")
+func installCrashLogging(dir string) {
+	debug.SetTraceback("system")
 	if f, err := openCrashLog(dir); err == nil {
 		_ = debug.SetCrashOutput(f, debug.CrashOptions{})
 		_ = f.Close()
 	}
 	captureStderr(dir)
+}
+
+func (a *App) startReliabilityLog() {
+	dir := dataDir()
+	a.previousUnclean = sessionWasUnclean(filepath.Join(dir, "session.json"))
+	a.sessionPath = filepath.Join(dir, "session.json")
+	installCrashLogging(dir)
 	_ = markSession(a.sessionPath, false)
 }
 
