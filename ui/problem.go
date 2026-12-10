@@ -70,6 +70,9 @@ func buildProblemVerdicts(running bool, off []string, services []ServiceDiagnost
 		return append(out, ProblemVerdict{ID: id, Name: name, Status: status, Text: text})
 	}
 	var out []ProblemVerdict
+	if youtube.Phase == "mobile_allowlist" {
+		out = add(out, "network", "Доступ к сети", "", "unknown", "Похоже на мобильный режим белых списков: российские сайты отвечают, внешние недоступны. Автоподбор приостановлен.")
+	}
 	s, t := probe("discord-api", "discord-gateway", discordClientDiagnostic, discordGatewayClientDiagnostic)
 	out = add(out, "discord", "Discord", "discord", s, t)
 	s, t = voiceVerdict(running, disabled["voice-warp"], logs)
@@ -131,10 +134,13 @@ func youtubeVerdict(running bool, h YouTubeHealthView) (string, string) {
 	if !h.Fresh {
 		return "unknown", "Автопроверка ещё не дала результата"
 	}
+	if h.Phase == "inconclusive" || h.Phase == "mobile_allowlist" {
+		return "unknown", "Автопроверка не подтвердила работу обхода"
+	}
 	names := map[string]string{"site": "сайт", "image": "превью", "media_transport": "видео"}
 	var failed []string
 	for _, c := range h.Checks {
-		if n, ok := names[c.Target]; ok && !c.OK && (c.Target != "media_transport" || h.MediaObserved) {
+		if n, ok := names[c.Target]; ok && !c.OK && c.Outcome != "inconclusive" && (c.Target != "media_transport" || h.MediaObserved) {
 			failed = append(failed, n)
 		}
 	}

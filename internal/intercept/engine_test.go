@@ -57,6 +57,33 @@ var helloPayload = []byte{
 	0xee, 0xff, 0x00, 0x11, 0x22,
 }
 
+type probeSocket struct {
+	net.Conn
+	local, remote *net.TCPAddr
+}
+
+func (c probeSocket) LocalAddr() net.Addr  { return c.local }
+func (c probeSocket) RemoteAddr() net.Addr { return c.remote }
+
+func TestWatchProbeOnlyCreditsTheMatchingConnection(t *testing.T) {
+	pkt := packetV4(t, helloPayload, core.DirectionOutbound)
+	e := &Engine{}
+	watch := func(port int) func() core.StrategyID {
+		return e.WatchProbe(probeSocket{
+			local:  &net.TCPAddr{IP: net.ParseIP("10.0.0.1"), Port: port},
+			remote: &net.TCPAddr{IP: net.ParseIP("93.184.216.34"), Port: 443},
+		})
+	}
+	other := watch(50001)
+	matching := watch(50000)
+	if !e.recordProbeApplication(pkt, 50000, "actual") || matching() != "actual" || other() != "" {
+		t.Fatal("application did not match the exact connection")
+	}
+	if e.recordProbeApplication(pkt, 50000, "actual") {
+		t.Fatal("completed probe still registered")
+	}
+}
+
 // testDetector распознаёт ClientHello по первому байту 0x16 — без tlsparse,
 // чтобы проверять логику цикла, а не разбор TLS.
 func testDetector(payload []byte) ([]byte, bool, bool) {
@@ -1284,13 +1311,15 @@ func TestShortHelloUnderOverlapIsSplitNotRaw(t *testing.T) {
 		t.Fatalf("контроль: hello %d байт, нужен короче cover'а", len(hello))
 	}
 	const seq = uint32(9000)
-	src := capture.NewSyntheticSource(packetV4Seq(t, hello, core.DirectionOutbound, 50000, seq))
+	pkt := packetV4Seq(t, hello, core.DirectionOutbound, 50000, seq)
+	src := capture.NewSyntheticSource(pkt)
 	sink := &capture.SyntheticSink{}
+	provider := &failureRecordingProvider{StrategyProvider: fakeProvider{matchSNI: name, sel: proxy.Selection{Strategy: overlapStrategy(), ID: "overlap"}}}
 	e, err := New(Options{
 		Source:   src,
 		Sink:     sink,
 		Flows:    flow.NewTable(16, time.Minute, TLSHelloDetector),
-		Provider: fakeProvider{matchSNI: name, sel: proxy.Selection{Strategy: overlapStrategy(), ID: core.StrategyID("overlap")}},
+		Provider: provider,
 		Exec:     packetexec.New(),
 		Parse:    TLSHelloParser,
 
@@ -1320,6 +1349,14 @@ func TestShortHelloUnderOverlapIsSplitNotRaw(t *testing.T) {
 	}
 	if covered != len(hello) || !bytes.Equal(stream, hello) {
 		t.Fatal("части не складываются в исходный hello")
+	}
+	key, _ := desyncKeyForPacket(pkt)
+	if got := e.recentDesync[key].strategyID; got != shortHelloFallbackID {
+		t.Fatalf("applied strategy = %q, want %q", got, shortHelloFallbackID)
+	}
+	e.OnInboundRST(key.remote, key.localPort)
+	if len(provider.failures) != 1 || provider.failures[0] != (reportedFailure{name, "overlap"}) {
+		t.Fatalf("failures = %+v, want a failure for the selected profile", provider.failures)
 	}
 }
 

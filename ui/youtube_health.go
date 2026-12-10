@@ -8,12 +8,14 @@ import (
 )
 
 type YouTubeCheck struct {
-	Target string `json:"target"`
-	Stage  string `json:"stage"`
-	OK     bool   `json:"ok"`
-	Code   int    `json:"code"`
-	MS     int64  `json:"ms"`
-	DNS    string `json:"dns,omitempty"`
+	Target  string `json:"target"`
+	Stage   string `json:"stage"`
+	OK      bool   `json:"ok"`
+	Code    int    `json:"code"`
+	MS      int64  `json:"ms"`
+	DNS     string `json:"dns,omitempty"`
+	Outcome string `json:"outcome,omitempty"`
+	Reason  string `json:"reason,omitempty"`
 }
 type YouTubeHealthView struct {
 	Running       bool           `json:"running"`
@@ -31,7 +33,7 @@ type YouTubeHealthView struct {
 }
 
 func sanitizeYouTubeHealth(v YouTubeHealthView) YouTubeHealthView {
-	v.Phase = allowed(v.Phase, "waiting", "awaiting_media", "stopped", "disabled", "checking", "healthy", "degraded", "network_down", "recovering", "recovered", "unavailable", "dns_error")
+	v.Phase = allowed(v.Phase, "waiting", "awaiting_media", "stopped", "disabled", "checking", "healthy", "degraded", "network_down", "recovering", "recovered", "unavailable", "dns_error", "inconclusive", "mobile_allowlist")
 	if !v.MediaObserved && (v.Phase == "healthy" || v.Phase == "recovered") {
 		v.Phase = "awaiting_media"
 	}
@@ -54,7 +56,13 @@ func sanitizeYouTubeHealth(v YouTubeHealthView) YouTubeHealthView {
 		}
 		seen[target] = true
 		c.Target = target
-		c.Stage = allowed(c.Stage, "dns", "tcp", "tls", "http")
+		c.Stage = allowed(c.Stage, "dns", "tcp", "udp", "tls", "http", "transfer")
+		if allowed(c.Outcome, "ok", "fail", "inconclusive") == "unknown" {
+			c.Outcome = ""
+		}
+		if allowed(c.Reason, "resolve_failed", "connect_failed", "strategy_not_applied", "canceled", "local_error", "tls_rejected", "timeout") == "unknown" {
+			c.Reason = ""
+		}
 		if c.OK || c.Stage != "dns" || allowed(c.DNS, "timeout", "not_found", "error") == "unknown" {
 			c.DNS = ""
 		}
@@ -71,6 +79,10 @@ func readYouTubeHealth(base string, pid int, running bool, now time.Time) YouTub
 		return v
 	}
 	v.Phase = "waiting"
+	if readMobileAllowlist(base, pid, now) {
+		v.Phase, v.Fresh = "mobile_allowlist", true
+		return v
+	}
 	b, e := os.ReadFile(filepath.Join(base, "state", "youtube-health.json"))
 	if e != nil || len(b) > 16384 {
 		return v
@@ -92,6 +104,9 @@ func readYouTubeHealth(base string, pid int, running bool, now time.Time) YouTub
 	if json.Unmarshal(b, &raw) != nil || raw.PID != pid || now.Sub(raw.At) > 5*time.Minute || raw.At.After(now.Add(time.Minute)) {
 		return v
 	}
+	if raw.Phase == "mobile_allowlist" {
+		return v
+	}
 	return sanitizeYouTubeHealth(YouTubeHealthView{Running: true, Fresh: true, Phase: raw.Phase, Profile: raw.Profile, Route: raw.Route, CheckedAt: func() string {
 		if raw.CheckedAt.IsZero() {
 			return ""
@@ -103,6 +118,19 @@ func readYouTubeHealth(base string, pid int, running bool, now time.Time) YouTub
 		}
 		return raw.HealthyAt.UTC().Format(time.RFC3339Nano)
 	}(), Switches: raw.Switches, Rollbacks: raw.Rollbacks, Failures: raw.Failures, MediaObserved: raw.MediaObserved, Checks: raw.Checks})
+}
+
+func readMobileAllowlist(base string, pid int, now time.Time) bool {
+	data, err := os.ReadFile(filepath.Join(base, "state", "mobile-allowlist.json"))
+	if err != nil || len(data) > 4096 {
+		return false
+	}
+	var state struct {
+		PID    int       `json:"pid"`
+		At     time.Time `json:"at"`
+		Active bool      `json:"active"`
+	}
+	return json.Unmarshal(data, &state) == nil && state.Active && state.PID == pid && !state.At.After(now.Add(time.Minute)) && now.Sub(state.At) < 75*time.Second
 }
 func (a *App) youTubeHealth() YouTubeHealthView {
 	state := a.engine.snapshot()

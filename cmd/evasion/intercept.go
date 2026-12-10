@@ -470,21 +470,6 @@ func runIntercept(opts interceptOptions) error {
 		})
 	}
 
-	if rotationProvider != nil {
-		report := newDiscordStallReport(provider, rotationProvider)
-		discordStallReport.Store(&report)
-		defer discordStallReport.Store(nil)
-		adopt := func(from, to string) (core.StrategyID, bool) {
-			id := rotationProvider.ActiveStrategies()[from]
-			if id == "" || rotationProvider.ActiveStrategies()[to] == id {
-				return id, false
-			}
-			return id, rotationProvider.SetActive(to, id)
-		}
-		discordAdoptStrategy.Store(&adopt)
-		defer discordAdoptStrategy.Store(nil)
-	}
-
 	var youtube *youtubeMux
 	if !cfg.Observe && domainSet.Matches("www.youtube.com", "www.youtube.com") && youtubetune.ValidateVideoGroup(cfg) == nil {
 		youtube, err = newYouTubeMux(provider, domainSet)
@@ -643,12 +628,23 @@ func runIntercept(opts interceptOptions) error {
 	if err != nil {
 		return err
 	}
+	allowlist := &mobileAllowlist{}
+	var youtubeWake chan<- struct{}
+	if youtube != nil {
+		youtubeWake = youtube.wake
+	}
+	go allowlist.run(ctx, logger, engine.WatchProbe, youtubeWake)
 	if rotationProvider != nil {
-		if evolver := newDiscordEvolver(*rotationProvider, (&net.Dialer{}).DialContext, logger); evolver != nil {
-			evolver.restore()
+		rotationProvider.SuspendRotationWhen(allowlist.active)
+		evolver := newDiscordEvolver(*rotationProvider, (&net.Dialer{}).DialContext, logger)
+		if evolver != nil {
+			evolver.watchProbe = engine.WatchProbe
+			evolver.allowlist = allowlist.active
+		}
+		stopRotationPersistence := startRotationPersistence(*rotationProvider, logger, evolver)
+		if evolver != nil {
 			go evolver.run(ctx)
 		}
-		stopRotationPersistence := startRotationPersistence(*rotationProvider, logger)
 		defer stopRotationPersistence()
 		active := rotationProvider.ActiveStrategies()
 		for i := range overrideInfos {
@@ -667,6 +663,8 @@ func runIntercept(opts interceptOptions) error {
 		autoCtx, autoCancel := context.WithCancel(ctx)
 		autoDone := make(chan struct{})
 		monitor := newYouTubeRecovery(youtube, cfg, defaultStateDir)
+		youtube.watchProbe = engine.WatchProbe
+		monitor.allowlist = allowlist.active
 		monitor.log = logger
 		monitor.paused = engine.Transparent
 		if !route.Tunnel {
@@ -677,6 +675,7 @@ func runIntercept(opts interceptOptions) error {
 		dnsFix := &youtubeDNSFix{ctx: ctx, logger: logger}
 		defer dnsFix.close()
 		monitor.onDNSBlocked = dnsFix.enable
+		monitor.resetDNS = dnsFix.close
 		if route.Tunnel {
 			// Сторонний VPN: проверки и сам YouTube идут мимо туннеля, под
 			// обход; VPN остаётся запасным путём.

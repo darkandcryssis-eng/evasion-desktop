@@ -57,6 +57,29 @@ func TestFailureWithoutScoresKeepsRoundRobin(t *testing.T) {
 	}
 }
 
+func TestRotationSuspendsAndClearsNetworkHistory(t *testing.T) {
+	p, ids, strategies := scoreProvider(t)
+	p.Record("g", ids[2], true)
+	if _, ok := p.AddStrategy("g", strategies[3]); !ok {
+		t.Fatal("could not add a learned strategy")
+	}
+	suspended := true
+	p.SuspendRotationWhen(func() bool { return suspended })
+	p.ReportFailure("a.example", ids[0])
+	if p.ActiveStrategies()["g"] != ids[0] || p.Scores("g")[ids[0]].Fail != 0 {
+		t.Fatal("suspended rotation consumed a failure")
+	}
+	suspended = false
+	p.ReportFailure("a.example", ids[0])
+	if p.ActiveStrategies()["g"] != ids[2] {
+		t.Fatal("rotation did not resume")
+	}
+	p.ResetNetwork()
+	if p.ActiveStrategies()["g"] != ids[0] || len(p.Scores("g")) != 0 || len(p.Strategies("g")) != 3 {
+		t.Fatal("network reset retained the old strategy or scores")
+	}
+}
+
 func TestTrustedStrategySurvivesSingleFailure(t *testing.T) {
 	p, ids, _ := scoreProvider(t)
 	for range 6 {

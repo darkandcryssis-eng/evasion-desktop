@@ -163,13 +163,16 @@ export function ServicesScreen({ state, onOpen }: { state: AppState | null; onOp
     if (!live) return <ServiceLive status="Обход выключен" tone="idle" rows={[]} compact={compact} />;
     const strategy = x.groups.find((g) => g.active)?.active;
     const domains = x.groups.reduce((n, g) => n + g.domains.length, 0);
+    if (tuning.value?.health?.phase === "mobile_allowlist" && (x.kind === "youtube" || x.kind === "discord")) {
+      return <ServiceLive status={ytPhases.mobile_allowlist} tone="fail" rows={[]} compact={compact} />;
+    }
     if (x.kind === "youtube") {
       const h = tuning.value?.health;
       const phase = h?.phase ?? "waiting";
       const tone = phase === "healthy" || phase === "recovered" ? "ok" : phase === "checking" || phase === "recovering" ? "busy" : phase === "unavailable" || phase === "network_down" || phase === "dns_error" || phase === "degraded" ? "fail" : "idle";
       const rows: LiveRow[] = h?.fresh ? h.checks.filter((c) => ytTargets[c.target]).map((c) => {
         const waitingMedia = c.target === "media_transport" && !h.mediaObserved;
-        return { label: ytTargets[c.target], value: waitingMedia ? "ждём видео" : c.ok ? `${c.ms} мс` : ytDNS[c.dns ?? ""] ?? ytStages[c.stage] ?? "сбой", tone: waitingMedia ? "idle" : c.ok ? "ok" : "fail" };
+        return { label: ytTargets[c.target], value: waitingMedia ? "ждём видео" : c.ok ? `${c.ms} мс` : ytCheckDetail(c), tone: waitingMedia || c.outcome === "inconclusive" ? "idle" : c.ok ? "ok" : "fail" };
       }) : [];
       if (h?.fresh && h.profile) rows.push({ label: "Способ", value: ytProfileName(h.profile) ?? h.profile });
       return <ServiceLive status={ytPhases[phase] ?? "Проверка недоступна"} tone={tone} rows={rows} compact={compact} />;
@@ -536,10 +539,14 @@ export function DiagnosticsScreen({ state }: { state: AppState | null }) {
 /* ═════════════ Настройки ═════════════ */
 const ytProfiles: Record<string, string> = { current: "Базовый способ", "media-sld": "Защита видеоподключений", "split-sld": "Разделение домена", "badsum-split": "Ложная контрольная сумма", "fake-sld": "Защита домена", split: "Разделение соединения", "split-forward": "Совместимый способ", overlap: "Альтернативный способ", "fake-forward": "Совместимая защита", "fake-split": "Дополнительная защита", "fake-overlap": "Альтернативная защита" };
 const ytProfileName = (name: string): string | undefined => ytProfiles[name] ?? (name.startsWith("evo-") ? "Выведенный способ" : undefined);
-const ytPhases: Record<string, string> = { waiting: "Готовимся к проверке", awaiting_media: "Откройте видео для проверки", stopped: "Включите обход", disabled: "YouTube исключён из обхода", checking: "Проверяем соединение", healthy: "Проверенные адреса доступны", degraded: "Перепроверяем сбой", recovering: "Подбираем подключение", recovered: "Подключение восстановлено", network_down: "Проверьте интернет", dns_error: "Адрес не найден — проверим снова", unavailable: "Нет подключения — попробуем снова" };
+const ytPhases: Record<string, string> = { waiting: "Готовимся к проверке", awaiting_media: "Откройте видео для проверки", stopped: "Включите обход", disabled: "YouTube исключён из обхода", checking: "Проверяем соединение", healthy: "Проверенные адреса доступны", degraded: "Перепроверяем сбой", recovering: "Подбираем подключение", recovered: "Подключение восстановлено", network_down: "Проверьте интернет", dns_error: "Адрес не найден — проверим снова", inconclusive: "Проверка не дала результата — повторим", mobile_allowlist: "Похоже на режим белых списков: российские сайты отвечают, внешние недоступны. Автоподбор приостановлен.", unavailable: "Нет подключения — попробуем снова" };
 const ytTargets: Record<string, string> = { site: "Сайт", image: "Превью", media_transport: "Видео" };
-const ytStages: Record<string, string> = { dns: "ошибка DNS", tcp: "нет соединения", tls: "не отвечает HTTPS", http: "нет ответа" };
+const ytStages: Record<string, string> = { dns: "ошибка DNS", tcp: "нет соединения", udp: "нет ответа UDP", tls: "сбой TLS", http: "не прошла проверка HTTP", transfer: "сбой передачи данных" };
 const ytDNS: Record<string, string> = { not_found: "адрес не найден", timeout: "DNS не ответил", error: "ошибка DNS" };
+function ytCheckDetail(c: {stage: string; dns?: string; outcome?: string; reason?: string}) {
+  if (c.reason === "strategy_not_applied") return "стратегия не применена";
+  return ytDNS[c.dns ?? ""] ?? ytStages[c.stage] ?? (c.outcome === "inconclusive" ? "не проверено" : "сбой");
+}
 
 function ReportTelegramRow() {
   const [link, setLink] = useState<ReportTelegramState>({ name: "", pending: false });
@@ -605,7 +612,7 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, 
   const change = async (fn: () => Promise<void>) => { setBusy(true); setError(""); try { await fn(); } catch (e) { setError(String(e)); } finally { setBusy(false); } };
   const health = tuning.value?.health;
   const phase = health?.phase ?? "waiting";
-  const tone: Tone = phase === "healthy" || phase === "recovered" ? "success" : phase === "unavailable" || phase === "network_down" || phase === "dns_error" || phase === "degraded" ? "warning" : "neutral";
+  const tone: Tone = phase === "healthy" || phase === "recovered" ? "success" : phase === "unavailable" || phase === "network_down" || phase === "dns_error" || phase === "degraded" || phase === "mobile_allowlist" ? "warning" : "neutral";
   const themes: { id: Theme; label: string }[] = [{ id: "black", label: "Тёмная" }, { id: "light", label: "Светлая" }];
   return (
     <div className="page-body settings">
@@ -632,10 +639,10 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, 
         <section className="settile settile--wide" aria-label="Связь">
           <header className="settile__head"><span className="settile__kicker">YouTube</span><Badge tone={tone} pulse={phase === "checking" || phase === "recovering"}>Автоматически</Badge></header>
           <strong className="settile__lead">{ytPhases[phase] ?? "Проверка недоступна"}</strong>
-          {health?.fresh && <div className="meta" tabIndex={0} data-tip={`${ytProfileName(health.profile) ?? "Способ проверяется"} · замен: ${health.switches} · откатов: ${health.rollbacks}`}><span>{health.checkedAt ? `Проверено в ${new Date(health.checkedAt).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}` : "Проверяем…"}</span></div>}
+          {health?.fresh && phase !== "mobile_allowlist" && <div className="meta" tabIndex={0} data-tip={`${ytProfileName(health.profile) ?? "Способ проверяется"} · замен: ${health.switches} · откатов: ${health.rollbacks}`}><span>{health.checkedAt ? `Проверено в ${new Date(health.checkedAt).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}` : "Проверяем…"}</span></div>}
           {health?.fresh && health.checks.length > 0 && <div className="checks">{health.checks.map((c) => {
             const waitingMedia = c.target === "media_transport" && !health.mediaObserved;
-            return <span key={c.target} className={`check check--${waitingMedia ? "idle" : c.ok ? "ok" : "fail"}`}><strong><i />{ytTargets[c.target] ?? "Проверка"}</strong><small>{waitingMedia ? "ждём видео" : c.ok ? `${c.ms} мс` : ytDNS[c.dns ?? ""] ?? ytStages[c.stage] ?? "сбой"}</small></span>;
+            return <span key={c.target} className={`check check--${waitingMedia || c.outcome === "inconclusive" ? "idle" : c.ok ? "ok" : "fail"}`}><strong><i />{ytTargets[c.target] ?? "Проверка"}</strong><small>{waitingMedia ? "ждём видео" : c.ok ? `${c.ms} мс` : ytCheckDetail(c)}</small></span>;
           })}</div>}
           <button type="button" className="settile__folder" disabled={busy} data-tip="Стереть способы обхода, выученные в этой сети, и подобрать их заново. Настройки, WARP и другие сети не затрагиваются" onClick={() => { setNotice(""); setRelearning(true); }}><Icon name="refresh" size={15} />Подобрать заново для этой сети</button>
           <div className="settile__foot" data-tip="Сохранять проверенные подключения для следующего запуска Telegram">

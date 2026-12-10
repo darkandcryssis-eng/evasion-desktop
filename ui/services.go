@@ -13,6 +13,7 @@ import (
 
 type ServiceStep struct {
 	ID         string `json:"id"`
+	Stage      string `json:"stage,omitempty"`
 	Status     string `json:"status"`
 	MS         int64  `json:"ms"`
 	Code       string `json:"code"`
@@ -64,7 +65,7 @@ func routeViews(routes []tgproxy.RouteStatus) []TelegramRoute {
 func serviceView(r netcheck.Result) ServiceDiagnostic {
 	out := ServiceDiagnostic{ID: r.ID, Name: r.Name, Status: r.Status, Summary: r.Summary, Advice: r.Advice, CheckedAt: r.CheckedAt, Route: r.Route, Steps: []ServiceStep{}}
 	for _, s := range r.Steps {
-		out.Steps = append(out.Steps, ServiceStep{ID: s.ID, Status: s.Status, MS: s.MS, Code: s.Code, Detail: s.Detail, Advice: s.Advice, HTTPStatus: s.HTTPStatus})
+		out.Steps = append(out.Steps, ServiceStep{ID: s.ID, Stage: s.Stage, Status: s.Status, MS: s.MS, Code: s.Code, Detail: s.Detail, Advice: s.Advice, HTTPStatus: s.HTTPStatus})
 	}
 	return out
 }

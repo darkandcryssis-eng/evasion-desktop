@@ -19,6 +19,7 @@ import (
 
 type Step struct {
 	ID         string `json:"id"`
+	Stage      string `json:"stage"`
 	Status     string `json:"status"`
 	MS         int64  `json:"ms"`
 	Code       string `json:"code"`
@@ -41,11 +42,12 @@ type Result struct {
 type Endpoint struct {
 	ID, Name, Host, Path string
 	Gateway              bool
+	TransferBytes        int64
 }
 
 var DiscordAPI = Endpoint{ID: "discord-api", Name: "Discord · API", Host: "discord.com", Path: "/api/v10/gateway"}
 var DiscordGateway = Endpoint{ID: "discord-gateway", Name: "Discord · события", Host: "gateway.discord.gg", Path: "/?v=10&encoding=json", Gateway: true}
-var TelegramWeb = Endpoint{ID: "telegram-web", Name: "Telegram · веб-доступ", Host: "web.telegram.org", Path: "/"}
+var TelegramWeb = Endpoint{ID: "telegram-web", Name: "Telegram · веб-доступ", Host: "web.telegram.org", Path: "/", TransferBytes: 16 << 10}
 
 var InstagramWeb = Endpoint{ID: "instagram-web", Name: "Instagram · веб", Host: "www.instagram.com", Path: "/"}
 var ThreadsWeb = Endpoint{ID: "threads-web", Name: "Threads · веб", Host: "www.threads.com", Path: "/"}
@@ -95,6 +97,8 @@ func stageName(id string) string {
 		return "DNS"
 	case "tcp":
 		return "TCP"
+	case "udp":
+		return "UDP"
 	case "route":
 		return "маршрут браузера"
 	case "proxy":
@@ -105,6 +109,8 @@ func stageName(id string) string {
 		return "HTTPS"
 	case "gateway":
 		return "WebSocket"
+	case "transfer":
+		return "передача данных"
 	default:
 		return "MTProto"
 	}
@@ -150,7 +156,11 @@ func check(parent context.Context, endpoint Endpoint, network probeNetwork) (res
 	run := func(id string, operation func() error) bool {
 		start := time.Now()
 		err := operation()
-		step := Step{ID: id, Status: "ok", MS: time.Since(start).Milliseconds(), Code: id + "_ok", Detail: stageName(id) + ": ответ получен"}
+		stage := id
+		if id == "https" || id == "gateway" {
+			stage = "http"
+		}
+		step := Step{ID: id, Stage: stage, Status: "ok", MS: time.Since(start).Milliseconds(), Code: id + "_ok", Detail: stageName(id) + ": ответ получен"}
 		if err != nil {
 			step.Status = "fail"
 			step.Code, step.Detail, step.Advice = Failure(id, err)
@@ -303,20 +313,23 @@ func check(parent context.Context, endpoint Endpoint, network probeNetwork) (res
 		return result
 	}
 	var status int
+	var response *http.Response
+	transport := &http.Transport{DialTLSContext: func(context.Context, string, string) (net.Conn, error) { return secure, nil }, DisableKeepAlives: true, ForceAttemptHTTP2: false}
+	defer transport.CloseIdleConnections()
 	ok := run("https", func() error {
-		transport := &http.Transport{DialTLSContext: func(context.Context, string, string) (net.Conn, error) { return secure, nil }, DisableKeepAlives: true, ForceAttemptHTTP2: false}
-		defer transport.CloseIdleConnections()
 		client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+endpoint.Host+endpoint.Path, nil)
 		if err != nil {
 			return err
 		}
 		req.Header.Set("User-Agent", "Evasion-Diagnostics/1")
-		response, err := client.Do(req)
+		if endpoint.TransferBytes > 0 {
+			req.Header.Set("Accept-Encoding", "identity")
+		}
+		response, err = client.Do(req)
 		if err != nil {
 			return err
 		}
-		defer response.Body.Close()
 		status = response.StatusCode
 		if status < 200 || status >= 400 {
 			return errors.New("http status")
@@ -334,6 +347,9 @@ func check(parent context.Context, endpoint Endpoint, network probeNetwork) (res
 		}
 		return nil
 	})
+	if response != nil {
+		defer response.Body.Close()
+	}
 	result.Steps[len(result.Steps)-1].HTTPStatus = status
 	if !ok {
 		if status != 0 && (status < 200 || status >= 400) {
@@ -344,6 +360,19 @@ func check(parent context.Context, endpoint Endpoint, network probeNetwork) (res
 			result.Summary, result.Advice = last.Detail, last.Advice
 		}
 		return result
+	}
+	if status == http.StatusOK && endpoint.TransferBytes > 0 && response.ContentLength != 0 {
+		want := endpoint.TransferBytes
+		if response.ContentLength > 0 {
+			want = min(want, response.ContentLength)
+		}
+		run("transfer", func() error {
+			_, err := io.CopyN(io.Discard, response.Body, want)
+			if errors.Is(err, io.EOF) && response.ContentLength < 0 {
+				return nil
+			}
+			return err
+		})
 	}
 	return result
 }

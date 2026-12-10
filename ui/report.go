@@ -185,7 +185,7 @@ func reportCode(value string) string {
 	if value == "" {
 		return ""
 	}
-	for _, stage := range []string{"dns", "tcp", "tls", "https", "gateway", "mtproto", "channel", "route", "proxy"} {
+	for _, stage := range []string{"dns", "tcp", "udp", "tls", "https", "gateway", "transfer", "mtproto", "channel", "route", "proxy"} {
 		for _, suffix := range []string{"_ok", "_timeout", "_error"} {
 			if value == stage+suffix {
 				return value
@@ -224,7 +224,7 @@ func buildSafeReport(phase string, telegram TelegramState, services []ServiceDia
 			v.Route = allowed(s.Route, netcheck.RouteDirect, netcheck.RouteEvasionProxy, netcheck.RouteSystemProxy, netcheck.RouteUnknown)
 		}
 		for _, step := range s.Steps {
-			stage := allowed(step.ID, "dns", "tcp", "tls", "https", "gateway", "mtproto", "route", "proxy")
+			stage := allowed(step.ID, "dns", "tcp", "udp", "tls", "https", "gateway", "transfer", "mtproto", "route", "proxy")
 			v.Steps = append(v.Steps, reportStep{Stage: stage, Status: allowed(step.Status, "ok", "fail"), Code: reportCode(step.Code), MS: max(0, step.MS)})
 			discordHTTP := (id == netcheck.DiscordAPI.ID || id == discordClientDiagnostic) && (stage == "https" || stage == "proxy")
 			browserCONNECT := browserRoute && stage == "proxy"

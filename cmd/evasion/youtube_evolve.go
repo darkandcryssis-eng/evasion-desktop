@@ -364,24 +364,33 @@ func (a *youtubeRecovery) evolve(ctx context.Context, old, id, media string, obs
 		e.seen[sid] = true
 		tested++
 		start := time.Now()
-		passed := true
-		for pass := 0; pass < youtubeScanPasses && passed; pass++ {
-			_, passed = a.verify(ctx, name)
+		outcome := core.OutcomeOK
+		for pass := 0; pass < youtubeScanPasses && outcome == core.OutcomeOK; pass++ {
+			_, outcome = a.verify(ctx, name)
 		}
 		ms := time.Since(start).Milliseconds() / youtubeScanPasses
 		if latest, _ := a.p.mediaHost(); ctx.Err() != nil || a.identity() != id || latest != media {
 			a.p.removeChoice(name)
 			return false, true
 		}
-		if !passed {
+		if outcome == core.OutcomeInconclusive {
+			// Проверка не дала ответа: потомка не браковать, вывод — в другой раз.
+			a.p.removeChoice(name)
+			return false, false
+		}
+		if outcome != core.OutcomeOK {
 			a.p.removeChoice(name)
 			e.reject(sid)
 			continue
 		}
-		ok, stop := a.adopt(ctx, name, old, id, media, observed)
+		ok, stop, inconclusive := a.adopt(ctx, name, old, id, media, observed)
 		if stop {
 			a.p.removeChoice(name)
 			return false, true
+		}
+		if inconclusive {
+			a.p.removeChoice(name)
+			return false, false
 		}
 		if !ok {
 			a.p.removeChoice(name)

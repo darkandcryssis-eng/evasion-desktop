@@ -20,7 +20,7 @@ const youtubeDNSFilter = "outbound and udp and udp.DstPort == 53 and not loopbac
 // как уйдёт провайдеру.
 const youtubeDNSPriority = 900
 
-// youtubeDNSFix включает подмену DNS для YouTube один раз за сеанс движка: когда
+// youtubeDNSFix включает подмену DNS для YouTube один раз на сеть: когда
 // автоподбор видит, что YouTube не открывается только из-за DNS провайдера.
 type youtubeDNSFix struct {
 	ctx    context.Context
@@ -127,6 +127,7 @@ func (y *youtubeDNSFix) close() {
 	y.mu.Lock()
 	stop := y.stop
 	y.stop = nil
+	y.on = false
 	y.mu.Unlock()
 	if stop != nil {
 		stop()
