@@ -47,6 +47,7 @@ type Endpoint struct {
 
 var DiscordAPI = Endpoint{ID: "discord-api", Name: "Discord · API", Host: "discord.com", Path: "/api/v10/gateway"}
 var DiscordGateway = Endpoint{ID: "discord-gateway", Name: "Discord · события", Host: "gateway.discord.gg", Path: "/?v=10&encoding=json", Gateway: true}
+var DiscordCDN = Endpoint{ID: "discord-cdn", Name: "Discord · CDN", Host: "cdn.discordapp.com", Path: "/embed/avatars/0.png", TransferBytes: 1 << 10}
 var TelegramWeb = Endpoint{ID: "telegram-web", Name: "Telegram · веб-доступ", Host: "web.telegram.org", Path: "/", TransferBytes: 16 << 10}
 
 var InstagramWeb = Endpoint{ID: "instagram-web", Name: "Instagram · веб", Host: "www.instagram.com", Path: "/"}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +35,7 @@ type ServiceDiagnostic struct {
 type TelegramRoute struct {
 	DC        int    `json:"dc"`
 	Media     bool   `json:"media"`
+	IPv6      bool   `json:"ipv6,omitempty"`
 	DownBPS   int64  `json:"downBps,omitempty"`
 	Code      string `json:"code"`
 	Reason    string `json:"reason"`
@@ -57,7 +59,7 @@ type SpeedSample struct {
 func routeViews(routes []tgproxy.RouteStatus) []TelegramRoute {
 	out := make([]TelegramRoute, 0, len(routes))
 	for _, r := range routes {
-		out = append(out, TelegramRoute{DC: r.DC, Media: r.Media, DownBPS: r.DownBPS, Code: r.Code, Reason: r.Reason, ID: r.ID, Host: r.Host, Kind: r.Kind, Status: r.Status, LatencyMS: r.LatencyMS, Failures: r.Failures, Stability: r.Stability, Drops: r.Drops, CheckedAt: r.CheckedAt, RetryAt: r.RetryAt})
+		out = append(out, TelegramRoute{DC: r.DC, Media: r.Media, IPv6: r.IPv6, DownBPS: r.DownBPS, Code: r.Code, Reason: r.Reason, ID: r.ID, Host: r.Host, Kind: r.Kind, Status: r.Status, LatencyMS: r.LatencyMS, Failures: r.Failures, Stability: r.Stability, Drops: r.Drops, CheckedAt: r.CheckedAt, RetryAt: r.RetryAt})
 	}
 	return out
 }
@@ -130,13 +132,14 @@ func (a *App) GetServiceDiagnostics() []ServiceDiagnostic {
 const (
 	discordClientDiagnostic        = "discord-api-client"
 	discordGatewayClientDiagnostic = "discord-gateway-client"
+	discordCDNClientDiagnostic     = "discord-cdn-client"
 )
 
 func (a *App) reportServiceDiagnostics() []ServiceDiagnostic {
 	a.reportMu.Lock()
 	defer a.reportMu.Unlock()
 	results := append([]ServiceDiagnostic{}, a.serviceResults...)
-	for _, r := range []ServiceDiagnostic{a.discordClientResult, a.discordGatewayClientResult} {
+	for _, r := range []ServiceDiagnostic{a.discordClientResult, a.discordGatewayClientResult, a.discordCDNClientResult} {
 		if r.ID != "" {
 			results = append(results, r)
 		}
@@ -161,10 +164,10 @@ func (a *App) refreshReportDiagnostics() {
 func (a *App) runServiceDiagnostics() []ServiceDiagnostic {
 	ctx, cancel := a.serviceContext()
 	defer cancel()
-	endpoints := []netcheck.Endpoint{netcheck.TelegramWeb, netcheck.DiscordAPI, netcheck.DiscordGateway, netcheck.InstagramWeb, netcheck.ThreadsWeb}
-	results := make([]ServiceDiagnostic, len(endpoints)+1)
+	endpoints := []netcheck.Endpoint{netcheck.TelegramWeb, netcheck.DiscordAPI, netcheck.DiscordGateway, netcheck.DiscordCDN, netcheck.InstagramWeb, netcheck.ThreadsWeb}
+	results := make([]ServiceDiagnostic, len(endpoints)+4)
 	var wg sync.WaitGroup
-	var discordClient, discordGatewayClient ServiceDiagnostic
+	var discordClient, discordGatewayClient, discordCDNClient ServiceDiagnostic
 	proxy, _ := a.engine.discordProxyAddress()
 	clientRoute := func(ctx context.Context, target string) (netcheck.ProxyRoute, error) {
 		return discordClientRoute(ctx, proxy, target)
@@ -177,31 +180,148 @@ func (a *App) runServiceDiagnostics() []ServiceDiagnostic {
 		discordGatewayClient = serviceView(netcheck.CheckDiscordClient(ctx, netcheck.DiscordGateway, clientRoute))
 		discordGatewayClient.ID = discordGatewayClientDiagnostic
 	})
+	wg.Go(func() {
+		discordCDNClient = serviceView(netcheck.CheckDiscordClient(ctx, netcheck.DiscordCDN, clientRoute))
+		discordCDNClient.ID = discordCDNClientDiagnostic
+	})
 	for i, endpoint := range endpoints {
 		wg.Add(1)
 		go func(i int, endpoint netcheck.Endpoint) {
 			defer wg.Done()
-			results[i+1] = serviceView(netcheck.Check(ctx, endpoint))
+			results[i+2] = serviceView(netcheck.Check(ctx, endpoint))
 		}(i, endpoint)
 	}
 	started := time.Now()
 	routes := a.checkRoutes(ctx)
-	telegram := ServiceDiagnostic{ID: "telegram", Name: "Telegram · протокол", Status: "fail", Summary: "Проверенные маршруты не ответили Telegram", Advice: "Включите обход, разрешите резервные узлы и повторите. Остальные дата-центры могут иметь другое состояние.", CheckedAt: time.Now().Format(time.RFC3339Nano), Steps: []ServiceStep{{ID: "mtproto", Status: "fail", Code: "mtproto_unavailable", Detail: "Нет подтверждённого ответа MTProto"}}}
-	for _, r := range routes {
-		checked, _ := time.Parse(time.RFC3339Nano, r.CheckedAt)
-		if r.Status == "verified" && (strings.HasPrefix(r.Host, "kws2.") || r.ID == "tcp:dc2") && !checked.Before(started) {
-			telegram.Status, telegram.Summary = "ok", "Получен корректный ответ Telegram"
-			telegram.Advice = "Проверен DC2 без входа в аккаунт. Другие дата-центры, медиа и звонки проверяются отдельно."
-			telegram.Steps = []ServiceStep{{ID: "mtproto", Status: "ok", Code: "mtproto_ok", MS: r.LatencyMS, Detail: "Ответ resPQ и nonce проверены"}}
-			break
+	tgMessages, tgMedia := telegramProtocolDiagnostics(routes, started)
+	results[0] = tgMessages
+	results[1] = tgMedia
+	engine := a.engine.snapshot()
+	warpOff := false
+	for _, id := range engine.Options.servicesOff() {
+		if id == "voice-warp" || id == "discord" {
+			warpOff = true
 		}
 	}
-	results[0] = telegram
+	results[len(results)-2] = discordVoiceDiagnostic(engine.Phase == phaseRunning, warpOff, a.engine.logHistory())
+	results[len(results)-1] = telegramCallsDiagnostic(engine.Phase == phaseRunning, engine.telegramCalls)
 	wg.Wait()
 	a.reportMu.Lock()
 	a.serviceResults = results
 	a.discordClientResult = discordClient
 	a.discordGatewayClientResult = discordGatewayClient
+	a.discordCDNClientResult = discordCDNClient
 	a.reportMu.Unlock()
 	return results
+}
+
+func telegramProtocolDiagnostics(routes []TelegramRoute, started time.Time) (messages, media ServiceDiagnostic) {
+	statusRoutes := make([]tgproxy.RouteStatus, 0, len(routes))
+	for _, r := range routes {
+		statusRoutes = append(statusRoutes, tgproxy.RouteStatus{
+			DC:        r.DC,
+			Media:     r.Media,
+			IPv6:      r.IPv6,
+			ID:        r.ID,
+			Host:      r.Host,
+			Status:    r.Status,
+			LatencyMS: r.LatencyMS,
+			CheckedAt: r.CheckedAt,
+		})
+	}
+	summary := tgproxy.SummarizeDCHealth(statusRoutes, started)
+	now := time.Now().Format(time.RFC3339Nano)
+
+	build := func(id, name string, isMedia bool) ServiceDiagnostic {
+		var okDCs []string
+		var ipv6DCs []string
+		var bestMS int64
+		for _, dc := range summary {
+			ok := dc.MessagesOK
+			ms := dc.MessagesLatencyMS
+			if isMedia {
+				ok = dc.MediaOK
+				ms = dc.MediaLatencyMS
+			}
+			if ok {
+				okDCs = append(okDCs, fmt.Sprintf("DC%d", dc.DC))
+				if ms > 0 && (bestMS == 0 || ms < bestMS) {
+					bestMS = ms
+				}
+			}
+			if dc.IPv6OK {
+				ipv6DCs = append(ipv6DCs, fmt.Sprintf("DC%d", dc.DC))
+			}
+		}
+		if len(okDCs) > 0 {
+			detail := "Подтверждён MTProto: " + strings.Join(okDCs, ", ")
+			if len(ipv6DCs) > 0 {
+				detail += " (IPv6: " + strings.Join(ipv6DCs, ", ") + ")"
+			}
+			return ServiceDiagnostic{
+				ID:        id,
+				Name:      name,
+				Status:    "ok",
+				Summary:   fmt.Sprintf("Отвечают %d из %d дата-центров (%s)", len(okDCs), len(summary), strings.Join(okDCs, ", ")),
+				Advice:    "Проверены DC1–DC5 без входа в аккаунт. Голосовые и видеозвонки проверяются отдельно (UDP).",
+				CheckedAt: now,
+				Steps:     []ServiceStep{{ID: "mtproto", Status: "ok", Code: "mtproto_ok", MS: bestMS, Detail: detail}},
+			}
+		}
+		return ServiceDiagnostic{
+			ID:        id,
+			Name:      name,
+			Status:    "fail",
+			Summary:   "Ни один дата-центр DC1–DC5 не подтвердил MTProto",
+			Advice:    "Включите обход, разрешите резервные узлы и повторите проверку.",
+			CheckedAt: now,
+			Steps:     []ServiceStep{{ID: "mtproto", Status: "fail", Code: "mtproto_unavailable", Detail: "Нет подтверждённого ответа MTProto по DC1–DC5"}},
+		}
+	}
+
+	return build("telegram", "Telegram · сообщения", false), build("telegram-media", "Telegram · медиа", true)
+}
+
+func telegramCallsDiagnostic(running bool, calls *reportTelegramCalls) ServiceDiagnostic {
+	status, text := telegramCallsVerdict(running, calls)
+	code := "udp_ok"
+	stepStatus := "ok"
+	switch status {
+	case "fail":
+		code = "udp_timeout"
+		stepStatus = "fail"
+	case "unknown":
+		code = "udp_idle"
+		stepStatus = "unknown"
+	}
+	return ServiceDiagnostic{
+		ID:        "telegram-calls",
+		Name:      "Telegram · звонки (UDP)",
+		Status:    status,
+		Summary:   text,
+		CheckedAt: time.Now().Format(time.RFC3339Nano),
+		Steps:     []ServiceStep{{ID: "udp", Status: stepStatus, Code: code, Detail: text}},
+	}
+}
+
+func discordVoiceDiagnostic(running, warpOff bool, logs []LogLine) ServiceDiagnostic {
+	status, text := voiceVerdict(running, warpOff, logs)
+	code := "udp_ok"
+	stepStatus := "ok"
+	switch status {
+	case "fail":
+		code = "udp_timeout"
+		stepStatus = "fail"
+	case "unknown":
+		code = "udp_idle"
+		stepStatus = "unknown"
+	}
+	return ServiceDiagnostic{
+		ID:        "discord-voice",
+		Name:      "Discord · голос (UDP)",
+		Status:    status,
+		Summary:   text,
+		CheckedAt: time.Now().Format(time.RFC3339Nano),
+		Steps:     []ServiceStep{{ID: "udp", Status: stepStatus, Code: code, Detail: text}},
+	}
 }

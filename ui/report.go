@@ -37,6 +37,7 @@ type reportService struct {
 type reportRoute struct {
 	DC        int    `json:"dc"`
 	Media     bool   `json:"media"`
+	IPv6      bool   `json:"ipv6,omitempty"`
 	DownBPS   int64  `json:"downBps,omitempty"`
 	Code      string `json:"code"`
 	Transport string `json:"transport"`
@@ -193,7 +194,7 @@ func reportCode(value string) string {
 		}
 	}
 	if value == "tls_certificate" || value == "cancelled" || value == "mtproto_unavailable" || value == "proxy_eof" || value == "route_foreign_proxy" ||
-		value == "discord_not_running" || value == "discord_unsupported" {
+		value == "discord_not_running" || value == "discord_unsupported" || value == "udp_idle" {
 		return value
 	}
 	if len(value) == 8 && value[:5] == "http_" {
@@ -208,7 +209,7 @@ func reportCode(value string) string {
 func buildSafeReport(phase string, telegram TelegramState, services []ServiceDiagnostic, routes []TelegramRoute, drivers ...driverDiagnostic) safeReport {
 	r := safeReport{Schema: 1, GeneratedAt: time.Now().UTC().Format(time.RFC3339Nano), Platform: runtime.GOOS + "/" + runtime.GOARCH, EnginePhase: allowed(phase, "stopped", "starting", "running", "stopping", "failed"), Services: []reportService{}, Routes: []reportRoute{}, Telegram: reportTraffic{Running: telegram.Running, Active: telegram.Active, Connections: telegram.Connections, BytesUp: telegram.BytesUp, BytesDown: telegram.BytesDown, Failures: telegram.Failures, Switches: telegram.Switches, Rejected: telegram.Rejected, Speeds: []SpeedSample{}}}
 	for _, s := range services {
-		id := allowed(s.ID, "telegram", "telegram-web", "discord-api", "discord-gateway", netcheck.InstagramWeb.ID, netcheck.ThreadsWeb.ID, discordClientDiagnostic, discordGatewayClientDiagnostic)
+		id := allowed(s.ID, "telegram", "telegram-media", "telegram-calls", "telegram-web", "discord-api", "discord-gateway", "discord-cdn", "discord-voice", netcheck.InstagramWeb.ID, netcheck.ThreadsWeb.ID, discordClientDiagnostic, discordGatewayClientDiagnostic, discordCDNClientDiagnostic)
 		if id == "unknown" {
 			continue
 		}
@@ -218,15 +219,15 @@ func buildSafeReport(phase string, telegram TelegramState, services []ServiceDia
 			v.Route = allowed(s.Route, netcheck.RouteDirect, netcheck.RouteEvasionProxy, netcheck.RouteDirectFallback, netcheck.RouteSystemProxy, netcheck.RouteUnknown)
 		}
 		switch id {
-		case netcheck.DiscordAPI.ID:
+		case netcheck.DiscordAPI.ID, netcheck.DiscordCDN.ID:
 			v.Route = netcheck.RouteDirect
-		case discordClientDiagnostic, discordGatewayClientDiagnostic:
+		case discordClientDiagnostic, discordGatewayClientDiagnostic, discordCDNClientDiagnostic:
 			v.Route = allowed(s.Route, netcheck.RouteDirect, netcheck.RouteEvasionProxy, netcheck.RouteSystemProxy, netcheck.RouteUnknown)
 		}
 		for _, step := range s.Steps {
 			stage := allowed(step.ID, "dns", "tcp", "udp", "tls", "https", "gateway", "transfer", "mtproto", "route", "proxy")
 			v.Steps = append(v.Steps, reportStep{Stage: stage, Status: allowed(step.Status, "ok", "fail"), Code: reportCode(step.Code), MS: max(0, step.MS)})
-			discordHTTP := (id == netcheck.DiscordAPI.ID || id == discordClientDiagnostic) && (stage == "https" || stage == "proxy")
+			discordHTTP := (id == netcheck.DiscordAPI.ID || id == discordClientDiagnostic || id == netcheck.DiscordCDN.ID || id == discordCDNClientDiagnostic) && (stage == "https" || stage == "proxy")
 			browserCONNECT := browserRoute && stage == "proxy"
 			if (discordHTTP || browserCONNECT) && step.HTTPStatus >= 100 && step.HTTPStatus <= 599 {
 				v.Steps[len(v.Steps)-1].HTTPStatus = step.HTTPStatus
@@ -239,12 +240,12 @@ func buildSafeReport(phase string, telegram TelegramState, services []ServiceDia
 	}
 	for _, v := range routes {
 		kind, _ := strings.CutSuffix(v.Kind, " · медиа")
-		r.Routes = append(r.Routes, reportRoute{DC: max(0, v.DC), Media: v.Media, DownBPS: max(0, v.DownBPS), Code: reportCode(v.Code), Transport: allowed(kind, "WSS", "Резерв WSS", "Резерв WS", "TCP", "WSS · фиксированный адрес", "WSS · fronting", "VLESS", "Туннель VLESS"), Status: allowed(v.Status, "untested", "checking", "verified", "opened", "cooldown", "failed"), CheckedAt: reportTime(v.CheckedAt), LatencyMS: max(0, v.LatencyMS), Failures: max(0, v.Failures), Stability: min(100, max(0, v.Stability)), Drops: max(0, v.Drops)})
+		r.Routes = append(r.Routes, reportRoute{DC: max(0, v.DC), Media: v.Media, IPv6: v.IPv6, DownBPS: max(0, v.DownBPS), Code: reportCode(v.Code), Transport: allowed(kind, "WSS", "WSS · IPv6", "Резерв WSS", "Резерв WS", "TCP", "TCP · IPv6", "WSS · фиксированный адрес", "WSS · fronting", "VLESS", "Туннель VLESS"), Status: allowed(v.Status, "untested", "checking", "verified", "opened", "cooldown", "failed"), CheckedAt: reportTime(v.CheckedAt), LatencyMS: max(0, v.LatencyMS), Failures: max(0, v.Failures), Stability: min(100, max(0, v.Stability)), Drops: max(0, v.Drops)})
 	}
 	for _, d := range telegram.Disconnects[max(0, len(telegram.Disconnects)-50):] {
 		r.Telegram.Disconnects = append(r.Telegram.Disconnects, reportDisconnect{
 			At:              reportTime(d.At),
-			Transport:       allowed(d.Transport, "wss", "wss_ip", "fronting", "wss_fixed", "wss_front", "relay_wss", "relay_ws", "tcp", "vless"),
+			Transport:       allowed(d.Transport, "wss", "wss6", "wss_ip", "fronting", "wss_fixed", "wss_front", "relay_wss", "relay_ws", "tcp", "tcp6", "vless"),
 			DC:              max(0, d.DC),
 			Media:           d.Media,
 			Stage:           allowed(d.Stage, "dial", "connect", "first_reply", "relay_read", "relay_write", "switch"),

@@ -32,10 +32,10 @@ func (a *App) RunProblemCheck() ([]ProblemVerdict, error) {
 
 func (a *App) problemVerdicts() []ProblemVerdict {
 	engine := a.engine.snapshot()
-	return buildProblemVerdicts(engine.Phase == phaseRunning, engine.Options.servicesOff(), a.reportServiceDiagnostics(), a.youTubeHealth(), a.engine.logHistory())
+	return buildProblemVerdicts(engine.Phase == phaseRunning, engine.Options.servicesOff(), a.reportServiceDiagnostics(), a.youTubeHealth(), a.engine.logHistory(), engine.telegramCalls)
 }
 
-func buildProblemVerdicts(running bool, off []string, services []ServiceDiagnostic, youtube YouTubeHealthView, logs []LogLine) []ProblemVerdict {
+func buildProblemVerdicts(running bool, off []string, services []ServiceDiagnostic, youtube YouTubeHealthView, logs []LogLine, calls ...*reportTelegramCalls) []ProblemVerdict {
 	disabled := map[string]bool{}
 	for _, id := range off {
 		disabled[id] = true
@@ -75,6 +75,15 @@ func buildProblemVerdicts(running bool, off []string, services []ServiceDiagnost
 	}
 	s, t := probe("discord-api", "discord-gateway", discordClientDiagnostic, discordGatewayClientDiagnostic)
 	out = add(out, "discord", "Discord", "discord", s, t)
+	// Для CDN приоритетен путь клиента (через прокси Discord): если он отвечает,
+	// сбой прямого маршрута не значит, что CDN не работает. Если клиент не
+	// запущен (unknown), опираемся на прямую проверку.
+	if client, ok := byID[discordCDNClientDiagnostic]; ok && (client.Status == "ok" || client.Status == "fail") {
+		s, t = probe(discordCDNClientDiagnostic)
+	} else {
+		s, t = probe("discord-cdn")
+	}
+	out = add(out, "discord-cdn", "Discord CDN", "discord", s, t)
 	s, t = voiceVerdict(running, disabled["voice-warp"], logs)
 	out = add(out, "discord-voice", "Голос Discord", "discord", s, t)
 	s, t = youtubeVerdict(running, youtube)
@@ -105,7 +114,98 @@ func buildProblemVerdicts(running bool, off []string, services []ServiceDiagnost
 		}
 	}
 	out = add(out, "telegram", "Telegram", "", s, t)
+	s, t = probe("telegram-media")
+	out = add(out, "telegram-media", "Telegram медиа", "", s, t)
+	var tgCalls *reportTelegramCalls
+	if len(calls) > 0 {
+		tgCalls = calls[0]
+	}
+	s, t = telegramCallsVerdict(running, tgCalls)
+	out = add(out, "telegram-calls", "Звонки Telegram", "", s, t)
 	return out
+}
+
+const telegramCallsFreshWindow = 2 * time.Minute
+
+// telegramCallsVerdict оценивает двусторонний UDP голосовых и видеозвонков
+// Telegram отдельно от MTProto/WSS (сообщений и медиа).
+func telegramCallsVerdict(running bool, calls *reportTelegramCalls) (string, string) {
+	return telegramCallsVerdictAt(running, calls, time.Now())
+}
+
+func telegramCallsVerdictAt(running bool, calls *reportTelegramCalls, now time.Time) (string, string) {
+	if !running {
+		return "unknown", "Обход выключен"
+	}
+	if calls == nil {
+		return "unknown", "Активных звонков Telegram не было"
+	}
+	if calls.LastChange != "" && !calls.RelayActive && !calls.RelayOpening {
+		if t, err := time.Parse(time.RFC3339Nano, calls.LastChange); err == nil && now.Sub(t) > telegramCallsFreshWindow {
+			return "unknown", "Активных звонков Telegram не было"
+		}
+	}
+	outbound := calls.STUN + calls.DTLS + calls.Legacy + calls.RelayTX
+	inbound := calls.DirectReplies + calls.RelayRX
+	if outbound == 0 && inbound == 0 && !calls.RelayOpening && !calls.RelayActive {
+		return "unknown", "Активных звонков Telegram не было"
+	}
+	if calls.RelayRX > 0 {
+		return "ok", "Двусторонний UDP звонка идёт через резерв WARP"
+	}
+	if calls.DirectReplies > 0 {
+		return "ok", "Двусторонний UDP звонка идёт напрямую"
+	}
+	if calls.RelayOpening {
+		return "unknown", "Поднимается резервный канал WARP для звонка"
+	}
+	if calls.RelayTX >= 8 && calls.RelayRX == 0 {
+		return "fail", "Звонок идёт через WARP, но входящего UDP нет"
+	}
+	if outbound >= 4 && inbound == 0 {
+		return "fail", "Исходящие пакеты звонка есть, но двустороннего ответа UDP нет"
+	}
+	return "unknown", "Звонок инициируется, ожидается ответ UDP"
+}
+
+// telegramCallsDeltaVerdict оценивает прирост счётчиков звонков Telegram между
+// соседними пробами healthWatch, чтобы прошлые звонки не маскировали новые сбои
+// и завершённый звонок не повторял ложный сбой после сброса трубки.
+func telegramCallsDeltaVerdict(prev, cur *reportTelegramCalls, now time.Time) (string, string) {
+	if cur == nil {
+		return "unknown", ""
+	}
+	if prev == nil {
+		return telegramCallsVerdictAt(true, cur, now)
+	}
+	if cur.RelayOpening {
+		return "unknown", ""
+	}
+	curOut := cur.STUN + cur.DTLS + cur.Legacy + cur.RelayTX
+	prevOut := prev.STUN + prev.DTLS + prev.Legacy + prev.RelayTX
+	curIn := cur.DirectReplies + cur.RelayRX
+	prevIn := prev.DirectReplies + prev.RelayRX
+	if curOut < prevOut || curIn < prevIn {
+		// Счётчики перезапустились (новый запуск движка).
+		return telegramCallsVerdictAt(true, cur, now)
+	}
+	deltaOut := curOut - prevOut
+	deltaIn := curIn - prevIn
+	deltaRelayTX := cur.RelayTX - prev.RelayTX
+	deltaRelayRX := cur.RelayRX - prev.RelayRX
+	if deltaOut == 0 && deltaIn == 0 {
+		return "unknown", ""
+	}
+	if deltaIn > 0 {
+		return "ok", ""
+	}
+	if deltaRelayTX >= 8 && deltaRelayRX == 0 {
+		return "fail", "Звонок идёт через WARP, но входящего UDP нет"
+	}
+	if deltaOut >= 4 && deltaIn == 0 {
+		return "fail", "Исходящие пакеты звонка есть, но двустороннего ответа UDP нет"
+	}
+	return "unknown", ""
 }
 
 // connSummary читает из последней сводки соединений в журнале счётчики
@@ -158,20 +258,74 @@ func youtubeVerdict(running bool, h YouTubeHealthView) (string, string) {
 	return "fail", "Автопроверка сообщает о сбое"
 }
 
-// voiceVerdict судит о голосе по последней строке журнала о канале голоса:
-// отдельной проверки звука нет, пока пользователь не в голосовом канале.
+// voiceVerdict судит о двустороннем голосе Discord по последним записям
+// журнала: либо по наблюдению двустороннего UDP-потока («поток звука Discord»),
+// либо по состоянию туннеля WARP («голос Discord»).
 func voiceVerdict(running, warpOff bool, logs []LogLine) (string, string) {
 	if !running {
 		return "unknown", "Обход выключен"
 	}
-	if warpOff {
-		return "unknown", "WARP для голоса выключен, звук идёт напрямую"
+	const (
+		warpPrefix = "голос Discord: "
+		flowPrefix = "поток звука Discord: "
+	)
+	closedAddrs := map[string]bool{}
+	latestSummaryIn := map[string]int{}
+	hasOpenSummaryOK := func() bool {
+		for _, inPkts := range latestSummaryIn {
+			if inPkts >= 3 {
+				return true
+			}
+		}
+		return false
 	}
-	const prefix = "голос Discord: "
 	for i := len(logs) - 1; i >= 0; i-- {
-		msg, ok := strings.CutPrefix(logs[i].Msg, prefix)
+		if msg, ok := strings.CutPrefix(logs[i].Msg, flowPrefix); ok {
+			addr := voiceFlowAddr(logs[i].Attrs)
+			if closedAddrs[addr] {
+				continue
+			}
+			switch {
+			case strings.Contains(msg, "наблюдение снято"):
+				// Звонок на этом сервере завершён: более ранние записи этого же
+				// адреса не относятся к активному состоянию, но другой активный
+				// сервер (при переключении канала) остаётся видимым.
+				closedAddrs[addr] = true
+				delete(latestSummaryIn, addr)
+			case strings.Contains(msg, "наблюдение запущено"):
+				if inPkts, ok := latestSummaryIn[addr]; ok && inPkts >= 3 {
+					return "ok", "Двусторонний голосовой поток идёт"
+				}
+				closedAddrs[addr] = true
+			case strings.Contains(msg, "сервер молчит"):
+				_, silenceIn := voiceFlowPacketCounts(logs[i].Attrs)
+				if inPkts, ok := latestSummaryIn[addr]; ok && inPkts > silenceIn {
+					// После сбоя пришли новые входящие пакеты — поток восстановился.
+					return "ok", "Двусторонний голосовой поток идёт"
+				}
+				return "fail", "Клиент шлёт голос, но сервер не отвечает (нет двустороннего UDP)"
+			case strings.Contains(msg, "звук от сервера идёт"):
+				return "ok", "Двусторонний голосовой поток подтверждён"
+			case strings.Contains(msg, "сводка"):
+				outPkts, inPkts := voiceFlowPacketCounts(logs[i].Attrs)
+				if _, seen := latestSummaryIn[addr]; !seen {
+					if outPkts >= 20 && inPkts == 0 {
+						return "fail", "Клиент шлёт голос, но сервер не отвечает (нет двустороннего UDP)"
+					}
+					latestSummaryIn[addr] = inPkts
+				}
+			}
+			continue
+		}
+		if warpOff {
+			continue
+		}
+		msg, ok := strings.CutPrefix(logs[i].Msg, warpPrefix)
 		if !ok {
 			continue
+		}
+		if hasOpenSummaryOK() {
+			return "ok", "Двусторонний голосовой поток идёт"
 		}
 		has := func(s string) bool { return strings.Contains(msg, s) }
 		switch {
@@ -186,7 +340,32 @@ func voiceVerdict(running, warpOff bool, logs []LogLine) (string, string) {
 		}
 		return "ok", "Звук идёт через туннель WARP"
 	}
+	if hasOpenSummaryOK() {
+		return "ok", "Двусторонний голосовой поток идёт"
+	}
+	if warpOff {
+		return "unknown", "WARP для голоса выключен, активного голосового потока нет"
+	}
 	return "unknown", "В журнале нет записей о голосе"
+}
+
+func voiceFlowAddr(attrs string) string {
+	_, rest, ok := strings.Cut(attrs, "адрес=")
+	if !ok {
+		return ""
+	}
+	addr, _, _ := strings.Cut(rest, " ")
+	return addr
+}
+
+func voiceFlowPacketCounts(attrs string) (outPkts, inPkts int) {
+	if _, rest, ok := strings.Cut(attrs, "пакетов_клиента="); ok {
+		_, _ = fmt.Sscanf(rest, "%d", &outPkts)
+	}
+	if _, rest, ok := strings.Cut(attrs, "пакетов_сервера="); ok {
+		_, _ = fmt.Sscanf(rest, "%d", &inPkts)
+	}
+	return outPkts, inPkts
 }
 
 var problemStatusText = map[string]string{"ok": "РАБОТАЕТ", "fail": "СБОЙ", "unknown": "НЕ ПРОВЕРЕНО", "off": "ВЫКЛЮЧЕН"}

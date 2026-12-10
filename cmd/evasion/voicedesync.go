@@ -132,7 +132,7 @@ const (
 		"(udp.PayloadLength >= 20 and udp.Payload32[1] == 0x2112A442) or " +
 		"(udp.PayloadLength >= 13 and udp.Payload16[0] == 0x16FE) or " +
 		"(udp.SrcPort >= 596 and udp.SrcPort <= 599)))"
-	voiceMediaPorts = "(((udp.DstPort >= 19294 and udp.DstPort <= 19344) and udp.DstPort != 19302) or (udp.DstPort >= 50000 and udp.DstPort <= 50100))"
+	voiceMediaPorts = "(((udp.DstPort >= 19294 and udp.DstPort <= 19344) and udp.DstPort != 19302) or (udp.DstPort >= 50000 and udp.DstPort <= 65535))"
 )
 
 // isVoiceMediaPort mirrors voiceMediaPorts.
@@ -142,7 +142,7 @@ func isVoiceMediaPort(port uint16) bool {
 	if port == 19302 {
 		return false
 	}
-	return (port >= 19294 && port <= 19344) || (port >= 50000 && port <= 50100)
+	return (port >= 19294 && port <= 19344) || port >= 50000
 }
 
 const (

@@ -27,6 +27,7 @@ func (a *App) watchHealth(ctx context.Context) {
 		tracker   healthTracker
 		runningAt time.Time
 		lastTG    *telegramCounters
+		lastCalls *reportTelegramCalls
 		lastLive  map[string]liveCount
 	)
 	ticker := time.NewTicker(30 * time.Second)
@@ -43,7 +44,7 @@ func (a *App) watchHealth(ctx context.Context) {
 		}
 		now := time.Now()
 		if a.engine.snapshot().Phase != phaseRunning {
-			runningAt, lastTG, lastLive, next = time.Time{}, nil, nil, time.Time{}
+			runningAt, lastTG, lastCalls, lastLive, next = time.Time{}, nil, nil, nil, time.Time{}
 			tracker.reset()
 			continue
 		}
@@ -60,7 +61,7 @@ func (a *App) watchHealth(ctx context.Context) {
 			tracker.reset()
 			continue
 		}
-		sample := a.healthSample(ctx, &lastTG)
+		sample := a.healthSample(ctx, &lastTG, &lastCalls)
 		if ctx.Err() != nil || a.engine.snapshot().Phase != phaseRunning {
 			continue
 		}
@@ -86,7 +87,7 @@ func (a *App) watchHealth(ctx context.Context) {
 }
 
 // healthSample проверяет сервисы один раз.
-func (a *App) healthSample(ctx context.Context, lastTG **telegramCounters) healthSample {
+func (a *App) healthSample(ctx context.Context, lastTG **telegramCounters, lastCalls **reportTelegramCalls) healthSample {
 	s := healthSample{At: time.Now(), Failing: map[string]string{}, ViaProxy: map[string]bool{}}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -106,7 +107,7 @@ func (a *App) healthSample(ctx context.Context, lastTG **telegramCounters) healt
 			}
 		}(ep)
 	}
-	for _, ep := range []netcheck.Endpoint{netcheck.DiscordAPI, netcheck.DiscordGateway, netcheck.InstagramWeb, netcheck.ThreadsWeb} {
+	for _, ep := range []netcheck.Endpoint{netcheck.DiscordAPI, netcheck.DiscordGateway, netcheck.DiscordCDN, netcheck.InstagramWeb, netcheck.ThreadsWeb} {
 		wg.Add(1)
 		go func(ep netcheck.Endpoint) {
 			defer wg.Done()
@@ -130,6 +131,32 @@ func (a *App) healthSample(ctx context.Context, lastTG **telegramCounters) healt
 		fail("youtube", "проверенные способы обхода не помогли (phase=unavailable, профиль "+yt.Profile+")")
 	}
 
+	// Discord · двусторонний голос: только при явном сбое активного потока
+	// или туннеля WARP; отсутствие активного звонка (unknown) сбоем не считается.
+	engine := a.engine.snapshot()
+	if engine.Phase == phaseRunning {
+		warpOff := false
+		for _, id := range engine.Options.servicesOff() {
+			if id == "voice-warp" || id == "discord" {
+				warpOff = true
+			}
+		}
+		if status, detail := voiceVerdict(true, warpOff, a.engine.logHistory()); status == "fail" {
+			fail("discord-voice", detail)
+		}
+		if status, detail := telegramCallsDeltaVerdict(*lastCalls, engine.telegramCalls, s.At); status == "fail" {
+			fail("telegram-calls", detail)
+		}
+		if engine.telegramCalls != nil {
+			cp := *engine.telegramCalls
+			*lastCalls = &cp
+		} else {
+			*lastCalls = nil
+		}
+	} else {
+		*lastCalls = nil
+	}
+
 	// Telegram: клиент подключается к прокси, а данных нет.
 	if tg := a.GetTelegramState(); tg.Running {
 		cur := telegramCounters{Connections: tg.Connections, BytesDown: tg.BytesDown, Failures: tg.Failures}
@@ -151,7 +178,7 @@ func (a *App) healthSample(ctx context.Context, lastTG **telegramCounters) healt
 // Discord.exe: через локальный прокси, который уводит недоступный напрямую
 // узел в WARP, так что прямой путь о работе клиента не говорит.
 func (a *App) healthCheck(ctx context.Context, ep netcheck.Endpoint) netcheck.Result {
-	if ep.ID != netcheck.DiscordGateway.ID {
+	if ep.ID != netcheck.DiscordGateway.ID && ep.ID != netcheck.DiscordCDN.ID {
 		return netcheck.Check(ctx, ep)
 	}
 	proxy, _ := a.engine.discordProxyAddress()

@@ -86,10 +86,14 @@ func (t *healthTracker) reset() {
 var healthNames = map[string]string{
 	"discord-api":     "Discord · API",
 	"discord-gateway": "Discord · события",
+	"discord-cdn":     "Discord · CDN",
+	"discord-voice":   "Discord · голос",
 	"instagram-web":   "Instagram",
 	"threads-web":     "Threads",
 	"youtube":         "YouTube",
 	"telegram":        "Telegram",
+	"telegram-media":  "Telegram · медиа",
+	"telegram-calls":  "Telegram · звонки",
 }
 
 func healthSummary(broken []string, persist time.Duration, viaProxy map[string]bool) string {
@@ -147,7 +151,7 @@ type liveCount struct {
 // сторож. Движок видит их как обычный трафик, и не сорвавшийся на пути
 // провал проверки (TLS alert, закрытый WebSocket) засчитывает удачным.
 var healthProbeConns = map[string]int{
-	"Discord":   2, // API и шлюз событий
+	"Discord":   3, // API, шлюз событий и CDN
 	"Instagram": 1,
 	"Threads":   1,
 }

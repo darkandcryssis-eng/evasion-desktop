@@ -24,11 +24,17 @@ type relayChannel struct {
 
 func telegramRouteLabel(candidate route, dc int) string {
 	transport := "WSS"
+	if candidate.ipv6 {
+		transport = "WSS · IPv6"
+	}
 	if candidate.fronting {
 		transport = "WSS · fronting"
 	}
 	if candidate.tcp {
 		transport = "TCP"
+		if candidate.ipv6 {
+			transport = "TCP · IPv6"
+		}
 	}
 	if candidate.tunnel {
 		transport = "VLESS"

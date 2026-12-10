@@ -47,6 +47,8 @@ func routeTransport(c route) string {
 	switch {
 	case c.tunnel:
 		return "vless"
+	case c.tcp && c.ipv6:
+		return "tcp6"
 	case c.tcp:
 		return "tcp"
 	case c.community && c.plain:
@@ -55,6 +57,8 @@ func routeTransport(c route) string {
 		return "relay_wss"
 	case c.fronting:
 		return "fronting"
+	case c.ipv6:
+		return "wss6"
 	case c.address != "":
 		return "wss_ip"
 	default:

@@ -20,12 +20,22 @@ type Server struct {
 }
 
 var dataCenterIPs = map[netip.Addr]bool{
-	netip.MustParseAddr("149.154.175.50"):  true,
-	netip.MustParseAddr("149.154.167.51"):  true,
-	netip.MustParseAddr("149.154.175.100"): true,
-	netip.MustParseAddr("149.154.167.91"):  true,
-	netip.MustParseAddr("149.154.171.5"):   true,
-	netip.MustParseAddr("91.105.192.100"):  true,
+	netip.MustParseAddr("149.154.175.50"):      true,
+	netip.MustParseAddr("149.154.167.51"):      true,
+	netip.MustParseAddr("149.154.175.100"):     true,
+	netip.MustParseAddr("149.154.167.91"):      true,
+	netip.MustParseAddr("149.154.171.5"):       true,
+	netip.MustParseAddr("91.105.192.100"):      true,
+	netip.MustParseAddr("2001:b28:f23d:f001::a"): true,
+	netip.MustParseAddr("2001:b28:f23d:f001::e"): true,
+	netip.MustParseAddr("2001:67c:4e8:f002::a"):  true,
+	netip.MustParseAddr("2001:67c:4e8:f002::e"):  true,
+	netip.MustParseAddr("2001:b28:f23d:f003::a"): true,
+	netip.MustParseAddr("2001:b28:f23d:f003::e"): true,
+	netip.MustParseAddr("2001:67c:4e8:f004::a"):  true,
+	netip.MustParseAddr("2001:67c:4e8:f004::e"):  true,
+	netip.MustParseAddr("2001:b28:f23f:f005::a"): true,
+	netip.MustParseAddr("2001:b28:f23f:f005::e"): true,
 }
 
 func allowedTarget(address string) (string, error) {

@@ -20,11 +20,38 @@ import (
 
 var dcIPs = map[int]string{1: "149.154.175.50", 2: "149.154.167.51", 3: "149.154.175.100", 4: "149.154.167.91", 5: "149.154.171.5", 203: "91.105.192.100"}
 
+var dcIPv6s = map[int]string{
+	1: "2001:b28:f23d:f001::a",
+	2: "2001:67c:4e8:f002::a",
+	3: "2001:b28:f23d:f003::a",
+	4: "2001:67c:4e8:f004::a",
+	5: "2001:b28:f23f:f005::a",
+}
+
+var dcMediaIPv6s = map[int]string{
+	1: "2001:b28:f23d:f001::e",
+	2: "2001:67c:4e8:f002::e",
+	3: "2001:b28:f23d:f003::e",
+	4: "2001:67c:4e8:f004::e",
+	5: "2001:b28:f23f:f005::e",
+}
+
+func dcIPv6(dc int, media bool) (string, bool) {
+	if media {
+		if ip, ok := dcMediaIPv6s[dc]; ok {
+			return ip, true
+		}
+	}
+	ip, ok := dcIPv6s[dc]
+	return ip, ok
+}
+
 var errDialQueue = errors.New("очередь подключений Telegram занята")
 
 type route struct {
 	id, host, address string
 	tcp               bool
+	ipv6              bool
 	tunnel            bool
 	community         bool
 	plain             bool
@@ -114,6 +141,26 @@ func communityRoutes(dc int, media bool, domain string) []route {
 
 func tcpRoute(dc int, media bool) route {
 	return (route{id: fmt.Sprintf("tcp:dc%d", dc), address: net.JoinHostPort(dcIPs[dc], "443"), tcp: true, dc: dc, media: media}).scoped()
+}
+
+func tcp6Route(dc int, media bool) (route, bool) {
+	ip, ok := dcIPv6(dc, media)
+	if !ok {
+		return route{}, false
+	}
+	return (route{id: fmt.Sprintf("tcp6:dc%d", dc), address: net.JoinHostPort(ip, "443"), tcp: true, ipv6: true, dc: dc, media: media}).scoped(), true
+}
+
+func wss6Route(dc int, media bool) (route, bool) {
+	ip, ok := dcIPv6(dc, media)
+	if !ok {
+		return route{}, false
+	}
+	host := fmt.Sprintf("kws%d.web.telegram.org", dc)
+	if media {
+		host = fmt.Sprintf("kws%d-1.web.telegram.org", dc)
+	}
+	return (route{id: "wss6:" + host + "@" + ip, host: host, address: net.JoinHostPort(ip, "443"), ipv6: true, dc: dc, media: media}).scoped(), true
 }
 
 func tunnelRoute(dc int, media bool) route {
@@ -371,6 +418,9 @@ func (r *router) connectWithSlots(ctx context.Context, dc int, media bool, avoid
 		candidates = append(candidates, picked...)
 	}
 	candidates = append(candidates, tcpRoute(dc, media))
+	if r6, ok := tcp6Route(dc, media); ok {
+		candidates = append(candidates, r6)
+	}
 	if r.tunnel != nil {
 		candidates = append(candidates, tunnelRoute(dc, media))
 	}
@@ -687,7 +737,11 @@ func newNetworkDialer(config *tls.Config) dialFunc {
 		d := net.Dialer{Timeout: 6 * time.Second, KeepAlive: 30 * time.Second}
 		dial := dnsshield.Default.Dial(d.DialContext)
 		if candidate.tcp {
-			c, err := dial(ctx, "tcp", candidate.address)
+			network := "tcp"
+			if candidate.ipv6 {
+				network = "tcp6"
+			}
+			c, err := dial(ctx, network, candidate.address)
 			if err == nil {
 				tuneSocket(c)
 				return &tcpPeer{c}, nil
@@ -714,6 +768,9 @@ func newNetworkDialer(config *tls.Config) dialFunc {
 			dialRaw := func(ctx context.Context, network, address string) (net.Conn, error) {
 				if candidate.address != "" {
 					address = candidate.address
+				}
+				if candidate.ipv6 {
+					network = "tcp6"
 				}
 				c, err := dial(ctx, network, address)
 				if err == nil {

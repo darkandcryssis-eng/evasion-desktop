@@ -26,6 +26,8 @@ type Options struct {
 	Error    func()
 	// Route ограничивает канал адресами назначения; nil — все адреса.
 	Route func(netip.Addr) bool
+	// ClassifyUDP ограничивает UDP-потоки по протоколу/потоку, а не только по порту.
+	ClassifyUDP func(local, remote netip.AddrPort, payload []byte) bool
 	// ListenUDP заменяет SOCKS-прокси для UDP: сокет открывается прямо в туннеле.
 	ListenUDP func(ipv6 bool) (net.PacketConn, error)
 	// Filter сужает перехват до нужных пакетов (язык WinDivert); пустой — весь

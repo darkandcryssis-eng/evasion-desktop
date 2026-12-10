@@ -121,7 +121,7 @@ func TestLiveServiceEndpoints(t *testing.T) {
 	if os.Getenv("EVASION_SERVICES_LIVE") != "1" {
 		t.Skip("opt-in public service probes")
 	}
-	for _, endpoint := range []Endpoint{TelegramWeb, DiscordAPI, DiscordGateway} {
+	for _, endpoint := range []Endpoint{TelegramWeb, DiscordAPI, DiscordGateway, DiscordCDN} {
 		t.Run(endpoint.ID, func(t *testing.T) {
 			r := Check(context.Background(), endpoint)
 			t.Logf("%s: %s; %+v", r.Name, r.Summary, r.Steps)
@@ -129,5 +129,11 @@ func TestLiveServiceEndpoints(t *testing.T) {
 				t.Fatal("no checks")
 			}
 		})
+	}
+}
+
+func TestDiscordCDNEndpointDefinition(t *testing.T) {
+	if DiscordCDN.ID != "discord-cdn" || DiscordCDN.Host != "cdn.discordapp.com" || DiscordCDN.TransferBytes <= 0 {
+		t.Fatalf("unexpected DiscordCDN definition: %+v", DiscordCDN)
 	}
 }
