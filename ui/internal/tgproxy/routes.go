@@ -675,7 +675,7 @@ func newNetworkDialer(config *tls.Config) dialFunc {
 		if candidate.plain {
 			scheme = "ws"
 		}
-		dialOnce := func(serverName string) (peer, error) {
+		dialOnce := func(attemptCtx context.Context, serverName string) (peer, error) {
 			ws := websocket.Dialer{
 				HandshakeTimeout: 6 * time.Second,
 				ReadBufferSize:   256 << 10,
@@ -696,8 +696,8 @@ func newNetworkDialer(config *tls.Config) dialFunc {
 				if err == nil {
 					tuneSocket(c)
 					// Gorilla cancels its inner handshake context after a successful dial.
-					// Only watch our outer operation, or the winning socket is closed.
-					stopCancel = context.AfterFunc(operationCtx, func() { _ = c.Close() })
+					// Only watch our attempt context, or the winning socket is closed.
+					stopCancel = context.AfterFunc(attemptCtx, func() { _ = c.Close() })
 				}
 				return c, err
 			}
@@ -717,7 +717,7 @@ func newNetworkDialer(config *tls.Config) dialFunc {
 					return tlsConn, nil
 				}
 			}
-			c, response, err := ws.DialContext(ctx, scheme+"://"+candidate.host+"/apiws", browserWSHeaders(candidate))
+			c, response, err := ws.DialContext(attemptCtx, scheme+"://"+candidate.host+"/apiws", browserWSHeaders(candidate))
 			if err != nil {
 				if response != nil && response.Body != nil {
 					_ = response.Body.Close()
@@ -727,20 +727,30 @@ func newNetworkDialer(config *tls.Config) dialFunc {
 			return newWSPeer(c), nil
 		}
 		if !candidate.fronting {
-			return dialOnce(candidate.host)
+			return dialOnce(operationCtx, candidate.host)
 		}
 		firstSNI := frontingRotator.pick("")
-		p, err := dialOnce(firstSNI)
+		firstCtx := operationCtx
+		var cancelFirst context.CancelFunc
+		if deadline, ok := operationCtx.Deadline(); ok {
+			if remaining := time.Until(deadline); remaining > 500*time.Millisecond {
+				firstCtx, cancelFirst = context.WithTimeout(operationCtx, remaining/2)
+			}
+		}
+		p, err := dialOnce(firstCtx, firstSNI)
+		if cancelFirst != nil {
+			cancelFirst()
+		}
 		if err == nil {
 			frontingRotator.markSuccess(firstSNI)
 			return p, nil
 		}
 		frontingRotator.markFailure(firstSNI)
-		if ctx.Err() != nil {
+		if operationCtx.Err() != nil {
 			return nil, err
 		}
 		backupSNI := frontingRotator.pick(firstSNI)
-		p, backupErr := dialOnce(backupSNI)
+		p, backupErr := dialOnce(operationCtx, backupSNI)
 		if backupErr == nil {
 			frontingRotator.markSuccess(backupSNI)
 			return p, nil
