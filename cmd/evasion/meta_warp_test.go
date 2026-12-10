@@ -297,6 +297,50 @@ func TestMetaReserveYouTubeOnlyOnRequest(t *testing.T) {
 	}
 }
 
+func TestYouTubeWARPHealthRequiresBrowserPAC(t *testing.T) {
+	pac := &fakePAC{cur: internetSettings{AutoConfigURL: "http://corp/proxy.pac"}}
+	reserve, _ := newTestMeta(t, pac, &fakeMetaTunnel{})
+	reserve.allowYouTube([]string{"youtube.com", "googlevideo.com", "ytimg.com"})
+	reserve.ensure()
+	waitMeta(t, func() bool { reserve.mu.Lock(); defer reserve.mu.Unlock(); return reserve.tunnel != nil })
+
+	a, _ := recoveryFixture(t)
+	var published youtubeHealth
+	a.publish = func(s youtubeHealth) { published = s }
+	a.route = reserve.SetYouTube
+	a.routeName = "warp"
+	a.tunnelActive = reserve.YouTubePACActive
+	a.tunnelMeasure = func(context.Context, string, bool) []youtubeCheck { return goodYouTubeChecks(true) }
+	a.measure = func(context.Context, string, bool) []youtubeCheck {
+		checks := goodYouTubeChecks(true)
+		checks[2] = youtubeCheck{Target: "media_transport", Stage: "tls"}
+		return checks
+	}
+	a.round(t.Context())
+	a.lastScan = time.Now()
+	a.round(t.Context())
+	waitMeta(t, func() bool { reserve.mu.Lock(); defer reserve.mu.Unlock(); return reserve.blocked })
+	if !a.fallback || published.Route != "direct" || published.Phase != "unavailable" ||
+		published.Checks[2].OK || !published.HealthyAt.IsZero() {
+		t.Fatalf("working tunnel masked direct failure while foreign PAC was installed: %+v", published)
+	}
+
+	if err := pac.SetAutoConfigURL(""); err != nil || !reserve.publish() {
+		t.Fatal("could not publish WARP PAC after clearing the foreign PAC")
+	}
+	a.round(t.Context())
+	if published.Route != "warp" || published.Phase != "healthy" || !youtubeHealthy(published.Checks) {
+		t.Fatalf("installed browser PAC did not enable WARP health: %+v", published)
+	}
+	if err := pac.SetAutoConfigURL("http://corp/proxy.pac"); err != nil {
+		t.Fatal(err)
+	}
+	a.round(t.Context())
+	if published.Route != "direct" || published.Phase != "unavailable" || !published.HealthyAt.IsZero() {
+		t.Fatalf("replaced PAC left stale WARP health: %+v", published)
+	}
+}
+
 func TestYouTubeMuxLearnsTunneledMedia(t *testing.T) {
 	p := &youtubeMux{media: "rr1---sn-old.googlevideo.com", wake: make(chan struct{}, 1)}
 	cancelled := false

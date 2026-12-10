@@ -518,6 +518,7 @@ type youtubeRecovery struct {
 	tunnelMeasure   func(context.Context, string, bool) []youtubeCheck
 	tunnelChecks    []youtubeCheck
 	tunnelCheckedAt time.Time
+	tunnelActive    func() bool
 	routeName       string // как называется запасной путь в состоянии: "vpn" или "warp"
 	control         func(context.Context) bool
 	identity        func() string
@@ -1010,9 +1011,10 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 	return 30 * time.Second
 }
 func (a *youtubeRecovery) emit() {
+	usingFallback := a.fallback && (a.tunnelActive == nil || a.tunnelActive())
 	if a.route != nil {
 		a.state.Route = "direct"
-		if a.fallback {
+		if usingFallback {
 			a.state.Route = "vpn"
 			if a.routeName != "" {
 				a.state.Route = a.routeName
@@ -1022,12 +1024,11 @@ func (a *youtubeRecovery) emit() {
 	a.state.PID = enginePID()
 	a.state.At = time.Now().UTC()
 	state := a.state
-	if a.fallback && a.tunnelMeasure != nil && !a.tunnelCheckedAt.IsZero() && state.Phase != "stopped" && state.Phase != "network_down" {
+	if usingFallback && a.tunnelMeasure != nil && !a.tunnelCheckedAt.IsZero() && state.Phase != "stopped" && state.Phase != "network_down" {
 		state.Checks = a.tunnelChecks
 		state.CheckedAt = a.tunnelCheckedAt
 		if youtubeHealthy(state.Checks) {
 			state.HealthyAt = state.CheckedAt
-			a.state.HealthyAt = state.HealthyAt
 			state.Failures = 0
 			state.Phase = "healthy"
 			if !state.MediaObserved {

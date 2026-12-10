@@ -672,6 +672,7 @@ func runIntercept(opts interceptOptions) error {
 			}
 		} else if warpReserve != nil {
 			monitor.routeName = "warp"
+			monitor.tunnelActive = warpReserve.YouTubePACActive
 			warpReserve.ObserveYouTube(youtube.NoteTunneledMedia)
 			monitor.tunnelMeasure = warpReserve.MeasureYouTube
 			monitor.route = func(enabled bool) {
