@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/discordproxy"
+	"github.com/fitting-1c/evasion/internal/tunnel"
 )
 
 // Резерв Instagram и Threads: когда соединения с доменом этой группы под
@@ -101,7 +102,7 @@ func reportMetaStall(sni string) {
 }
 
 type metaDialer interface {
-	DialContext(ctx context.Context, network, addr string) (net.Conn, error)
+	tunnel.TunnelDialer
 	Close() error
 }
 
@@ -112,6 +113,7 @@ type metaReserve struct {
 	onYouTube    func(host string) // узел YouTube пошёл через туннель: автоподбор не видит его в перехвате
 	direct       func(context.Context, string, string) (net.Conn, error)
 	open         func(context.Context) (metaDialer, error)
+	probeHealth  func(context.Context, tunnel.TunnelDialer) error
 	settings     pacSettings
 	listen       string
 	prefix       string
@@ -135,6 +137,8 @@ type metaReserve struct {
 	closed           bool
 	youtubeOn        bool
 	youtubePublished bool
+	gateway          tunnel.TunnelDialer
+	youtubeGateway   bool
 }
 
 // metaForeignRetry — как часто проверяется, убран ли чужой прокси из Windows.
@@ -142,7 +146,8 @@ const metaForeignRetry = 20 * time.Second
 
 func newMetaReserve(ctx context.Context, dir string, domains []string, direct func(context.Context, string, string) (net.Conn, error), settings pacSettings, listen string, logger *slog.Logger) *metaReserve {
 	r := &metaReserve{ctx: ctx, direct: direct, settings: settings, listen: listen, prefix: "http://" + listen + "/proxy.pac",
-		file: filepath.Join(dir, metaHostsFile), log: logger, now: time.Now, stalls: map[string][]time.Time{}, until: map[string]time.Time{}, foreignRetry: metaForeignRetry}
+		file: filepath.Join(dir, metaHostsFile), log: logger, now: time.Now, stalls: map[string][]time.Time{}, until: map[string]time.Time{}, foreignRetry: metaForeignRetry,
+		probeHealth: tunnel.VerifyHTTPS}
 	for _, d := range domains {
 		if d = strings.ToLower(strings.TrimSuffix(d, ".")); siteHostOK(d) {
 			r.domains = append(r.domains, d)
@@ -222,12 +227,17 @@ func (r *metaReserve) ObserveYouTube(fn func(host string)) {
 }
 
 func (r *metaReserve) SetYouTube(enabled bool) {
+	r.setYouTube(enabled, false)
+}
+
+func (r *metaReserve) setYouTube(enabled, gateway bool) {
 	r.mu.Lock()
 	if r.closed || len(r.youtube) == 0 || r.youtubeOn == enabled {
 		r.mu.Unlock()
 		return
 	}
 	r.youtubeOn = enabled
+	r.youtubeGateway = enabled && gateway && r.gateway != nil
 	if !enabled {
 		r.youtubePublished = false
 	}
@@ -238,7 +248,7 @@ func (r *metaReserve) SetYouTube(enabled bool) {
 	}
 	go func() {
 		if r.engage() {
-			r.log.Info("резерв YouTube: YouTube идёт через WARP", "доменов", len(r.youtube))
+			r.log.Info("резерв YouTube: сценарий прокси включён", "доменов", len(r.youtube))
 		}
 	}()
 }
@@ -395,6 +405,18 @@ func (r *metaReserve) held() bool {
 
 // waitTunnel поднимает туннель и ждёт его готовности.
 func (r *metaReserve) waitTunnel() bool {
+	r.mu.Lock()
+	gatewayOnly := r.youtubeOn && r.youtubeGateway
+	for _, until := range r.until {
+		if r.now().Before(until) {
+			gatewayOnly = false
+			break
+		}
+	}
+	r.mu.Unlock()
+	if gatewayOnly {
+		return true
+	}
 	r.ensure()
 	deadline := time.Now().Add(4 * time.Minute)
 	for {
@@ -454,20 +476,39 @@ func (r *metaReserve) Dial(ctx context.Context, network, addr string) (net.Conn,
 	if err != nil {
 		return r.direct(ctx, network, addr)
 	}
+	if r.youtubeDomain(host) {
+		r.mu.Lock()
+		selected, gateway := r.youtubeOn && r.youtubeGateway, r.gateway
+		r.mu.Unlock()
+		if selected {
+			dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			conn, err := gateway.DialContext(dctx, network, addr)
+			cancel()
+			if err == nil {
+				r.noteYouTube(host)
+				return conn, nil
+			}
+			return r.direct(ctx, network, addr)
+		}
+	}
 	if tn := r.routed(host); tn != nil {
 		if conn, err := r.viaTunnel(ctx, tn, network, addr); err == nil {
-			if r.youtubeDomain(host) {
-				r.mu.Lock()
-				note := r.onYouTube
-				r.mu.Unlock()
-				if note != nil {
-					note(host)
-				}
-			}
+			r.noteYouTube(host)
 			return conn, nil
 		}
 	}
 	return r.direct(ctx, network, addr)
+}
+
+func (r *metaReserve) noteYouTube(host string) {
+	if r.youtubeDomain(host) {
+		r.mu.Lock()
+		note := r.onYouTube
+		r.mu.Unlock()
+		if note != nil {
+			note(host)
+		}
+	}
 }
 
 func (r *metaReserve) routed(host string) metaDialer {
@@ -592,7 +633,7 @@ func (r *metaReserve) check() {
 	tn := r.tunnel
 	busy := tn == nil || r.closed || r.opening
 	r.mu.Unlock()
-	if busy || metaTunnelAlive(r.ctx, tn) || r.ctx.Err() != nil {
+	if busy || r.tunnelAlive(tn) || r.ctx.Err() != nil {
 		return
 	}
 	r.mu.Lock()
@@ -607,17 +648,16 @@ func (r *metaReserve) check() {
 	r.ensure()
 }
 
-// metaTunnelAlive — через туннель открывается соединение (две попытки).
-func metaTunnelAlive(ctx context.Context, tn metaDialer) bool {
+// tunnelAlive — через туннель проходит HTTPS (две попытки).
+func (r *metaReserve) tunnelAlive(tn metaDialer) bool {
 	for range 2 {
-		pctx, cancel := context.WithTimeout(ctx, metaHealthWait)
-		conn, err := tn.DialContext(pctx, "tcp", warpProbeAddr)
+		pctx, cancel := context.WithTimeout(r.ctx, metaHealthWait)
+		err := r.probeHealth(pctx, tn)
 		cancel()
 		if err == nil {
-			_ = conn.Close()
 			return true
 		}
-		if ctx.Err() != nil {
+		if r.ctx.Err() != nil {
 			return true
 		}
 	}

@@ -23,6 +23,8 @@ import (
 func useMasqueServer(t *testing.T, srv *masquetest.Server) *atomic.Int32 {
 	t.Helper()
 	prevOpen, prevEnroll := openMasqueTunnel, warpEnrollMasque
+	prevRoots := masqueProbeRoots
+	masqueProbeRoots = masquetest.TraceRoots()
 	openMasqueTunnel = func(ctx context.Context, opts tunnel.MasqueOptions) (*tunnel.Tunnel, error) {
 		opts.Endpoint = srv.Addr
 		return tunnel.OpenMasque(ctx, opts)
@@ -34,7 +36,10 @@ func useMasqueServer(t *testing.T, srv *masquetest.Server) *atomic.Int32 {
 		m.DeviceID = base.DeviceID
 		return m, nil
 	}
-	t.Cleanup(func() { openMasqueTunnel, warpEnrollMasque = prevOpen, prevEnroll })
+	t.Cleanup(func() {
+		openMasqueTunnel, warpEnrollMasque = prevOpen, prevEnroll
+		masqueProbeRoots = prevRoots
+	})
 	return &enrolled
 }
 
@@ -46,6 +51,29 @@ func TestMasqueStateFileName(t *testing.T) {
 		if !strings.HasSuffix(masqueStateFile(f), "-masque.json") {
 			t.Fatal(f)
 		}
+	}
+}
+
+func TestWARPAPIRetriesWithFallbackDialer(t *testing.T) {
+	calls := 0
+	got, err := withWARPAPI(t.Context(), 3, func(_ context.Context, c *http.Client) (bool, error) {
+		calls++
+		fallback := c.Transport.(*http.Transport).DialContext != nil
+		if !fallback {
+			return false, errors.New("DNS unavailable")
+		}
+		return true, nil
+	})
+	if err != nil || !got || calls != 2 {
+		t.Fatalf("fallback=%v, calls=%d, err=%v", got, calls, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	_, err = withWARPAPI(ctx, 3, func(_ context.Context, _ *http.Client) (bool, error) {
+		cancel()
+		return false, ctx.Err()
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled registration returned %v", err)
 	}
 }
 
