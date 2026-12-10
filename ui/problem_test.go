@@ -162,3 +162,39 @@ func TestTelegramProtocolDiagnosticsSeparation(t *testing.T) {
 		t.Fatalf("media diagnostic = %+v, want fail when only messages passed", mediaDiag)
 	}
 }
+
+func TestDiscordCDNVerdictPrefersClientProxyAndHandlesUnknown(t *testing.T) {
+	find := func(verdicts []ProblemVerdict, id string) ProblemVerdict {
+		for _, v := range verdicts {
+			if v.ID == id {
+				return v
+			}
+		}
+		t.Fatalf("verdict %q not found", id)
+		return ProblemVerdict{}
+	}
+	// Direct CDN blocked, Discord client proxy passes -> ok.
+	v1 := find(buildProblemVerdicts(true, nil, []ServiceDiagnostic{
+		{ID: "discord-cdn", Status: "fail", Summary: "timeout"},
+		{ID: discordCDNClientDiagnostic, Status: "ok", Summary: "ok"},
+	}, YouTubeHealthView{}, nil), "discord-cdn")
+	if v1.Status != "ok" {
+		t.Fatalf("direct fail + client ok = %+v, want ok", v1)
+	}
+	// Direct CDN passes, Discord not running (client route unknown) -> ok.
+	v2 := find(buildProblemVerdicts(true, nil, []ServiceDiagnostic{
+		{ID: "discord-cdn", Status: "ok", Summary: "ok"},
+		{ID: discordCDNClientDiagnostic, Status: "unknown", Summary: "Discord не запущен"},
+	}, YouTubeHealthView{}, nil), "discord-cdn")
+	if v2.Status != "ok" {
+		t.Fatalf("direct ok + client unknown = %+v, want ok", v2)
+	}
+	// Client proxy fails -> fail.
+	v3 := find(buildProblemVerdicts(true, nil, []ServiceDiagnostic{
+		{ID: "discord-cdn", Status: "ok", Summary: "ok"},
+		{ID: discordCDNClientDiagnostic, Status: "fail", Summary: "proxy fail"},
+	}, YouTubeHealthView{}, nil), "discord-cdn")
+	if v3.Status != "fail" {
+		t.Fatalf("client fail = %+v, want fail", v3)
+	}
+}

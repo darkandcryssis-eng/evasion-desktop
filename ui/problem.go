@@ -75,7 +75,14 @@ func buildProblemVerdicts(running bool, off []string, services []ServiceDiagnost
 	}
 	s, t := probe("discord-api", "discord-gateway", discordClientDiagnostic, discordGatewayClientDiagnostic)
 	out = add(out, "discord", "Discord", "discord", s, t)
-	s, t = probe("discord-cdn", discordCDNClientDiagnostic)
+	// Для CDN приоритетен путь клиента (через прокси Discord): если он отвечает,
+	// сбой прямого маршрута не значит, что CDN не работает. Если клиент не
+	// запущен (unknown), опираемся на прямую проверку.
+	if client, ok := byID[discordCDNClientDiagnostic]; ok && (client.Status == "ok" || client.Status == "fail") {
+		s, t = probe(discordCDNClientDiagnostic)
+	} else {
+		s, t = probe("discord-cdn")
+	}
 	out = add(out, "discord-cdn", "Discord CDN", "discord", s, t)
 	s, t = voiceVerdict(running, disabled["voice-warp"], logs)
 	out = add(out, "discord-voice", "Голос Discord", "discord", s, t)
