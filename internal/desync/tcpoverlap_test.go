@@ -101,6 +101,25 @@ func TestTCPOverlapEdgeUnavailable(t *testing.T) {
 	}
 }
 
+func TestTCPOverlapLeavesGapBeforeFinalSegmentCover(t *testing.T) {
+	const limit = 1400
+	in := Input{
+		Direction:        core.DirectionOutbound,
+		Payload:          make([]byte, 1800),
+		FakePayloadLimit: limit,
+	}
+	for range 128 {
+		plan, err := BuildPlan(overlapStrategy(strategy.PresetTLSGoogle), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cover := plan.Ops[0]
+		if headEnd := len(in.Payload) - limit; cover.StreamOffset <= headEnd {
+			t.Fatalf("cover starts at %d, before or at end of real head %d", cover.StreamOffset, headEnd)
+		}
+	}
+}
+
 // TestTCPOverlapMinimalWorking — граница ровно на единицу выше непригодной:
 // L = M+1 уже даёт перекрытие (чистая зона в 1 байт). Проверяет, что условие
 // именно M >= L (строгая граница), а не M > L или M >= L-1.

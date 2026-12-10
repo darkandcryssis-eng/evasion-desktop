@@ -256,7 +256,13 @@ func (b *builder) walkTCPOverlap(u unit, p *strategy.TCPOverlapParams) ([]Op, er
 			{Kind: OpSendReal, Payload: u.payload[cut:], Frame: FrameSegment, StreamOffset: u.start + cut},
 		}, nil
 	}
-	pattern, ok := b.fakePreset(p.Preset, L-1)
+	budget := L - 1
+	if limit := b.in.FakePayloadLimit; limit > 0 && L > limit {
+		// Leave a gap before the queued cover when the real head arrives,
+		// so only the real tail makes those bytes contiguous.
+		budget = min(budget, limit-1)
+	}
+	pattern, ok := b.fakePreset(p.Preset, budget)
 	if !ok {
 		return nil, fmt.Errorf("%w: tcp_overlap cover не помещается в нагрузку %d байт", ErrCutUnavailable, L)
 	}

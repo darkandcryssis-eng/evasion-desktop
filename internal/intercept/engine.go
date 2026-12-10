@@ -1074,7 +1074,8 @@ func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []
 		if segmentLimit <= 0 || segmentLimit > safeSegment {
 			conn.SetSegmentLimit(safeSegment)
 		}
-	} else if strategy.RequiredCapabilities(sel.Strategy).Has(core.CapTCPOverlap) {
+	}
+	if strategy.RequiredCapabilities(sel.Strategy).Has(core.CapTCPOverlap) {
 		// Cover перекрывает хвост и уходит первым. Сервер выбросит его, только
 		// если настоящие байты поверх него придут одним сегментом по порядку;
 		// при нарезке с головы граница попала бы внутрь cover, и он был бы
