@@ -35,6 +35,10 @@ const (
 	discordAddrParallel   = 12
 	discordAddrVerify     = 4 * time.Second
 	discordAddrRefusal    = 20 * time.Second
+	// Общий срок на CONNECT: проверка нескольких адресов не должна
+	// исчерпать тайм-аут клиента. Оставляем время на обычный маршрут.
+	discordAddrConnect         = 10 * time.Second
+	discordAddrFallbackReserve = 2 * time.Second
 	// discordAddrPoolGrace — фора собственным адресам Discord перед тем, как
 	// первым рабочим будет взят посторонний адрес той же сети.
 	discordAddrPoolGrace = 2 * time.Second
@@ -529,21 +533,28 @@ func (p *discordAddrPicker) dial(ctx context.Context, network, addr string) (net
 	if err != nil || !discordAddrPorts[port] || !discordAddrHost(host) || net.ParseIP(host) != nil {
 		return p.base(ctx, network, addr)
 	}
-	p.awaitFirst(ctx)
+	start := time.Now()
+	dialCtx, cancelDial := context.WithDeadline(ctx, start.Add(discordAddrConnect))
+	defer cancelDial()
+	pickCtx, cancelPick := context.WithDeadline(dialCtx, start.Add(discordAddrConnect-discordAddrFallbackReserve))
+	defer cancelPick()
+	p.awaitFirst(pickCtx)
 	p.mu.Lock()
 	good := append([]string(nil), p.good...)
 	p.mu.Unlock()
 	for _, ip := range good {
-		ok := p.servesCached(ctx, ip, host)
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if pickCtx.Err() != nil {
+			break
 		}
-		if !ok {
+		if !p.servesCached(pickCtx, ip, host) || pickCtx.Err() != nil {
 			continue
 		}
-		if conn, err := p.base(ctx, "tcp4", net.JoinHostPort(ip, port)); err == nil {
+		if conn, err := p.base(pickCtx, "tcp4", net.JoinHostPort(ip, port)); err == nil {
 			return conn, nil
 		}
+	}
+	if err := dialCtx.Err(); err != nil {
+		return nil, err
 	}
 	if len(good) != 0 && p.log != nil {
 		p.mu.Lock()
@@ -553,10 +564,10 @@ func (p *discordAddrPicker) dial(ctx context.Context, network, addr string) (net
 		}
 		p.mu.Unlock()
 		if first {
-			p.log.Warn("подбор адреса Discord: рабочие адреса не подтвердили сертификат узла, соединение идёт напрямую", "узел", addr)
+			p.log.Warn("подбор адреса Discord: не удалось подключиться через подобранные адреса, соединение идёт напрямую", "узел", addr)
 		}
 	}
-	return p.base(ctx, network, addr)
+	return p.base(dialCtx, network, addr)
 }
 
 func pinDiscordAddrBlock(entries []hosts.Entry) error {
