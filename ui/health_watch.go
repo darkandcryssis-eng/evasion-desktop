@@ -27,6 +27,7 @@ func (a *App) watchHealth(ctx context.Context) {
 		tracker   healthTracker
 		runningAt time.Time
 		lastTG    *telegramCounters
+		lastCalls *reportTelegramCalls
 		lastLive  map[string]liveCount
 	)
 	ticker := time.NewTicker(30 * time.Second)
@@ -43,7 +44,7 @@ func (a *App) watchHealth(ctx context.Context) {
 		}
 		now := time.Now()
 		if a.engine.snapshot().Phase != phaseRunning {
-			runningAt, lastTG, lastLive, next = time.Time{}, nil, nil, time.Time{}
+			runningAt, lastTG, lastCalls, lastLive, next = time.Time{}, nil, nil, nil, time.Time{}
 			tracker.reset()
 			continue
 		}
@@ -60,7 +61,7 @@ func (a *App) watchHealth(ctx context.Context) {
 			tracker.reset()
 			continue
 		}
-		sample := a.healthSample(ctx, &lastTG)
+		sample := a.healthSample(ctx, &lastTG, &lastCalls)
 		if ctx.Err() != nil || a.engine.snapshot().Phase != phaseRunning {
 			continue
 		}
@@ -86,7 +87,7 @@ func (a *App) watchHealth(ctx context.Context) {
 }
 
 // healthSample проверяет сервисы один раз.
-func (a *App) healthSample(ctx context.Context, lastTG **telegramCounters) healthSample {
+func (a *App) healthSample(ctx context.Context, lastTG **telegramCounters, lastCalls **reportTelegramCalls) healthSample {
 	s := healthSample{At: time.Now(), Failing: map[string]string{}, ViaProxy: map[string]bool{}}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -143,9 +144,17 @@ func (a *App) healthSample(ctx context.Context, lastTG **telegramCounters) healt
 		if status, detail := voiceVerdict(true, warpOff, a.engine.logHistory()); status == "fail" {
 			fail("discord-voice", detail)
 		}
-		if status, detail := telegramCallsVerdict(true, engine.telegramCalls); status == "fail" {
+		if status, detail := telegramCallsDeltaVerdict(*lastCalls, engine.telegramCalls, s.At); status == "fail" {
 			fail("telegram-calls", detail)
 		}
+		if engine.telegramCalls != nil {
+			cp := *engine.telegramCalls
+			*lastCalls = &cp
+		} else {
+			*lastCalls = nil
+		}
+	} else {
+		*lastCalls = nil
 	}
 
 	// Telegram: клиент подключается к прокси, а данных нет.

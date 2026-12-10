@@ -119,6 +119,25 @@ func TestTelegramCallsVerdict(t *testing.T) {
 			}
 		})
 	}
+	now := time.Now()
+	stale := &reportTelegramCalls{
+		LastChange:    now.Add(-5 * time.Minute).UTC().Format(time.RFC3339Nano),
+		STUN:          10,
+		DirectReplies: 5,
+	}
+	if got, _ := telegramCallsVerdictAt(true, stale, now); got != "unknown" {
+		t.Fatalf("stale call verdict = %q, want unknown", got)
+	}
+	// Delta: prior call succeeded, second call has outbound with no new replies -> fail.
+	prevOK := &reportTelegramCalls{STUN: 10, DirectReplies: 5}
+	nextFail := &reportTelegramCalls{STUN: 16, DirectReplies: 5}
+	if got, _ := telegramCallsDeltaVerdict(prevOK, nextFail, now); got != "fail" {
+		t.Fatalf("delta after prior ok call = %q, want fail", got)
+	}
+	// Delta: ended unanswered call with no new packets -> unknown (no repeated false outage).
+	if got, _ := telegramCallsDeltaVerdict(nextFail, nextFail, now); got != "unknown" {
+		t.Fatalf("delta with unchanged counters = %q, want unknown", got)
+	}
 }
 
 func TestTelegramProtocolDiagnosticsSeparation(t *testing.T) {

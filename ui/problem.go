@@ -118,14 +118,25 @@ func buildProblemVerdicts(running bool, off []string, services []ServiceDiagnost
 	return out
 }
 
+const telegramCallsFreshWindow = 2 * time.Minute
+
 // telegramCallsVerdict оценивает двусторонний UDP голосовых и видеозвонков
 // Telegram отдельно от MTProto/WSS (сообщений и медиа).
 func telegramCallsVerdict(running bool, calls *reportTelegramCalls) (string, string) {
+	return telegramCallsVerdictAt(running, calls, time.Now())
+}
+
+func telegramCallsVerdictAt(running bool, calls *reportTelegramCalls, now time.Time) (string, string) {
 	if !running {
 		return "unknown", "Обход выключен"
 	}
 	if calls == nil {
 		return "unknown", "Активных звонков Telegram не было"
+	}
+	if calls.LastChange != "" && !calls.RelayActive && !calls.RelayOpening {
+		if t, err := time.Parse(time.RFC3339Nano, calls.LastChange); err == nil && now.Sub(t) > telegramCallsFreshWindow {
+			return "unknown", "Активных звонков Telegram не было"
+		}
 	}
 	outbound := calls.STUN + calls.DTLS + calls.Legacy + calls.RelayTX
 	inbound := calls.DirectReplies + calls.RelayRX
@@ -148,6 +159,46 @@ func telegramCallsVerdict(running bool, calls *reportTelegramCalls) (string, str
 		return "fail", "Исходящие пакеты звонка есть, но двустороннего ответа UDP нет"
 	}
 	return "unknown", "Звонок инициируется, ожидается ответ UDP"
+}
+
+// telegramCallsDeltaVerdict оценивает прирост счётчиков звонков Telegram между
+// соседними пробами healthWatch, чтобы прошлые звонки не маскировали новые сбои
+// и завершённый звонок не повторял ложный сбой после сброса трубки.
+func telegramCallsDeltaVerdict(prev, cur *reportTelegramCalls, now time.Time) (string, string) {
+	if cur == nil {
+		return "unknown", ""
+	}
+	if prev == nil {
+		return telegramCallsVerdictAt(true, cur, now)
+	}
+	if cur.RelayOpening {
+		return "unknown", ""
+	}
+	curOut := cur.STUN + cur.DTLS + cur.Legacy + cur.RelayTX
+	prevOut := prev.STUN + prev.DTLS + prev.Legacy + prev.RelayTX
+	curIn := cur.DirectReplies + cur.RelayRX
+	prevIn := prev.DirectReplies + prev.RelayRX
+	if curOut < prevOut || curIn < prevIn {
+		// Счётчики перезапустились (новый запуск движка).
+		return telegramCallsVerdictAt(true, cur, now)
+	}
+	deltaOut := curOut - prevOut
+	deltaIn := curIn - prevIn
+	deltaRelayTX := cur.RelayTX - prev.RelayTX
+	deltaRelayRX := cur.RelayRX - prev.RelayRX
+	if deltaOut == 0 && deltaIn == 0 {
+		return "unknown", ""
+	}
+	if deltaIn > 0 {
+		return "ok", ""
+	}
+	if deltaRelayTX >= 8 && deltaRelayRX == 0 {
+		return "fail", "Звонок идёт через WARP, но входящего UDP нет"
+	}
+	if deltaOut >= 4 && deltaIn == 0 {
+		return "fail", "Исходящие пакеты звонка есть, но двустороннего ответа UDP нет"
+	}
+	return "unknown", ""
 }
 
 // connSummary читает из последней сводки соединений в журнале счётчики
