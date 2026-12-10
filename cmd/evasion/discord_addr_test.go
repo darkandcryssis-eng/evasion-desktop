@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/hosts"
@@ -90,6 +91,55 @@ func TestDiscordAddrFallsBackToPoolAndToDirect(t *testing.T) {
 	}
 	if got := none.dial("discord.com:443"); got != "discord.com:443" {
 		t.Fatalf("dialed %s", got)
+	}
+}
+
+func TestDiscordAddrSlowCandidatesLeaveTimeForGatewayFallback(t *testing.T) {
+	for _, stage := range []string{"TLS", "TCP"} {
+		t.Run(stage, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const target = "gateway.discord.gg:443"
+				block := func(ctx context.Context) {
+					ctx, cancel := context.WithTimeout(ctx, discordAddrVerify)
+					defer cancel()
+					<-ctx.Done()
+				}
+				p := newDiscordAddrPicker(func(ctx context.Context, _, addr string) (net.Conn, error) {
+					if addr != target {
+						if stage != "TCP" {
+							t.Fatalf("dialed unverified address %s", addr)
+						}
+						block(ctx)
+						return nil, context.DeadlineExceeded
+					}
+					deadline, ok := ctx.Deadline()
+					if !ok || time.Until(deadline) < discordAddrFallbackReserve {
+						t.Fatalf("no time left for gateway fallback: %v", time.Until(deadline))
+					}
+					conn, peer := net.Pipe()
+					defer peer.Close()
+					return conn, nil
+				}, nil)
+				p.good = []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"}
+				p.serves = func(ctx context.Context, _, _ string) bool {
+					if stage == "TCP" {
+						return true
+					}
+					block(ctx)
+					return false
+				}
+				p.settle()
+				start := time.Now()
+				conn, err := p.dial(t.Context(), "tcp", target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close()
+				if elapsed := time.Since(start); elapsed >= discordAddrConnect {
+					t.Fatalf("gateway fallback connected after %v", elapsed)
+				}
+			})
+		})
 	}
 }
 

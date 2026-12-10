@@ -60,6 +60,8 @@ type youtubeLease struct {
 	remote uint16
 }
 
+const youtubeTunnelLease = "tunnel"
+
 const (
 	youtubeRetryDelay = 200 * time.Millisecond
 	// youtubeRetryTimeout — бюджет повторной проверки после неудачи: TCP, TLS и
@@ -163,6 +165,10 @@ func (p *youtubeMux) Select(m proxy.ConnMeta) proxy.Selection {
 	p.mu.Lock()
 	name := p.active
 	lease, leased := p.leases[youtubeLease{m.LocalPort, m.Host, m.Port}]
+	if leased && lease == youtubeTunnelLease {
+		p.mu.Unlock()
+		return proxy.Selection{}
+	}
 	if leased {
 		name = lease
 	} else {
@@ -335,6 +341,9 @@ type youtubeConn struct {
 
 func (c *youtubeConn) Close() error { c.once.Do(c.release); return c.Conn.Close() }
 func (p *youtubeMux) lease(c net.Conn, name string) net.Conn {
+	if p.leases == nil {
+		return c
+	}
 	l := c.LocalAddr().(*net.TCPAddr)
 	r := c.RemoteAddr().(*net.TCPAddr)
 	k := youtubeLease{uint16(l.Port), r.IP.String(), uint16(r.Port)}
@@ -494,29 +503,32 @@ func youtubeOnlyDNSFailures(checks []youtubeCheck) bool {
 type youtubeRecovery struct {
 	// imagePin закрепляет узел превью за рабочим адресом, когда превью не
 	// идут ни на одном профиле; nil — не используется.
-	imagePin       *youtubeImagePin
-	paused         func() bool
-	route          func(bool)
-	fallback       bool
-	directGood     int
-	nextShort      bool
-	consecutive    int
-	failureByShape [2]int
-	checkedShape   [2]bool
-	p              *youtubeMux
-	state          youtubeHealth
-	measure        func(context.Context, string, bool) []youtubeCheck
-	tunnelMeasure  func(context.Context, bool) []youtubeCheck
-	routeName      string // как называется запасной путь в состоянии: "vpn" или "warp"
-	control        func(context.Context) bool
-	identity       func() string
-	publish        func(youtubeHealth)
-	store          func(id, profile, media string)
-	load           func(string) string
-	network        string
-	warm           string
-	media          string
-	lastScan       time.Time
+	imagePin        *youtubeImagePin
+	paused          func() bool
+	route           func(bool)
+	fallback        bool
+	directGood      int
+	nextShort       bool
+	consecutive     int
+	failureByShape  [2]int
+	checkedShape    [2]bool
+	p               *youtubeMux
+	state           youtubeHealth
+	measure         func(context.Context, string, bool) []youtubeCheck
+	tunnelMeasure   func(context.Context, string, bool) []youtubeCheck
+	tunnelChecks    []youtubeCheck
+	tunnelCheckedAt time.Time
+	tunnelActive    func() bool
+	routeName       string // как называется запасной путь в состоянии: "vpn" или "warp"
+	control         func(context.Context) bool
+	identity        func() string
+	publish         func(youtubeHealth)
+	store           func(id, profile, media string)
+	load            func(string) string
+	network         string
+	warm            string
+	media           string
+	lastScan        time.Time
 	// log получает по строке на каждую смену состояния: по ним видно, что
 	// автоподбор делал в момент, когда видео встало.
 	log        *slog.Logger
@@ -682,22 +694,32 @@ func (a *youtubeRecovery) setFallback(enabled bool) {
 	}
 	a.fallback = enabled
 	a.directGood = 0
+	a.tunnelChecks = nil
+	a.tunnelCheckedAt = time.Time{}
 	a.route(enabled)
 }
 
-func (a *youtubeRecovery) enableFallback(ctx context.Context, short bool) {
+func (a *youtubeRecovery) checkFallback(ctx context.Context, media string, short bool) []youtubeCheck {
+	probeCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	return a.tunnelMeasure(probeCtx, media, short)
+}
+
+func (a *youtubeRecovery) enableFallback(ctx context.Context, id, media string, short bool) {
 	if a.fallback || a.route == nil {
 		return
 	}
+	var checks []youtubeCheck
 	if a.tunnelMeasure != nil {
-		probeCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
-		checks := a.tunnelMeasure(probeCtx, short)
-		cancel()
-		if ctx.Err() != nil || !youtubeHealthy(checks) {
+		checks = a.checkFallback(ctx, media, short)
+		latest, _ := a.p.mediaHost()
+		if ctx.Err() != nil || a.identity() != id || latest != media || !youtubeHealthy(checks) {
 			return
 		}
 	}
 	a.setFallback(true)
+	a.tunnelChecks = checks
+	a.tunnelCheckedAt = time.Now().UTC()
 }
 
 func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
@@ -727,6 +749,8 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		a.state.Checks = nil
 		a.state.CheckedAt = time.Time{}
 		a.lastScan = time.Time{}
+		a.tunnelChecks = nil
+		a.tunnelCheckedAt = time.Time{}
 	}
 	a.state.MediaObserved = observed
 	a.state.Profile = a.p.current()
@@ -747,13 +771,27 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 	if a.state.Failures > 0 {
 		probeCtx, cancel = context.WithTimeout(ctx, youtubeRetryTimeout)
 	}
-	checks := a.measure(probeCtx, "active", a.nextShort)
+	short := a.nextShort
+	var tunnelResult chan []youtubeCheck
+	if a.fallback && a.tunnelMeasure != nil {
+		tunnelResult = make(chan []youtubeCheck, 1)
+		go func() { tunnelResult <- a.checkFallback(ctx, media, short) }()
+	}
+	checks := a.measure(probeCtx, "active", short)
 	cancel()
+	var tunnelChecks []youtubeCheck
+	if tunnelResult != nil {
+		tunnelChecks = <-tunnelResult
+	}
 	if ctx.Err() != nil || a.identity() != id {
 		return 0
 	}
 	if latest, _ := a.p.mediaHost(); latest != media {
 		return 0
+	}
+	if tunnelResult != nil {
+		a.tunnelChecks = tunnelChecks
+		a.tunnelCheckedAt = time.Now().UTC()
 	}
 	a.nextShort = !a.nextShort
 	a.state.Checks = checks
@@ -828,7 +866,7 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		a.emit()
 		return 30 * time.Second
 	}
-	a.enableFallback(ctx, a.nextShort)
+	a.enableFallback(ctx, id, media, a.nextShort)
 	if ctx.Err() != nil || a.identity() != id {
 		return 0
 	}
@@ -973,9 +1011,10 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 	return 30 * time.Second
 }
 func (a *youtubeRecovery) emit() {
+	usingFallback := a.fallback && (a.tunnelActive == nil || a.tunnelActive())
 	if a.route != nil {
 		a.state.Route = "direct"
-		if a.fallback {
+		if usingFallback {
 			a.state.Route = "vpn"
 			if a.routeName != "" {
 				a.state.Route = a.routeName
@@ -984,28 +1023,48 @@ func (a *youtubeRecovery) emit() {
 	}
 	a.state.PID = enginePID()
 	a.state.At = time.Now().UTC()
-	a.publish(a.state)
-	a.logState()
+	state := a.state
+	if usingFallback && a.tunnelMeasure != nil && !a.tunnelCheckedAt.IsZero() && state.Phase != "stopped" && state.Phase != "network_down" {
+		state.Checks = a.tunnelChecks
+		state.CheckedAt = a.tunnelCheckedAt
+		if youtubeHealthy(state.Checks) {
+			state.HealthyAt = state.CheckedAt
+			state.Failures = 0
+			state.Phase = "healthy"
+			if !state.MediaObserved {
+				state.Phase = "awaiting_media"
+			}
+		} else if state.Phase == "healthy" || state.Phase == "awaiting_media" || state.Phase == "checking" {
+			state.Phase = "degraded"
+		}
+	}
+	a.publish(state)
+	a.logState(state)
 }
 
-func (a *youtubeRecovery) logState() {
-	if a.log == nil || a.state.Phase == "checking" {
+func measureYouTubeReserve(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), media string, short bool) []youtubeCheck {
+	p := &youtubeMux{dial: dial, media: media, deep: true}
+	return p.measure(ctx, "", short)
+}
+
+func (a *youtubeRecovery) logState(state youtubeHealth) {
+	if a.log == nil || state.Phase == "checking" {
 		return
 	}
-	failed := make([]string, 0, len(a.state.Checks))
-	for _, check := range a.state.Checks {
+	failed := make([]string, 0, len(state.Checks))
+	for _, check := range state.Checks {
 		if !check.OK {
 			failed = append(failed, fmt.Sprintf("%s:%s:%d", check.Target, check.Stage, check.Code))
 		}
 	}
 	sort.Strings(failed)
-	line := fmt.Sprintf("%s|%s|%s|%s", a.state.Phase, a.state.Profile, a.state.Route, strings.Join(failed, ","))
+	line := fmt.Sprintf("%s|%s|%s|%s", state.Phase, state.Profile, state.Route, strings.Join(failed, ","))
 	if line == a.lastLogged {
 		return
 	}
 	a.lastLogged = line
-	a.log.Info("YouTube: состояние автоподбора", "состояние", a.state.Phase, "профиль", a.state.Profile,
-		"маршрут", a.state.Route, "срывов", a.state.Failures, "не_прошли", strings.Join(failed, ","), "узел_видео", a.media)
+	a.log.Info("YouTube: состояние автоподбора", "состояние", state.Phase, "профиль", state.Profile,
+		"маршрут", state.Route, "срывов", state.Failures, "не_прошли", strings.Join(failed, ","), "узел_видео", a.media)
 }
 func (a *youtubeRecovery) run(ctx context.Context) {
 	if a.imagePin != nil {

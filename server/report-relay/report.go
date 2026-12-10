@@ -263,6 +263,7 @@ var (
 	goroutineRe = regexp.MustCompile(`^goroutine \d+( gp=0x[0-9a-f]+ m=(\d+ mp=0x[0-9a-f]+|nil))? \[[^\]]{1,80}\]:$`)
 	exceptionRe = regexp.MustCompile(`^Exception 0x[0-9a-f]+ 0x[0-9a-f]+ 0x[0-9a-f]+ 0x[0-9a-f]+$`)
 	pcRe        = regexp.MustCompile(`^PC=0x[0-9a-f]+$`)
+	signalRe    = regexp.MustCompile(`^\[signal 0x[0-9a-f]{1,8} code=0x[0-9a-f]{1,16} addr=0x[0-9a-f]{1,16} pc=0x[0-9a-f]{1,16}\]$`)
 	funcRe      = regexp.MustCompile(`^([A-Za-z0-9_./*()\[\]{},:~-]{1,300})\([^()]*\)$`)
 	createdRe   = regexp.MustCompile(`^created by [A-Za-z0-9_./*()\[\]{},:~-]{1,300}( in goroutine \d+)?$`)
 	fileRe      = regexp.MustCompile(`^(\S{1,400}\.(go|s)):(\d{1,7})( \+0x[0-9a-f]+)?( fp=0x[0-9a-f]+ sp=0x[0-9a-f]+ pc=0x[0-9a-f]+)?$`)
@@ -282,8 +283,8 @@ func scrubStack(s string) string {
 		case strings.HasPrefix(line, "panic:") || strings.HasPrefix(line, "fatal error:"):
 			keep = scrub(line, 300)
 		case goroutineRe.MatchString(line), createdRe.MatchString(line),
-			exceptionRe.MatchString(line), pcRe.MatchString(line),
-			line == "signal arrived during external code execution":
+			exceptionRe.MatchString(line), pcRe.MatchString(line), signalRe.MatchString(line),
+			line == "signal arrived during external code execution", line == "runtime stack:", line == "stack trace unavailable":
 			keep = line
 		case fileRe.MatchString(line):
 			m := fileRe.FindStringSubmatch(line)

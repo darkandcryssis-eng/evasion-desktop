@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -247,12 +248,23 @@ func TestMetaReserveYouTubeOnlyOnRequest(t *testing.T) {
 	if _, err := r.Dial(context.Background(), "tcp", "www.youtube.com:443"); !errors.Is(err, errMetaDirect) {
 		t.Fatalf("YouTube ушёл не прямым путём до решения автоподбора: %v", err)
 	}
-	if checks := r.MeasureYouTube(context.Background(), true); checks != nil {
+	if checks := r.MeasureYouTube(context.Background(), "", true); checks != nil {
 		t.Fatalf("проверка прошла без туннеля: %v", checks)
 	}
 	var seen []string
 	r.ObserveYouTube(func(host string) { seen = append(seen, host) })
 	waitMeta(t, func() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.tunnel != nil })
+	const media = "rr1---sn-probe.googlevideo.com"
+	if checks := r.MeasureYouTube(t.Context(), media, true); len(checks) != 3 {
+		t.Fatalf("missing WARP probes: %v", checks)
+	}
+	tn.mu.Lock()
+	dials := append([]string(nil), tn.dials...)
+	tn.dials = nil
+	tn.mu.Unlock()
+	if !slices.Contains(dials, media+":443") || slices.Contains(dials, "redirector.googlevideo.com:443") {
+		t.Fatalf("WARP probed a different video server: %v", dials)
+	}
 	r.SetYouTube(true)
 	waitMeta(t, func() bool { s, _ := pac.Snapshot(); return strings.HasPrefix(s.AutoConfigURL, r.prefix) })
 	script := r.PAC()
@@ -282,6 +294,50 @@ func TestMetaReserveYouTubeOnlyOnRequest(t *testing.T) {
 	}
 	if len(tn.dials) != 2 {
 		t.Fatalf("через туннель прошло: %v", tn.dials)
+	}
+}
+
+func TestYouTubeWARPHealthRequiresBrowserPAC(t *testing.T) {
+	pac := &fakePAC{cur: internetSettings{AutoConfigURL: "http://corp/proxy.pac"}}
+	reserve, _ := newTestMeta(t, pac, &fakeMetaTunnel{})
+	reserve.allowYouTube([]string{"youtube.com", "googlevideo.com", "ytimg.com"})
+	reserve.ensure()
+	waitMeta(t, func() bool { reserve.mu.Lock(); defer reserve.mu.Unlock(); return reserve.tunnel != nil })
+
+	a, _ := recoveryFixture(t)
+	var published youtubeHealth
+	a.publish = func(s youtubeHealth) { published = s }
+	a.route = reserve.SetYouTube
+	a.routeName = "warp"
+	a.tunnelActive = reserve.YouTubePACActive
+	a.tunnelMeasure = func(context.Context, string, bool) []youtubeCheck { return goodYouTubeChecks(true) }
+	a.measure = func(context.Context, string, bool) []youtubeCheck {
+		checks := goodYouTubeChecks(true)
+		checks[2] = youtubeCheck{Target: "media_transport", Stage: "tls"}
+		return checks
+	}
+	a.round(t.Context())
+	a.lastScan = time.Now()
+	a.round(t.Context())
+	waitMeta(t, func() bool { reserve.mu.Lock(); defer reserve.mu.Unlock(); return reserve.blocked })
+	if !a.fallback || published.Route != "direct" || published.Phase != "unavailable" ||
+		published.Checks[2].OK || !published.HealthyAt.IsZero() {
+		t.Fatalf("working tunnel masked direct failure while foreign PAC was installed: %+v", published)
+	}
+
+	if err := pac.SetAutoConfigURL(""); err != nil || !reserve.publish() {
+		t.Fatal("could not publish WARP PAC after clearing the foreign PAC")
+	}
+	a.round(t.Context())
+	if published.Route != "warp" || published.Phase != "healthy" || !youtubeHealthy(published.Checks) {
+		t.Fatalf("installed browser PAC did not enable WARP health: %+v", published)
+	}
+	if err := pac.SetAutoConfigURL("http://corp/proxy.pac"); err != nil {
+		t.Fatal(err)
+	}
+	a.round(t.Context())
+	if published.Route != "direct" || published.Phase != "unavailable" || !published.HealthyAt.IsZero() {
+		t.Fatalf("replaced PAC left stale WARP health: %+v", published)
 	}
 }
 

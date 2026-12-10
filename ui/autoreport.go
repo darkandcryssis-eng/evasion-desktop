@@ -337,30 +337,79 @@ func (r *autoReporter) loop(ctx context.Context) {
 	}
 }
 
-// takeCrash возвращает текст прошлого падения оболочки, если о нём ещё не
-// сообщали. crash.previous.log хранит последнее падение, пока не случится
-// следующее, поэтому запоминаем время самого нового из уже отправленных.
 func (r *autoReporter) takeCrash(path string) string {
+	_, text := r.takeCrashOutputs(path, "", time.Time{})
+	return text
+}
+
+func readCrashOutput(path string, after, now time.Time) (string, time.Time) {
 	info, err := os.Stat(path)
-	if err != nil || info.Size() == 0 || r.now().Sub(info.ModTime()) > autoReportMaxAge {
-		return ""
+	if err != nil || info.Size() == 0 || !info.ModTime().After(after) || now.Sub(info.ModTime()) > autoReportMaxAge {
+		return "", time.Time{}
 	}
-	seen := info.ModTime().UTC().Format(time.RFC3339Nano)
-	r.mu.Lock()
-	if last, err := time.Parse(time.RFC3339Nano, r.settings.CrashSeen); err == nil && !info.ModTime().After(last) {
-		r.mu.Unlock()
-		return ""
-	}
-	r.settings.CrashSeen = seen
-	_ = r.saveLocked()
-	r.mu.Unlock()
 	f, err := os.Open(path)
 	if err != nil {
-		return ""
+		return "", time.Time{}
 	}
 	defer f.Close()
 	b, _ := io.ReadAll(io.LimitReader(f, 256<<10))
-	return string(b)
+	if len(b) == 0 {
+		return "", time.Time{}
+	}
+	return string(b), info.ModTime()
+}
+
+// stderr содержит полный вывод Windows runtime; файл SetCrashOutput может
+// содержать только его часть. До начала этого сеанса — отдельное падение.
+func (r *autoReporter) takeCrashOutputs(crashPath, stderrPath string, started time.Time) (older, latest string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	after, _ := time.Parse(time.RFC3339Nano, r.settings.CrashSeen)
+	now := r.now()
+	text, seen := readCrashOutput(crashPath, after, now)
+	if stderrPath != "" {
+		stderr, at := readCrashOutput(stderrPath, after, now)
+		if !at.Before(started) && panicStack(strings.Split(stderr, "\n")) != "" {
+			if started.IsZero() || seen.Before(started) {
+				older = text
+			}
+			text = stderr
+			if at.After(seen) {
+				seen = at
+			}
+		}
+	}
+	if text == "" {
+		return "", ""
+	}
+	r.settings.CrashSeen = seen.UTC().Format(time.RFC3339Nano)
+	_ = r.saveLocked()
+	return older, text
+}
+
+type appCrash struct{ summary, stack string }
+
+func (r *autoReporter) previousAppCrashes(dir string, unclean bool, started time.Time) []appCrash {
+	path := filepath.Join(dir, "crash.previous.log")
+	var older, latest string
+	if unclean {
+		older, latest = r.takeCrashOutputs(path, filepath.Join(dir, "stderr.previous.log"), started)
+	} else {
+		latest = r.takeCrash(path)
+	}
+	var crashes []appCrash
+	for _, text := range []string{older, latest} {
+		if text == "" {
+			continue
+		}
+		stack := panicStack(strings.Split(text, "\n"))
+		if stack == "" {
+			crashes = append(crashes, appCrash{"Аварийное завершение без строки panic", text})
+		} else {
+			crashes = append(crashes, appCrash{firstLine(stack), stack})
+		}
+	}
+	return crashes
 }
 
 // --- Связка с приложением ---------------------------------------------------
@@ -376,24 +425,9 @@ func (a *App) startAutoReports(ctx context.Context) {
 	go a.reports.loop(ctx)
 	go a.watchHealth(ctx)
 	go func() {
-		dir := dataDir()
-		text, native := a.reports.takeCrash(filepath.Join(dir, "crash.previous.log")), false
-		if text == "" && a.previousUnclean {
-			text, native = a.reports.takeCrash(filepath.Join(dir, "stderr.previous.log")), true
+		for _, crash := range a.reports.previousAppCrashes(dataDir(), a.previousUnclean, a.previousStart) {
+			a.autoReport(reportKindAppCrash, crash.summary, crash.stack)
 		}
-		if text == "" {
-			return
-		}
-		stack := panicStack(strings.Split(text, "\n"))
-		summary := firstLine(stack)
-		if stack == "" {
-			if native {
-				return
-			}
-			stack = text
-			summary = "Аварийное завершение без строки panic"
-		}
-		a.autoReport(reportKindAppCrash, summary, stack)
 	}()
 }
 

@@ -76,19 +76,20 @@ type metaReserve struct {
 	now          func() time.Time
 	foreignRetry time.Duration
 
-	mu        sync.Mutex
-	stalls    map[string][]time.Time
-	until     map[string]time.Time // домен → до какого времени идёт через туннель
-	tunnel    metaDialer
-	opening   bool
-	retryAt   time.Time
-	broken    int
-	version   int
-	installed bool
-	refused   bool
-	blocked   bool // в Windows стоит чужой прокси; сценарий ждёт, пока его уберут
-	closed    bool
-	youtubeOn bool
+	mu               sync.Mutex
+	stalls           map[string][]time.Time
+	until            map[string]time.Time // домен → до какого времени идёт через туннель
+	tunnel           metaDialer
+	opening          bool
+	retryAt          time.Time
+	broken           int
+	version          int
+	installed        bool
+	refused          bool
+	blocked          bool // в Windows стоит чужой прокси; сценарий ждёт, пока его уберут
+	closed           bool
+	youtubeOn        bool
+	youtubePublished bool
 }
 
 // metaForeignRetry — как часто проверяется, убран ли чужой прокси из Windows.
@@ -181,6 +182,9 @@ func (r *metaReserve) SetYouTube(enabled bool) {
 		return
 	}
 	r.youtubeOn = enabled
+	if !enabled {
+		r.youtubePublished = false
+	}
 	r.mu.Unlock()
 	if !enabled {
 		go r.publish()
@@ -193,10 +197,20 @@ func (r *metaReserve) SetYouTube(enabled bool) {
 	}()
 }
 
+func (r *metaReserve) YouTubePACActive() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || !r.youtubeOn || !r.youtubePublished || r.tunnel == nil {
+		return false
+	}
+	current, err := r.settings.Snapshot()
+	return err == nil && strings.HasPrefix(current.AutoConfigURL, r.prefix) && !foreignSettings(current, r.prefix)
+}
+
 // MeasureYouTube проверяет сайт, превью и видеосеть YouTube через туннель.
 // Пока туннель не поднят, он поднимается в фоне, а проверка не проходит:
 // автоподбор повторит её следующим кругом.
-func (r *metaReserve) MeasureYouTube(ctx context.Context, short bool) []youtubeCheck {
+func (r *metaReserve) MeasureYouTube(ctx context.Context, media string, short bool) []youtubeCheck {
 	r.ensure()
 	r.mu.Lock()
 	tn := r.tunnel
@@ -204,8 +218,7 @@ func (r *metaReserve) MeasureYouTube(ctx context.Context, short bool) []youtubeC
 	if tn == nil {
 		return nil
 	}
-	p := &youtubeMux{dial: tn.DialContext, media: "redirector.googlevideo.com", leases: map[youtubeLease]string{}, deep: true}
-	return p.measure(ctx, "active", short)
+	return measureYouTubeReserve(ctx, tn.DialContext, media, short)
 }
 
 // restore возвращает в туннель домены прошлого запуска, срок которых не истёк:
@@ -245,6 +258,10 @@ func (r *metaReserve) persist() {
 func (r *metaReserve) tunneled() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.tunneledLocked()
+}
+
+func (r *metaReserve) tunneledLocked() []string {
 	now := r.now()
 	var out []string
 	for host, until := range r.until {
@@ -470,7 +487,6 @@ func (r *metaReserve) viaTunnel(ctx context.Context, tn metaDialer, network, add
 // резерве не осталось. Адрес каждый раз новый: по смене адреса браузер
 // перечитывает список.
 func (r *metaReserve) publish() bool {
-	hosts := r.tunneled()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.refused || r.closed {
@@ -493,6 +509,7 @@ func (r *metaReserve) publish() bool {
 		return false
 	}
 	r.blocked = false
+	hosts := r.tunneledLocked()
 	url := ""
 	if len(hosts) > 0 {
 		r.version++
@@ -514,6 +531,7 @@ func (r *metaReserve) publish() bool {
 		r.log.Info("резерв Instagram: в Windows прописан сценарий прокси только для доменов Instagram и Threads; при выходе он убирается", "адрес", r.prefix)
 	}
 	r.installed = url != ""
+	r.youtubePublished = r.installed && r.youtubeOn && len(r.youtube) > 0
 	return r.installed
 }
 

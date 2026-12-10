@@ -106,7 +106,7 @@ func TestYouTubeDNSFailureKeepsProfileAndChecksConfiguredFallback(t *testing.T) 
 	routed := false
 	a.route = func(on bool) { routed = on }
 	fallbackProbes := 0
-	a.tunnelMeasure = func(context.Context, bool) []youtubeCheck {
+	a.tunnelMeasure = func(context.Context, string, bool) []youtubeCheck {
 		fallbackProbes++
 		return goodYouTubeChecks(fallbackProbes > 1)
 	}
@@ -720,7 +720,7 @@ func TestYouTubeFallbackReportsWARPRoute(t *testing.T) {
 	var routes []bool
 	a.routeName = "warp"
 	a.route = func(enabled bool) { routes = append(routes, enabled) }
-	a.tunnelMeasure = func(context.Context, bool) []youtubeCheck { return goodYouTubeChecks(true) }
+	a.tunnelMeasure = func(context.Context, string, bool) []youtubeCheck { return goodYouTubeChecks(true) }
 	a.measure = func(context.Context, string, bool) []youtubeCheck { return goodYouTubeChecks(false) }
 	a.round(t.Context())
 	a.lastScan = time.Now()
@@ -739,6 +739,54 @@ func TestYouTubeFallbackDoesNotHideNetworkOutage(t *testing.T) {
 	a.round(t.Context())
 	if a.fallback || a.state.Phase != "network_down" {
 		t.Fatal("unexpected fallback", a.state)
+	}
+}
+
+func TestYouTubeFallbackPublishesChecksFromCurrentVideoRoute(t *testing.T) {
+	a, _ := recoveryFixture(t)
+	var published youtubeHealth
+	a.publish = func(state youtubeHealth) { published = state }
+	a.routeName = "warp"
+	a.route = func(bool) {}
+	a.measure = func(context.Context, string, bool) []youtubeCheck {
+		checks := goodYouTubeChecks(true)
+		checks[2] = youtubeCheck{Target: "media_transport", Stage: "tls"}
+		return checks
+	}
+	var probed []string
+	works := true
+	a.tunnelMeasure = func(_ context.Context, media string, _ bool) []youtubeCheck {
+		probed = append(probed, media)
+		return goodYouTubeChecks(works)
+	}
+	a.round(t.Context())
+	a.lastScan = time.Now()
+	a.round(t.Context())
+	if len(probed) != 1 || probed[0] != a.p.media || published.Route != "warp" ||
+		published.Phase != "healthy" || published.Failures != 0 || !youtubeHealthy(published.Checks) || published.HealthyAt.IsZero() {
+		t.Fatalf("direct failure reported as playback failure: %+v; probed %v", published, probed)
+	}
+	works = false
+	a.p.NoteTunneledMedia("rr2---example.googlevideo.com")
+	a.round(t.Context())
+	if len(probed) != 2 || probed[1] != a.p.media || published.Phase == "healthy" || youtubeHealthy(published.Checks) {
+		t.Fatalf("old fallback result hid a failure on the new CDN: %+v; probed %v", published, probed)
+	}
+}
+
+func TestYouTubeVPNLeaseLeavesTunnelSocketUntouched(t *testing.T) {
+	a, _ := recoveryFixture(t)
+	p := a.p
+	p.set("fake-sld")
+	m := proxy.ConnMeta{Host: "192.0.2.1", Port: 443, LocalPort: 45000, SNI: "rr2---example.googlevideo.com", IsClientHello: true}
+	key := youtubeLease{m.LocalPort, m.Host, m.Port}
+	p.leases[key] = youtubeTunnelLease
+	if s := p.Select(m); s.Strategy != nil || p.liveHellos != 0 || p.media == m.SNI {
+		t.Fatalf("tunnel connection used the direct bypass or was counted as direct: %+v", s)
+	}
+	delete(p.leases, key)
+	if s := p.Select(m); s.Strategy == nil || p.media != m.SNI {
+		t.Fatal("direct connection no longer uses the bypass")
 	}
 }
 
@@ -768,7 +816,7 @@ func TestYouTubeFallbackReturnsAfterStableDirectChecks(t *testing.T) {
 func TestYouTubeFallbackRequiresHealthyTunnel(t *testing.T) {
 	a, _ := recoveryFixture(t)
 	a.route = func(bool) { t.Fatal("unhealthy VLESS route was enabled") }
-	a.tunnelMeasure = func(context.Context, bool) []youtubeCheck { return goodYouTubeChecks(false) }
+	a.tunnelMeasure = func(context.Context, string, bool) []youtubeCheck { return goodYouTubeChecks(false) }
 	a.measure = func(context.Context, string, bool) []youtubeCheck { return goodYouTubeChecks(false) }
 	a.round(t.Context())
 	a.lastScan = time.Now()

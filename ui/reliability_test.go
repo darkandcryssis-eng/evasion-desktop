@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"testing"
@@ -35,6 +36,42 @@ func TestCrashOutputCapturesUnhandledPanic(t *testing.T) {
 	}
 }
 
+func TestCrashLoggingCapturesAllGoroutines(t *testing.T) {
+	if dir := os.Getenv("EVASION_TRACEBACK_TEST_DIR"); dir != "" {
+		installCrashLogging(dir)
+		ready := make(chan struct{})
+		go crashTestBackground(ready)
+		<-ready
+		panic("isolated Evasion traceback test")
+	}
+	dir := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCrashLoggingCapturesAllGoroutines$")
+	cmd.Env = append(os.Environ(), "EVASION_TRACEBACK_TEST_DIR="+dir, "GOTRACEBACK=none")
+	hideConsole(cmd)
+	if err := cmd.Run(); err == nil {
+		t.Fatal("test child did not crash")
+	}
+	names := []string{"crash.log"}
+	if runtime.GOOS == "windows" {
+		names = append(names, "stderr.log")
+	}
+	for _, name := range names {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if trace := scrubStack(string(b)); !strings.Contains(trace, "panic: isolated Evasion traceback test") ||
+			!strings.Contains(trace, ".crashTestBackground(...)") {
+			t.Fatalf("%s missing panic or background stack: %s", name, trace)
+		}
+	}
+}
+
+func crashTestBackground(ready chan<- struct{}) {
+	close(ready)
+	select {}
+}
+
 func TestClosingWindowKeepsServicesAliveButExplicitExitQuits(t *testing.T) {
 	a := NewApp()
 	a.trayAvailable.Store(true)
@@ -54,19 +91,19 @@ func TestClosingWindowKeepsServicesAliveButExplicitExitQuits(t *testing.T) {
 func TestSessionMarkerAndCrashLogRotation(t *testing.T) {
 	dir := t.TempDir()
 	session := filepath.Join(dir, "session.json")
-	if sessionWasUnclean(session) {
+	if unclean, _ := readPreviousSession(session); unclean {
 		t.Fatal("new installation marked as crashed")
 	}
 	if err := markSession(session, false); err != nil {
 		t.Fatal(err)
 	}
-	if !sessionWasUnclean(session) {
+	if unclean, started := readPreviousSession(session); !unclean || started.IsZero() {
 		t.Fatal("unexpected exit would be missed")
 	}
 	if err := markSession(session, true); err != nil {
 		t.Fatal(err)
 	}
-	if sessionWasUnclean(session) {
+	if unclean, _ := readPreviousSession(session); unclean {
 		t.Fatal("normal exit marked as crashed")
 	}
 	for _, value := range []string{"old crash", "new crash"} {

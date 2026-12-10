@@ -16,13 +16,17 @@ type sessionRecord struct {
 	At    string `json:"at"`
 }
 
-func sessionWasUnclean(path string) bool {
+func readPreviousSession(path string) (unclean bool, started time.Time) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return false
+		return false, time.Time{}
 	}
 	var s sessionRecord
-	return json.Unmarshal(b, &s) == nil && !s.Clean
+	if json.Unmarshal(b, &s) != nil || s.Clean {
+		return false, time.Time{}
+	}
+	started, _ = time.Parse(time.RFC3339Nano, s.At)
+	return true, started
 }
 
 func markSession(path string, clean bool) error {
@@ -47,15 +51,20 @@ func openCrashLog(dir string) (*os.File, error) {
 	return os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 }
 
-func (a *App) startReliabilityLog() {
-	dir := dataDir()
-	a.previousUnclean = sessionWasUnclean(filepath.Join(dir, "session.json"))
-	a.sessionPath = filepath.Join(dir, "session.json")
+func installCrashLogging(dir string) {
+	debug.SetTraceback("system")
 	if f, err := openCrashLog(dir); err == nil {
 		_ = debug.SetCrashOutput(f, debug.CrashOptions{})
 		_ = f.Close()
 	}
 	captureStderr(dir)
+}
+
+func (a *App) startReliabilityLog() {
+	dir := dataDir()
+	a.sessionPath = filepath.Join(dir, "session.json")
+	a.previousUnclean, a.previousStart = readPreviousSession(a.sessionPath)
+	installCrashLogging(dir)
 	_ = markSession(a.sessionPath, false)
 }
 

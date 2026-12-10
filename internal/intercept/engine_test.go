@@ -685,6 +685,51 @@ func TestOffloadedDomainSplitKeepsCoalescedTLSRecords(t *testing.T) {
 	}
 }
 
+func TestAssembledSNISplitKeepsTailWithinOriginalMSS(t *testing.T) {
+	const name = "rr3---sn-jvhnu5g-n8vr.googlevideo.com"
+	const mss = 800
+	full, sniExt := buildFullHello(t, name, 730)
+	// The first packet includes the header and the beginning of the name.
+	// The last packet has the rest of the name and coalesced TLS data.
+	first := sniExt + 12
+	full = append(full, bytes.Repeat([]byte{0x17}, mss)...)
+	full = full[:first+mss]
+	packets := []capture.Packet{
+		packetV4Seq(t, full[:first], core.DirectionOutbound, 50000, baseSeq),
+		packetV4Seq(t, full[first:], core.DirectionOutbound, 50000, baseSeq+uint32(first)),
+	}
+	s := fragStrategyAt(core.CutInsideSNI)
+	s.Rules[0].Action.Params.(*strategy.FragmentParams).Order = strategy.FragReverse
+	sink := &capture.SyntheticSink{}
+	e, err := New(Options{Source: capture.NewSyntheticSource(packets...), Sink: sink, Flows: flow.NewTable(16, time.Minute, TLSHelloDetector), Provider: fakeProvider{matchSNI: name, sel: proxy.Selection{Strategy: s}}, Exec: packetexec.New(), Parse: TLSHelloParser})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	rebuilt := make([]byte, len(full))
+	for i, p := range sink.Sent() {
+		d, err := packet.Dissect(p.Data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, _ := d.TCP(p.Data)
+		payload, _ := d.Payload(p.Data)
+		offset := int(h.Seq() - baseSeq)
+		if len(payload) > mss || offset < 0 || offset+len(payload) > len(full) || !d.VerifyChecksums(p.Data) {
+			t.Fatalf("invalid payload: packet %d, offset %d, length %d", i, offset, len(payload))
+		}
+		if i == 0 && offset == 0 {
+			t.Fatal("expected an SNI split, not raw retransmission")
+		}
+		copy(rebuilt[offset:], payload)
+	}
+	if !bytes.Equal(rebuilt, full) {
+		t.Fatal("ClientHello or coalesced data changed")
+	}
+}
+
 // TestAssemblesSecondSegmentAndDesyncs — сквозная проверка сборки: имя сервера
 // лежит во втором сегменте. Первый сегмент обязан пройти сырым, второй —
 // десинкнуться разрезом «внутри имени», причём части должны получить верные
@@ -839,10 +884,9 @@ func TestAssemblesStraddlingSNIAndDesyncs(t *testing.T) {
 	}
 
 	sent := sink.Sent()
-	// Префикса до имени нет (имя начинается в первом сегменте), поэтому только
-	// две части разреза всей склейки.
-	if len(sent) != 2 {
-		t.Fatalf("ожидалось 2 части разреза склейки, получено %d", len(sent))
+	// Начало склейки разрезано по исходному пределу, а хвост — по SNI.
+	if len(sent) != 3 {
+		t.Fatalf("ожидалось 3 сегмента разреза склейки, получено %d", len(sent))
 	}
 
 	d0, _ := packet.Dissect(sent[0].Data)
@@ -851,8 +895,8 @@ func TestAssemblesStraddlingSNIAndDesyncs(t *testing.T) {
 	if th0.Seq() != s1seq {
 		t.Errorf("часть 1: seq=%d, ожидался %d (с начала склейки)", th0.Seq(), s1seq)
 	}
-	if !bytes.Equal(pay0, full[:wantCut]) {
-		t.Errorf("часть 1: нагрузка не равна началу склейки до разреза")
+	if !bytes.Equal(pay0, seg1) {
+		t.Errorf("часть 1: нагрузка не равна первому исходному сегменту")
 	}
 	if !d0.VerifyChecksums(sent[0].Data) {
 		t.Errorf("часть 1: контрольные суммы неверны")
@@ -861,15 +905,22 @@ func TestAssemblesStraddlingSNIAndDesyncs(t *testing.T) {
 	d1, _ := packet.Dissect(sent[1].Data)
 	th1, _ := d1.TCP(sent[1].Data)
 	pay1, _ := d1.Payload(sent[1].Data)
-	if th1.Seq() != s1seq+uint32(wantCut) {
-		t.Errorf("часть 2: seq=%d, ожидался %d", th1.Seq(), s1seq+uint32(wantCut))
+	if th1.Seq() != s2seq || !bytes.Equal(pay1, full[split:wantCut]) || !d1.VerifyChecksums(sent[1].Data) {
+		t.Errorf("часть 2: неполное начало SNI после исходной границы")
 	}
-	if !bytes.Equal(pay1, full[wantCut:]) {
-		t.Errorf("часть 2: нагрузка не равна хвосту склейки после разреза")
+
+	d2, _ := packet.Dissect(sent[2].Data)
+	th2, _ := d2.TCP(sent[2].Data)
+	pay2, _ := d2.Payload(sent[2].Data)
+	if th2.Seq() != s1seq+uint32(wantCut) {
+		t.Errorf("часть 3: seq=%d, ожидался %d", th2.Seq(), s1seq+uint32(wantCut))
+	}
+	if !bytes.Equal(pay2, full[wantCut:]) || !d2.VerifyChecksums(sent[2].Data) {
+		t.Errorf("часть 3: нагрузка не равна хвосту склейки после разреза")
 	}
 
 	// Части в сумме восстанавливают всю склейку — ни байта не потеряно.
-	if !bytes.Equal(append(append([]byte{}, pay0...), pay1...), full) {
+	if !bytes.Equal(bytes.Join([][]byte{pay0, pay1, pay2}, nil), full) {
 		t.Errorf("части разреза не восстанавливают склейку")
 	}
 }
