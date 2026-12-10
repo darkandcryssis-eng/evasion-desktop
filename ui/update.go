@@ -95,7 +95,7 @@ func newUpdater() *updater {
 	}
 }
 
-func (u *updater) releaseBases() []string {
+func (u *updater) releaseBases(preferActive bool) []string {
 	var bases []string
 	seen := make(map[string]struct{})
 	add := func(raw string) {
@@ -109,11 +109,13 @@ func (u *updater) releaseBases() []string {
 		seen[b] = struct{}{}
 		bases = append(bases, b)
 	}
-	u.mu.Lock()
-	active := u.activeMirror
-	u.mu.Unlock()
-	if active != "" {
-		add(active)
+	if preferActive {
+		u.mu.Lock()
+		active := u.activeMirror
+		u.mu.Unlock()
+		if active != "" {
+			add(active)
+		}
 	}
 	add(u.releases)
 	for _, m := range u.mirrors {
@@ -218,7 +220,7 @@ func (u *updater) latestTag(ctx context.Context) (string, error) {
 }
 
 func (u *updater) latestTagWithMirror(ctx context.Context) (string, string, error) {
-	bases := u.releaseBases()
+	bases := u.releaseBases(false)
 	var lastErr error
 	for _, base := range bases {
 		tag, err := u.latestTagFrom(ctx, base)
@@ -430,7 +432,7 @@ func verifyUpdateSignature(publicKey, tag, digest string, sig []byte) error {
 // download пишет Evasion.exe релиза в dst, перебирая зеркала и проверяя
 // SHA-256 и Ed25519-подпись на каждом зеркале.
 func (u *updater) download(ctx context.Context, tag, dst string) error {
-	bases := u.releaseBases()
+	bases := u.releaseBases(true)
 	var lastErr error
 	for _, base := range bases {
 		err := u.downloadFrom(ctx, base, tag, dst)

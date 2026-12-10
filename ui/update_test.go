@@ -588,3 +588,50 @@ func TestUpdaterMultiMirrorFallbackAndEd25519Verification(t *testing.T) {
 		t.Fatalf("forged file left on disk: %v", err)
 	}
 }
+
+func TestUpdaterRecoveredPrimaryOverridesStaleBackup(t *testing.T) {
+	oldVer := appVersion
+	appVersion = "0.1.5"
+	defer func() { appVersion = oldVer }()
+
+	var primaryUp bool
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !primaryUp {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
+		if r.URL.Path == "/releases/latest" {
+			http.Redirect(w, r, "/releases/tag/v0.1.7", http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer primary.Close()
+
+	staleBackup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/releases/latest.json" {
+			_, _ = w.Write([]byte(`{"tag":"v0.1.6"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer staleBackup.Close()
+
+	u := newUpdater()
+	u.state.Current = appVersion
+	u.releases = primary.URL + "/releases"
+	u.mirrors = []string{staleBackup.URL + "/releases"}
+
+	// First check fails over to backup (v0.1.6).
+	st, err := u.check(context.Background())
+	if err != nil || st.Latest != "0.1.6" {
+		t.Fatalf("failover check = %+v, %v; want 0.1.6", st, err)
+	}
+
+	// Primary recovers with v0.1.7; next check must see v0.1.7 instead of sticking on stale backup.
+	primaryUp = true
+	st, err = u.check(context.Background())
+	if err != nil || st.Latest != "0.1.7" {
+		t.Fatalf("recovered check = %+v, %v; want 0.1.7", st, err)
+	}
+}
