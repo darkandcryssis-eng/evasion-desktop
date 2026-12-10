@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // Защита российских сервисов. Движок вмешивается только в домены из groups
@@ -24,6 +25,35 @@ var ruServices = []string{
 	"ozone.com", "ozonusercontent.com", "wbstatic.net", "wbbasket.com", "avito.st", "2gis.com", "kaspersky.com", "rt.com", "mts.com",
 }
 
+var (
+	extraRuMu       sync.RWMutex
+	extraRuZones    []string
+	extraRuServices []string
+)
+
+// applyRuGuardRules installs additional Russian zones/services from a signed
+// rules bundle while keeping built-in ruZones/ruServices as an immutable floor.
+func applyRuGuardRules(zones, services []string) {
+	nz := make([]string, 0, len(zones))
+	for _, z := range zones {
+		z = strings.ToLower(strings.TrimSpace(z))
+		if z != "" {
+			nz = append(nz, z)
+		}
+	}
+	ns := make([]string, 0, len(services))
+	for _, s := range services {
+		s = strings.ToLower(strings.Trim(strings.TrimSpace(s), "."))
+		if s != "" {
+			ns = append(ns, s)
+		}
+	}
+	extraRuMu.Lock()
+	extraRuZones = nz
+	extraRuServices = ns
+	extraRuMu.Unlock()
+}
+
 func isRussianDomain(domain string) bool {
 	d := strings.ToLower(strings.TrimSpace(domain))
 	d = strings.TrimPrefix(d, "*")
@@ -37,6 +67,19 @@ func isRussianDomain(domain string) bool {
 		}
 	}
 	for _, s := range ruServices {
+		if d == s || strings.HasSuffix(d, "."+s) {
+			return true
+		}
+	}
+	extraRuMu.RLock()
+	zones, services := extraRuZones, extraRuServices
+	extraRuMu.RUnlock()
+	for _, z := range zones {
+		if strings.HasSuffix(d, z) || d == strings.TrimPrefix(z, ".") {
+			return true
+		}
+	}
+	for _, s := range services {
 		if d == s || strings.HasSuffix(d, "."+s) {
 			return true
 		}

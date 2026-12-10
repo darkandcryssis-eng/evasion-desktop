@@ -79,9 +79,10 @@ type layout struct {
 	Engine  string
 	// Config — конфиг, с которым стартует движок: config.json рядом с
 	// Evasion.exe, если пользователь его положил, иначе встроенный эталон.
-	Config     string
-	UserConfig bool
-	State      string
+	Config      string
+	UserConfig  bool
+	State       string
+	RulesBundle string
 }
 
 func resolveLayout() (layout, error) {

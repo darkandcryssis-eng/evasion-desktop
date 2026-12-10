@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -150,6 +151,41 @@ func NewFakePresetChoice() uint64 {
 	return binary.LittleEndian.Uint64(buf[:])
 }
 
+var (
+	fakeVariantMu     sync.RWMutex
+	customFakeSNIList []string
+)
+
+// SetFakeVariantHosts overrides the SNI candidates used for fake TLS ClientHello
+// variants from a signed rules bundle. Passing an empty slice restores defaults.
+func SetFakeVariantHosts(hosts []string) {
+	cleaned := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h != "" {
+			cleaned = append(cleaned, h)
+		}
+	}
+	fakeVariantMu.Lock()
+	customFakeSNIList = cleaned
+	fakeVariantMu.Unlock()
+}
+
+// fakeVariantHost picks the plan's SNI variant from the signed bundle list,
+// or from the built-in hosts; variant 0 keeps the preset's own SNI.
+func fakeVariantHost(choice uint64) (string, bool) {
+	fakeVariantMu.RLock()
+	hosts := customFakeSNIList
+	fakeVariantMu.RUnlock()
+	if len(hosts) == 0 {
+		hosts = fakeVariantHosts[:]
+	}
+	if variant := choice % uint64(len(hosts)); variant > 0 {
+		return hosts[variant], true
+	}
+	return "", false
+}
+
 // FakePresetBounded reuses the plan's template choice within the packet budget.
 func FakePresetBounded(name string, budget int, choice uint64, youtube bool) ([]byte, bool) {
 	return buildFakePreset(name, budget, choice, youtube, fakeVary.Load())
@@ -171,8 +207,8 @@ func buildFakePreset(name string, budget int, choice uint64, youtube, vary bool)
 	host := p.sni
 	family := fakeFamilies[name]
 	if youtube && (name == PresetTLSGoogle || name == PresetTLSCover681 || name == PresetTLSCover568VK) {
-		if variant := choice % uint64(len(fakeVariantHosts)); variant > 0 {
-			host = fakeVariantHosts[variant]
+		if variant, ok := fakeVariantHost(choice); ok {
+			host = variant
 		}
 	} else if vary && len(family) > 0 {
 		host = family[choice%uint64(len(family))]

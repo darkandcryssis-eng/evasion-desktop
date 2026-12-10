@@ -5,6 +5,8 @@ import (
 	"net"
 	"sort"
 	"strings"
+
+	"github.com/fitting-1c/evasion/internal/ruguard"
 )
 
 // DomainSet — множество доменов, по которому решается, попадает ли хост под
@@ -119,7 +121,11 @@ func (s *DomainSet) Matches(host, sni string) bool {
 	if s.Empty() {
 		return false
 	}
-	return s.matchOne(normalizeHost(host)) || s.matchOne(normalizeHost(sni))
+	nh, ns := normalizeHost(host), normalizeHost(sni)
+	if (nh != "" && ruguard.IsRussian(nh)) || (ns != "" && ruguard.IsRussian(ns)) {
+		return false
+	}
+	return s.matchOne(nh) || s.matchOne(ns)
 }
 
 // matchOne проверяет один нормализованный хост против всех доменов множества.

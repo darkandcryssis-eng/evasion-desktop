@@ -35,6 +35,11 @@ var updateFirstCheck = 10 * time.Second
 // через -X main.updateReleases=... и обновляться с тестового сервера.
 var updateReleases = "https://github.com/darkandcryssis-eng/evasion-desktop/releases"
 
+// updateMirrors — дополнительные зеркала релизов через запятую (можно задать
+// через -X main.updateMirrors=https://mirror1/releases,https://mirror2/releases).
+// Каждое зеркало проверяется тем же Ed25519-ключом updatePublicKey.
+var updateMirrors = ""
+
 var updatePublicKey = updatesign.ReleasePublicKey
 
 const (
@@ -66,25 +71,57 @@ type UpdateState struct {
 // пользователя. Версию берёт из адреса, на который ведёт releases/latest:
 // у этого запроса нет лимита, в отличие от api.github.com.
 type updater struct {
-	mu        sync.Mutex
-	state     UpdateState
-	releases  string
-	publicKey string
-	client    *http.Client
-	exePath   func() (string, error)
-	launch    func(exe string, args ...string) error
-	announce  func(latest string) // найдена новая версия: показать уведомление
+	mu           sync.Mutex
+	state        UpdateState
+	releases     string
+	mirrors      []string
+	activeMirror string
+	publicKey    string
+	client       *http.Client
+	exePath      func() (string, error)
+	launch       func(exe string, args ...string) error
+	announce     func(latest string) // найдена новая версия: показать уведомление
 }
 
 func newUpdater() *updater {
 	return &updater{
 		state:     UpdateState{Current: appVersion},
 		releases:  updateReleases,
+		mirrors:   splitMirrorList(updateMirrors),
 		publicKey: updatePublicKey,
 		client:    &http.Client{CheckRedirect: checkUpdateRedirect},
 		exePath:   currentExecutable,
 		launch:    launchUpdatedCopy,
 	}
+}
+
+func (u *updater) releaseBases(preferActive bool) []string {
+	var bases []string
+	seen := make(map[string]struct{})
+	add := func(raw string) {
+		b := strings.TrimRight(strings.TrimSpace(raw), "/")
+		if b == "" {
+			return
+		}
+		if _, ok := seen[b]; ok {
+			return
+		}
+		seen[b] = struct{}{}
+		bases = append(bases, b)
+	}
+	if preferActive {
+		u.mu.Lock()
+		active := u.activeMirror
+		u.mu.Unlock()
+		if active != "" {
+			add(active)
+		}
+	}
+	add(u.releases)
+	for _, m := range u.mirrors {
+		add(m)
+	}
+	return bases
 }
 
 func checkUpdateRedirect(req *http.Request, via []*http.Request) error {
@@ -169,11 +206,71 @@ func versionNewer(latest, current string) bool {
 	return false
 }
 
-// latestTag возвращает тег последнего релиза ("v0.1.7").
+// latestTag возвращает тег последнего релиза ("v0.1.7"), перебирая настроенные
+// зеркала по порядку.
 func (u *updater) latestTag(ctx context.Context) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	tag, base, err := u.latestTagWithMirror(ctx)
+	if err != nil {
+		return "", err
+	}
+	u.mu.Lock()
+	u.activeMirror = base
+	u.mu.Unlock()
+	return tag, nil
+}
+
+func (u *updater) latestTagWithMirror(ctx context.Context) (string, string, error) {
+	bases := u.releaseBases(false)
+	var lastErr error
+	for _, base := range bases {
+		tag, err := u.latestTagFrom(ctx, base)
+		if err == nil {
+			return tag, base, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = errors.New("релизов пока нет")
+	}
+	return "", "", lastErr
+}
+
+func (u *updater) latestTagFrom(ctx context.Context, releasesBase string) (string, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, u.releases+"/latest", nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodHead, releasesBase+"/latest", nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := u.client.Do(req)
+	if err == nil {
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			base, perr := url.Parse(releasesBase)
+			final := resp.Request.URL
+			tag := path.Base(final.Path)
+			if _, ok := parseVersion(tag); perr == nil && ok && final.Scheme == base.Scheme &&
+				strings.EqualFold(final.Host, base.Host) && final.Path == base.Path+"/tag/"+tag &&
+				strings.HasPrefix(tag, "v") {
+				return tag, nil
+			}
+			// Fall through to static manifest check for mirrors without redirect support.
+			if tag, merr := u.latestTagManifest(reqCtx, releasesBase); merr == nil {
+				return tag, nil
+			}
+			return "", errors.New("релизов пока нет")
+		}
+		// Non-200 on /latest: try static manifest latest.json before failing mirror.
+		if tag, merr := u.latestTagManifest(reqCtx, releasesBase); merr == nil {
+			return tag, nil
+		}
+		return "", fmt.Errorf("GitHub ответил %s", resp.Status)
+	}
+	return "", err
+}
+
+func (u *updater) latestTagManifest(ctx context.Context, releasesBase string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, releasesBase+"/latest.json", nil)
 	if err != nil {
 		return "", err
 	}
@@ -181,17 +278,23 @@ func (u *updater) latestTag(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("GitHub ответил %s", resp.Status)
+		return "", fmt.Errorf("latest.json: HTTP %s", resp.Status)
 	}
-	base, err := url.Parse(u.releases)
-	final := resp.Request.URL
-	tag := path.Base(final.Path)
-	if _, ok := parseVersion(tag); err != nil || !ok || final.Scheme != base.Scheme ||
-		!strings.EqualFold(final.Host, base.Host) || final.Path != base.Path+"/tag/"+tag ||
-		!strings.HasPrefix(tag, "v") {
-		return "", errors.New("релизов пока нет")
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err != nil {
+		return "", err
+	}
+	var manifest struct {
+		Tag string `json:"tag"`
+	}
+	if err := json.Unmarshal(body, &manifest); err != nil {
+		return "", err
+	}
+	tag := strings.TrimSpace(manifest.Tag)
+	if _, ok := parseVersion(tag); !ok || !strings.HasPrefix(tag, "v") {
+		return "", errors.New("некорректный тег в latest.json")
 	}
 	return tag, nil
 }
@@ -209,7 +312,12 @@ func (u *updater) check(ctx context.Context) (UpdateState, error) {
 	u.state.Checking = true
 	u.mu.Unlock()
 
-	tag, err := u.latestTag(ctx)
+	tag, activeBase, err := u.latestTagWithMirror(ctx)
+	if err == nil {
+		u.mu.Lock()
+		u.activeMirror = activeBase
+		u.mu.Unlock()
+	}
 	st := u.change(func(s *UpdateState) {
 		s.Checking = false
 		if err != nil {
@@ -219,7 +327,7 @@ func (u *updater) check(ctx context.Context) (UpdateState, error) {
 		s.CheckedAt = time.Now().Format(time.RFC3339)
 		s.Latest = strings.TrimPrefix(tag, "v")
 		s.Available = versionNewer(tag, s.Current)
-		s.URL = u.releases + "/tag/" + tag
+		s.URL = activeBase + "/tag/" + tag
 	})
 	if err != nil {
 		return st, fmt.Errorf("не удалось проверить обновления: %w", err)
@@ -249,9 +357,13 @@ func (u *updater) loop(ctx context.Context) {
 }
 
 func (u *updater) expectedSum(ctx context.Context, tag string) (string, error) {
+	return u.expectedSumFrom(ctx, u.releases, tag)
+}
+
+func (u *updater) expectedSumFrom(ctx context.Context, releasesBase, tag string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.releases+"/download/"+tag+"/"+updateAsset+".sha256", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(releasesBase, "/")+"/download/"+tag+"/"+updateAsset+".sha256", nil)
 	if err != nil {
 		return "", err
 	}
@@ -278,9 +390,13 @@ func (u *updater) expectedSum(ctx context.Context, tag string) (string, error) {
 }
 
 func (u *updater) fetchSignature(ctx context.Context, tag string) ([]byte, error) {
+	return u.fetchSignatureFrom(ctx, u.releases, tag)
+}
+
+func (u *updater) fetchSignatureFrom(ctx context.Context, releasesBase, tag string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.releases+"/download/"+tag+"/"+updateAsset+".sig", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(releasesBase, "/")+"/download/"+tag+"/"+updateAsset+".sig", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -313,19 +429,40 @@ func verifyUpdateSignature(publicKey, tag, digest string, sig []byte) error {
 	return nil
 }
 
-// download пишет Evasion.exe релиза в dst, проверяет SHA-256 и подпись.
+// download пишет Evasion.exe релиза в dst, перебирая зеркала и проверяя
+// SHA-256 и Ed25519-подпись на каждом зеркале.
 func (u *updater) download(ctx context.Context, tag, dst string) error {
+	bases := u.releaseBases(true)
+	var lastErr error
+	for _, base := range bases {
+		err := u.downloadFrom(ctx, base, tag, dst)
+		if err == nil {
+			u.mu.Lock()
+			u.activeMirror = base
+			u.mu.Unlock()
+			return nil
+		}
+		lastErr = err
+		u.change(func(s *UpdateState) { s.Progress = 0 })
+	}
+	if lastErr == nil {
+		return errors.New("нет доступных зеркал обновлений")
+	}
+	return lastErr
+}
+
+func (u *updater) downloadFrom(ctx context.Context, releasesBase, tag, dst string) error {
 	ctx, cancel := context.WithTimeout(ctx, updateDownloadTimeout)
 	defer cancel()
-	want, err := u.expectedSum(ctx, tag)
+	want, err := u.expectedSumFrom(ctx, releasesBase, tag)
 	if err != nil {
 		return err
 	}
-	sig, err := u.fetchSignature(ctx, tag)
+	sig, err := u.fetchSignatureFrom(ctx, releasesBase, tag)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.releases+"/download/"+tag+"/"+updateAsset, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(releasesBase, "/")+"/download/"+tag+"/"+updateAsset, nil)
 	if err != nil {
 		return err
 	}
@@ -542,7 +679,8 @@ func (a *App) resumeAfterUpdate(ctx, engineCtx context.Context, r resumeState) {
 // было включено (обход, игровой фильтр), новая копия включит снова.
 func (a *App) InstallUpdate() error {
 	if runtime.GOOS == "darwin" {
-		// Приложение на macOS — пакет .app: новую версию ставит пользователь.
+		// Приложение на macOS — пакет .app без Ed25519-подписи в релизе,
+		// поэтому всегда открываем официальную страницу GitHub Releases, а не зеркало.
 		return openPath(updateReleases + "/latest/download/" + updateAssetMac)
 	}
 	engine := a.engine.snapshot()
