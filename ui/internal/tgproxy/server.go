@@ -383,11 +383,28 @@ func writeAll(w io.Writer, b []byte) (int, error) {
 
 func (s *Server) serve(client net.Conn) {
 	_ = client.SetReadDeadline(time.Now().Add(10 * time.Second))
-	h, err := readHandshake(client, s.secret)
+	var peek [3]byte
+	if _, err := io.ReadFull(client, peek[:]); err != nil {
+		s.rejected.Add(1)
+		return
+	}
+	var conn net.Conn
+	if isFakeTLSHello(peek[:]) {
+		wrapped, err := acceptFakeTLS(client, peek[:], s.secret, time.Now)
+		if err != nil {
+			s.rejected.Add(1)
+			return
+		}
+		conn = wrapped
+	} else {
+		conn = &prefixConn{Conn: client, r: io.MultiReader(bytes.NewReader(peek[:]), client)}
+	}
+	h, err := readHandshake(conn, s.secret)
 	if err != nil {
 		s.rejected.Add(1)
 		return
 	}
+	client = conn
 	_ = client.SetReadDeadline(time.Time{})
 	s.active.Add(1)
 	defer s.active.Add(-1)

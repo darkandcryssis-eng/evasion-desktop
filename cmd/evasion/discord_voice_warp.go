@@ -27,9 +27,9 @@ const (
 	discordVoiceWARPSpareFile   = "warp-discord-voice-2.json"
 	discordVoiceWARPProfileFile = "discord-voice-warp-profile"
 	discordVoiceWARPLock        = "discord-voice-route.lock"
-	// В канал попадает только UDP к портам голосовых серверов Discord, и из
-	// него — только потоки самого клиента Discord. Прочий UDP машины канал не
-	// видит вовсе.
+	// В канал попадает только UDP к портам голосовых серверов Discord (19294-19344
+	// кроме 19302, а также 50000-65535), и из него — только потоки клиента Discord,
+	// прошедшие классификацию протокола (IP Discovery / STUN / DTLS).
 	discordVoiceWARPFilter = "udp and " + voiceMediaPorts
 	// Ниже игрового фильтра (100): игра на тех же портах сначала проходит
 	// свой фильтр. Выше десинка голоса (0): звук клиента уходит в туннель
@@ -56,9 +56,10 @@ func discordVoiceWARPRoute(dir string, images []string) warpUDPRoute {
 		},
 		standby:  true,
 		heal:     true,
-		yield:    externalVPNActive(),
-		filter:   discordVoiceWARPFilter,
-		priority: discordVoiceWARPPriority,
+		yield:       externalVPNActive(),
+		classifyUDP: newDiscordVoiceFlowClassifier().Allow,
+		filter:      discordVoiceWARPFilter,
+		priority:    discordVoiceWARPPriority,
 		// Голосовой сервер запомнил внешний адрес клиента по прежнему пути:
 		// клиент должен открыть голосовой поток заново, уже из туннеля.
 		carried: func() {

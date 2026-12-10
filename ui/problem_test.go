@@ -29,16 +29,23 @@ func TestProblemVerdicts(t *testing.T) {
 }
 
 func TestVoiceVerdict(t *testing.T) {
-	cases := []struct{ msg, status string }{
-		{"голос Discord: туннель WARP не поднят, звук пока идёт напрямую", "fail"},
-		{"голос Discord: сервер молчит и после переподключения, запасного туннеля нет", "fail"},
-		{"голос Discord: включён сторонний VPN, туннель WARP опущен, звук идёт через VPN", "ok"},
-		{"голос Discord: звук переведён на новый туннель", "ok"},
-		{"голос Discord: канал WARP включён, жду запуск клиента", "unknown"},
+	cases := []struct {
+		msg, attrs, status string
+		warpOff            bool
+	}{
+		{"голос Discord: туннель WARP не поднят, звук пока идёт напрямую", "", "fail", false},
+		{"голос Discord: сервер молчит и после переподключения, запасного туннеля нет", "", "fail", false},
+		{"голос Discord: включён сторонний VPN, туннель WARP опущен, звук идёт через VPN", "", "ok", false},
+		{"голос Discord: звук переведён на новый туннель", "", "ok", false},
+		{"голос Discord: канал WARP включён, жду запуск клиента", "", "unknown", false},
+		{"поток звука Discord: звук от сервера идёт, способ закреплён", "", "ok", true},
+		{"поток звука Discord: клиент шлёт звук, а сервер молчит", "пакетов_клиента=25 пакетов_сервера=0", "fail", true},
+		{"поток звука Discord: сводка", "пакетов_клиента=30 пакетов_сервера=12", "ok", true},
+		{"поток звука Discord: сводка", "пакетов_клиента=24 пакетов_сервера=0", "fail", true},
 	}
 	for _, c := range cases {
-		if s, _ := voiceVerdict(true, false, []LogLine{{Msg: "другое"}, {Msg: c.msg}}); s != c.status {
-			t.Errorf("%q: %q, ожидалось %q", c.msg, s, c.status)
+		if s, _ := voiceVerdict(true, c.warpOff, []LogLine{{Msg: "другое"}, {Msg: c.msg, Attrs: c.attrs}}); s != c.status {
+			t.Errorf("%q (warpOff=%v): %q, ожидалось %q", c.msg, c.warpOff, s, c.status)
 		}
 	}
 	if s, _ := voiceVerdict(false, false, nil); s != "unknown" {
@@ -85,5 +92,54 @@ func TestTelegramVerdictAppOverWeb(t *testing.T) {
 		if v.ID == "telegram" && v.Status != "ok" {
 			t.Fatalf("приложение работает, а вердикт %+v", v)
 		}
+	}
+}
+
+func TestTelegramCallsVerdict(t *testing.T) {
+	cases := []struct {
+		name    string
+		running bool
+		calls   *reportTelegramCalls
+		want    string
+	}{
+		{"stopped", false, &reportTelegramCalls{STUN: 10}, "unknown"},
+		{"no-calls", true, nil, "unknown"},
+		{"empty-stats", true, &reportTelegramCalls{}, "unknown"},
+		{"direct-two-way", true, &reportTelegramCalls{STUN: 4, DirectReplies: 2}, "ok"},
+		{"warp-two-way", true, &reportTelegramCalls{STUN: 6, RelayActive: true, RelayTX: 10, RelayRX: 8}, "ok"},
+		{"warp-opening", true, &reportTelegramCalls{STUN: 5, RelayOpening: true}, "unknown"},
+		{"direct-one-way-fail", true, &reportTelegramCalls{STUN: 6, DirectReplies: 0}, "fail"},
+		{"warp-one-way-fail", true, &reportTelegramCalls{STUN: 6, RelayActive: true, RelayTX: 12, RelayRX: 0}, "fail"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _ := telegramCallsVerdict(tc.running, tc.calls)
+			if got != tc.want {
+				t.Fatalf("telegramCallsVerdict = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTelegramProtocolDiagnosticsSeparation(t *testing.T) {
+	now := time.Now()
+	stamp := now.Format(time.RFC3339Nano)
+	routes := []TelegramRoute{
+		{DC: 2, Media: false, IPv6: false, Status: "verified", LatencyMS: 45, CheckedAt: stamp},
+		{DC: 4, Media: false, IPv6: true, Status: "verified", LatencyMS: 60, CheckedAt: stamp},
+		{DC: 2, Media: true, IPv6: false, Status: "failed", CheckedAt: stamp},
+	}
+	msgDiag, mediaDiag := telegramProtocolDiagnostics(routes, now.Add(-time.Second))
+	if msgDiag.ID != "telegram" || msgDiag.Status != "ok" {
+		t.Fatalf("messages diagnostic = %+v, want ok", msgDiag)
+	}
+	if !strings.Contains(msgDiag.Summary, "DC2") || !strings.Contains(msgDiag.Summary, "DC4") {
+		t.Fatalf("messages summary missing per-DC info: %q", msgDiag.Summary)
+	}
+	if !strings.Contains(msgDiag.Steps[0].Detail, "IPv6: DC4") {
+		t.Fatalf("messages detail missing IPv6 info: %q", msgDiag.Steps[0].Detail)
+	}
+	if mediaDiag.ID != "telegram-media" || mediaDiag.Status != "fail" {
+		t.Fatalf("media diagnostic = %+v, want fail when only messages passed", mediaDiag)
 	}
 }

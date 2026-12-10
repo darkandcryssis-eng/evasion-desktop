@@ -18,6 +18,7 @@ type SpeedSample struct {
 type RouteStatus struct {
 	DC        int    `json:"dc"`
 	Media     bool   `json:"media"`
+	IPv6      bool   `json:"ipv6,omitempty"`
 	DownBPS   int64  `json:"downBps,omitempty"`
 	Code      string `json:"code"`
 	Reason    string `json:"reason"`
@@ -195,16 +196,24 @@ func (r *router) snapshot() []RouteStatus {
 		h := r.health[id]
 		stabPct := int(stabilityScore(h, now)*100 + 0.5)
 		v := RouteStatus{Code: h.code, Reason: h.reason, ID: id, Host: candidate.host, Kind: "WSS", Status: "untested", LatencyMS: h.latency.Milliseconds(), Stability: stabPct, Drops: h.midStreamDrops, Failures: h.failures}
-		v.DC, v.Media, v.DownBPS = candidate.dc, candidate.media, h.mediaDownBPS
+		v.DC, v.Media, v.IPv6, v.DownBPS = candidate.dc, candidate.media, candidate.ipv6, h.mediaDownBPS
 		if candidate.address != "" && !candidate.tcp {
 			v.Kind = "WSS · фиксированный адрес"
+			if candidate.ipv6 {
+				v.Kind = "WSS · IPv6"
+			}
 		}
 		if candidate.fronting {
 			v.Kind = "WSS · fronting"
 		}
 		if candidate.tcp {
-			v.Kind = "TCP"
-			v.Host, _, _ = strings.Cut(strings.TrimPrefix(id, "tcp:"), "/")
+			if candidate.ipv6 {
+				v.Kind = "TCP · IPv6"
+				v.Host, _, _ = strings.Cut(strings.TrimPrefix(id, "tcp6:"), "/")
+			} else {
+				v.Kind = "TCP"
+				v.Host, _, _ = strings.Cut(strings.TrimPrefix(id, "tcp:"), "/")
+			}
 		}
 		if candidate.tunnel {
 			v.Kind = "VLESS"

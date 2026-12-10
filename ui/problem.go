@@ -32,10 +32,10 @@ func (a *App) RunProblemCheck() ([]ProblemVerdict, error) {
 
 func (a *App) problemVerdicts() []ProblemVerdict {
 	engine := a.engine.snapshot()
-	return buildProblemVerdicts(engine.Phase == phaseRunning, engine.Options.servicesOff(), a.reportServiceDiagnostics(), a.youTubeHealth(), a.engine.logHistory())
+	return buildProblemVerdicts(engine.Phase == phaseRunning, engine.Options.servicesOff(), a.reportServiceDiagnostics(), a.youTubeHealth(), a.engine.logHistory(), engine.telegramCalls)
 }
 
-func buildProblemVerdicts(running bool, off []string, services []ServiceDiagnostic, youtube YouTubeHealthView, logs []LogLine) []ProblemVerdict {
+func buildProblemVerdicts(running bool, off []string, services []ServiceDiagnostic, youtube YouTubeHealthView, logs []LogLine, calls ...*reportTelegramCalls) []ProblemVerdict {
 	disabled := map[string]bool{}
 	for _, id := range off {
 		disabled[id] = true
@@ -75,6 +75,8 @@ func buildProblemVerdicts(running bool, off []string, services []ServiceDiagnost
 	}
 	s, t := probe("discord-api", "discord-gateway", discordClientDiagnostic, discordGatewayClientDiagnostic)
 	out = add(out, "discord", "Discord", "discord", s, t)
+	s, t = probe("discord-cdn", discordCDNClientDiagnostic)
+	out = add(out, "discord-cdn", "Discord CDN", "discord", s, t)
 	s, t = voiceVerdict(running, disabled["voice-warp"], logs)
 	out = add(out, "discord-voice", "Голос Discord", "discord", s, t)
 	s, t = youtubeVerdict(running, youtube)
@@ -105,7 +107,47 @@ func buildProblemVerdicts(running bool, off []string, services []ServiceDiagnost
 		}
 	}
 	out = add(out, "telegram", "Telegram", "", s, t)
+	s, t = probe("telegram-media")
+	out = add(out, "telegram-media", "Telegram медиа", "", s, t)
+	var tgCalls *reportTelegramCalls
+	if len(calls) > 0 {
+		tgCalls = calls[0]
+	}
+	s, t = telegramCallsVerdict(running, tgCalls)
+	out = add(out, "telegram-calls", "Звонки Telegram", "", s, t)
 	return out
+}
+
+// telegramCallsVerdict оценивает двусторонний UDP голосовых и видеозвонков
+// Telegram отдельно от MTProto/WSS (сообщений и медиа).
+func telegramCallsVerdict(running bool, calls *reportTelegramCalls) (string, string) {
+	if !running {
+		return "unknown", "Обход выключен"
+	}
+	if calls == nil {
+		return "unknown", "Активных звонков Telegram не было"
+	}
+	outbound := calls.STUN + calls.DTLS + calls.Legacy + calls.RelayTX
+	inbound := calls.DirectReplies + calls.RelayRX
+	if outbound == 0 && inbound == 0 && !calls.RelayOpening && !calls.RelayActive {
+		return "unknown", "Активных звонков Telegram не было"
+	}
+	if calls.RelayRX > 0 {
+		return "ok", "Двусторонний UDP звонка идёт через резерв WARP"
+	}
+	if calls.DirectReplies > 0 {
+		return "ok", "Двусторонний UDP звонка идёт напрямую"
+	}
+	if calls.RelayOpening {
+		return "unknown", "Поднимается резервный канал WARP для звонка"
+	}
+	if calls.RelayTX >= 8 && calls.RelayRX == 0 {
+		return "fail", "Звонок идёт через WARP, но входящего UDP нет"
+	}
+	if outbound >= 4 && inbound == 0 {
+		return "fail", "Исходящие пакеты звонка есть, но двустороннего ответа UDP нет"
+	}
+	return "unknown", "Звонок инициируется, ожидается ответ UDP"
 }
 
 // connSummary читает из последней сводки соединений в журнале счётчики
@@ -158,18 +200,39 @@ func youtubeVerdict(running bool, h YouTubeHealthView) (string, string) {
 	return "fail", "Автопроверка сообщает о сбое"
 }
 
-// voiceVerdict судит о голосе по последней строке журнала о канале голоса:
-// отдельной проверки звука нет, пока пользователь не в голосовом канале.
+// voiceVerdict судит о двустороннем голосе Discord по последним записям
+// журнала: либо по наблюдению двустороннего UDP-потока («поток звука Discord»),
+// либо по состоянию туннеля WARP («голос Discord»).
 func voiceVerdict(running, warpOff bool, logs []LogLine) (string, string) {
 	if !running {
 		return "unknown", "Обход выключен"
 	}
-	if warpOff {
-		return "unknown", "WARP для голоса выключен, звук идёт напрямую"
-	}
-	const prefix = "голос Discord: "
+	const (
+		warpPrefix = "голос Discord: "
+		flowPrefix = "поток звука Discord: "
+	)
 	for i := len(logs) - 1; i >= 0; i-- {
-		msg, ok := strings.CutPrefix(logs[i].Msg, prefix)
+		if msg, ok := strings.CutPrefix(logs[i].Msg, flowPrefix); ok {
+			switch {
+			case strings.Contains(msg, "сервер молчит"):
+				return "fail", "Клиент шлёт голос, но сервер не отвечает (нет двустороннего UDP)"
+			case strings.Contains(msg, "звук от сервера идёт"):
+				return "ok", "Двусторонний голосовой поток подтверждён"
+			case strings.Contains(msg, "сводка"):
+				outPkts, inPkts := voiceFlowPacketCounts(logs[i].Attrs)
+				if inPkts >= 3 {
+					return "ok", "Двусторонний голосовой поток идёт"
+				}
+				if outPkts >= 20 && inPkts == 0 {
+					return "fail", "Клиент шлёт голос, но сервер не отвечает (нет двустороннего UDP)"
+				}
+			}
+			continue
+		}
+		if warpOff {
+			continue
+		}
+		msg, ok := strings.CutPrefix(logs[i].Msg, warpPrefix)
 		if !ok {
 			continue
 		}
@@ -186,7 +249,20 @@ func voiceVerdict(running, warpOff bool, logs []LogLine) (string, string) {
 		}
 		return "ok", "Звук идёт через туннель WARP"
 	}
+	if warpOff {
+		return "unknown", "WARP для голоса выключен, активного голосового потока нет"
+	}
 	return "unknown", "В журнале нет записей о голосе"
+}
+
+func voiceFlowPacketCounts(attrs string) (outPkts, inPkts int) {
+	if _, rest, ok := strings.Cut(attrs, "пакетов_клиента="); ok {
+		_, _ = fmt.Sscanf(rest, "%d", &outPkts)
+	}
+	if _, rest, ok := strings.Cut(attrs, "пакетов_сервера="); ok {
+		_, _ = fmt.Sscanf(rest, "%d", &inPkts)
+	}
+	return outPkts, inPkts
 }
 
 var problemStatusText = map[string]string{"ok": "РАБОТАЕТ", "fail": "СБОЙ", "unknown": "НЕ ПРОВЕРЕНО", "off": "ВЫКЛЮЧЕН"}

@@ -70,6 +70,7 @@ type App struct {
 
 	discordClientResult        ServiceDiagnostic
 	discordGatewayClientResult ServiceDiagnostic
+	discordCDNClientResult     ServiceDiagnostic
 }
 
 func NewApp() *App {
