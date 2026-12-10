@@ -269,20 +269,37 @@ func voiceVerdict(running, warpOff bool, logs []LogLine) (string, string) {
 		warpPrefix = "голос Discord: "
 		flowPrefix = "поток звука Discord: "
 	)
+	flowEnded := false
+	summaryOK := false
 	for i := len(logs) - 1; i >= 0; i-- {
 		if msg, ok := strings.CutPrefix(logs[i].Msg, flowPrefix); ok {
+			if flowEnded {
+				continue
+			}
 			switch {
+			case strings.Contains(msg, "наблюдение снято"):
+				// Звонок завершён: более ранние записи потока к текущему состоянию не относятся.
+				flowEnded = true
+				summaryOK = false
+			case strings.Contains(msg, "наблюдение запущено"):
+				if summaryOK {
+					return "ok", "Двусторонний голосовой поток идёт"
+				}
+				flowEnded = true
 			case strings.Contains(msg, "сервер молчит"):
 				return "fail", "Клиент шлёт голос, но сервер не отвечает (нет двустороннего UDP)"
 			case strings.Contains(msg, "звук от сервера идёт"):
 				return "ok", "Двусторонний голосовой поток подтверждён"
 			case strings.Contains(msg, "сводка"):
 				outPkts, inPkts := voiceFlowPacketCounts(logs[i].Attrs)
-				if inPkts >= 3 {
-					return "ok", "Двусторонний голосовой поток идёт"
-				}
 				if outPkts >= 20 && inPkts == 0 {
 					return "fail", "Клиент шлёт голос, но сервер не отвечает (нет двустороннего UDP)"
+				}
+				// Сводка накопительная за весь звонок: запоминаем её как слабый ok
+				// и продолжаем проверять более ранние записи этого же звонка, чтобы
+				// не перекрыть «сервер молчит».
+				if inPkts >= 3 {
+					summaryOK = true
 				}
 			}
 			continue
@@ -293,6 +310,9 @@ func voiceVerdict(running, warpOff bool, logs []LogLine) (string, string) {
 		msg, ok := strings.CutPrefix(logs[i].Msg, warpPrefix)
 		if !ok {
 			continue
+		}
+		if summaryOK {
+			return "ok", "Двусторонний голосовой поток идёт"
 		}
 		has := func(s string) bool { return strings.Contains(msg, s) }
 		switch {
@@ -306,6 +326,9 @@ func voiceVerdict(running, warpOff bool, logs []LogLine) (string, string) {
 			return "unknown", "Discord не запущен"
 		}
 		return "ok", "Звук идёт через туннель WARP"
+	}
+	if summaryOK {
+		return "ok", "Двусторонний голосовой поток идёт"
 	}
 	if warpOff {
 		return "unknown", "WARP для голоса выключен, активного голосового потока нет"
