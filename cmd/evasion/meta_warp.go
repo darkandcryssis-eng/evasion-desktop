@@ -40,8 +40,8 @@ const (
 	metaHostsFile     = "warp-meta-hosts.json"
 )
 
-func startSiteReserve(parent context.Context, listen, dir string, metaDomains, youtubeDomains []string, settings pacSettings, logger *slog.Logger) (*metaReserve, func(), error) {
-	if len(metaDomains) == 0 && len(youtubeDomains) == 0 {
+func startSiteReserve(parent context.Context, listen, dir string, metaDomains, youtubeDomains []string, observe bool, settings pacSettings, logger *slog.Logger) (*metaReserve, func(), error) {
+	if observe || (len(metaDomains) == 0 && len(youtubeDomains) == 0) {
 		return nil, func() {}, nil
 	}
 	ln, err := net.Listen("tcp4", listen)

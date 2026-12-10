@@ -380,7 +380,7 @@ func runIntercept(opts interceptOptions) error {
 		youtubeWARPDomains = youtubetune.Domains
 	}
 	if !route.Tunnel {
-		reserve, stopReserve, err := startSiteReserve(ctx, defaultSiteReserveListen, defaultStateDir, metaReserveDomains(cfg.Groups, groupNames), youtubeWARPDomains, windowsPACSettings{}, logger)
+		reserve, stopReserve, err := startSiteReserve(ctx, defaultSiteReserveListen, defaultStateDir, metaReserveDomains(cfg.Groups, groupNames), youtubeWARPDomains, cfg.Observe, windowsPACSettings{}, logger)
 		if err != nil {
 			logger.Warn("резерв сайтов не поднят", "err", err)
 		} else {

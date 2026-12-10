@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -25,7 +28,7 @@ func TestSiteReserveStartsWhenDiscordPortIsBusy(t *testing.T) {
 		p.Close()
 		t.Fatal("Discord proxy unexpectedly acquired the occupied port")
 	}
-	reserve, stop, err := startSiteReserve(t.Context(), "127.0.0.1:0", t.TempDir(), []string{"instagram.com"}, []string{"youtube.com"}, &fakePAC{}, logger)
+	reserve, stop, err := startSiteReserve(t.Context(), "127.0.0.1:0", t.TempDir(), []string{"instagram.com"}, []string{"youtube.com"}, false, &fakePAC{}, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,6 +48,26 @@ func TestSiteReserveStartsWhenDiscordPortIsBusy(t *testing.T) {
 	body, err := io.ReadAll(resp.Body)
 	if err != nil || resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "FindProxyForURL") {
 		t.Fatalf("PAC response = %s, %q, %v", resp.Status, body, err)
+	}
+}
+
+func TestObservationSkipsSavedSiteReserve(t *testing.T) {
+	dir := t.TempDir()
+	saved, err := json.Marshal(map[string]time.Time{"instagram.com": time.Now().Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, metaHostsFile), saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pac := &fakePAC{}
+	reserve, stop, err := startSiteReserve(t.Context(), "127.0.0.1:0", dir, []string{"instagram.com"}, nil, true, pac, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	if reserve != nil {
+		t.Fatal("observation mode started a reserve that can restore the saved PAC")
 	}
 }
 
