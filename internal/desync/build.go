@@ -27,6 +27,8 @@ var ErrMalformedStrategy = errors.New("desync: непригодная для и�
 // (4.7 п. 2), и он так же запрещён.
 var ErrCutUnavailable = errors.New("desync: структурная точка разреза недоступна")
 
+var errFakePayloadBudget = errors.New("desync: fake payload exceeds segment budget")
+
 // BuildPlan разворачивает стратегию в план для одного события.
 //
 // Нагрузки именованных фейков генерируются заново для каждого плана.
@@ -180,12 +182,23 @@ func (b *builder) walk(a *strategy.Action, u unit) ([]Op, error) {
 		// Обе ветви получают независимую копию единицы. Порядок отправки —
 		// сначала левая ветвь, затем правая.
 		left, err := b.walk(a.Left, u.clone())
-		if err != nil {
+		if err != nil && !errors.Is(err, errFakePayloadBudget) {
 			return nil, err
 		}
-		right, err := b.walk(a.Right, u.clone())
-		if err != nil {
-			return nil, err
+		right, rightErr := b.walk(a.Right, u.clone())
+		if rightErr != nil && !errors.Is(rightErr, errFakePayloadBudget) {
+			return nil, rightErr
+		}
+		if err != nil || rightErr != nil {
+			// A decoy that cannot fit must not cancel a usable real branch.
+			for _, ops := range [][]Op{left, right} {
+				for _, op := range ops {
+					if op.Kind == OpSendReal {
+						return append(left, right...), nil
+					}
+				}
+			}
+			return nil, errors.Join(err, rightErr)
 		}
 		return append(left, right...), nil
 
@@ -304,7 +317,7 @@ func (b *builder) walkTamper(a *strategy.Action, u unit, p *strategy.TamperParam
 			}
 			fake, ok := b.fakePreset(p.Preset, budget)
 			if !ok {
-				return nil, fmt.Errorf("%w: fake payload %q exceeds segment budget", ErrCutUnavailable, p.Preset)
+				return nil, fmt.Errorf("%w: %q", errFakePayloadBudget, p.Preset)
 			}
 			u.payload = fake
 		} else {
