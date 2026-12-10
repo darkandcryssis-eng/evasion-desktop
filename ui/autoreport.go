@@ -338,7 +338,8 @@ func (r *autoReporter) loop(ctx context.Context) {
 }
 
 func (r *autoReporter) takeCrash(path string) string {
-	return r.takeCrashOutputs(path, "")
+	_, text := r.takeCrashOutputs(path, "", time.Time{})
+	return text
 }
 
 func readCrashOutput(path string, after, now time.Time) (string, time.Time) {
@@ -359,8 +360,8 @@ func readCrashOutput(path string, after, now time.Time) (string, time.Time) {
 }
 
 // stderr содержит полный вывод Windows runtime; файл SetCrashOutput может
-// содержать только его часть. Запоминаем время обеих копий одного падения.
-func (r *autoReporter) takeCrashOutputs(crashPath, stderrPath string) string {
+// содержать только его часть. До начала этого сеанса — отдельное падение.
+func (r *autoReporter) takeCrashOutputs(crashPath, stderrPath string, started time.Time) (older, latest string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	after, _ := time.Parse(time.RFC3339Nano, r.settings.CrashSeen)
@@ -368,7 +369,10 @@ func (r *autoReporter) takeCrashOutputs(crashPath, stderrPath string) string {
 	text, seen := readCrashOutput(crashPath, after, now)
 	if stderrPath != "" {
 		stderr, at := readCrashOutput(stderrPath, after, now)
-		if panicStack(strings.Split(stderr, "\n")) != "" {
+		if !at.Before(started) && panicStack(strings.Split(stderr, "\n")) != "" {
+			if started.IsZero() || seen.Before(started) {
+				older = text
+			}
 			text = stderr
 			if at.After(seen) {
 				seen = at
@@ -376,29 +380,36 @@ func (r *autoReporter) takeCrashOutputs(crashPath, stderrPath string) string {
 		}
 	}
 	if text == "" {
-		return ""
+		return "", ""
 	}
 	r.settings.CrashSeen = seen.UTC().Format(time.RFC3339Nano)
 	_ = r.saveLocked()
-	return text
+	return older, text
 }
 
-func (r *autoReporter) previousAppCrash(dir string, unclean bool) (summary, stack string) {
+type appCrash struct{ summary, stack string }
+
+func (r *autoReporter) previousAppCrashes(dir string, unclean bool, started time.Time) []appCrash {
 	path := filepath.Join(dir, "crash.previous.log")
-	var text string
+	var older, latest string
 	if unclean {
-		text = r.takeCrashOutputs(path, filepath.Join(dir, "stderr.previous.log"))
+		older, latest = r.takeCrashOutputs(path, filepath.Join(dir, "stderr.previous.log"), started)
 	} else {
-		text = r.takeCrash(path)
+		latest = r.takeCrash(path)
 	}
-	if text == "" {
-		return "", ""
+	var crashes []appCrash
+	for _, text := range []string{older, latest} {
+		if text == "" {
+			continue
+		}
+		stack := panicStack(strings.Split(text, "\n"))
+		if stack == "" {
+			crashes = append(crashes, appCrash{"Аварийное завершение без строки panic", text})
+		} else {
+			crashes = append(crashes, appCrash{firstLine(stack), stack})
+		}
 	}
-	stack = panicStack(strings.Split(text, "\n"))
-	if stack == "" {
-		return "Аварийное завершение без строки panic", text
-	}
-	return firstLine(stack), stack
+	return crashes
 }
 
 // --- Связка с приложением ---------------------------------------------------
@@ -414,8 +425,8 @@ func (a *App) startAutoReports(ctx context.Context) {
 	go a.reports.loop(ctx)
 	go a.watchHealth(ctx)
 	go func() {
-		if summary, stack := a.reports.previousAppCrash(dataDir(), a.previousUnclean); stack != "" {
-			a.autoReport(reportKindAppCrash, summary, stack)
+		for _, crash := range a.reports.previousAppCrashes(dataDir(), a.previousUnclean, a.previousStart) {
+			a.autoReport(reportKindAppCrash, crash.summary, crash.stack)
 		}
 	}()
 }

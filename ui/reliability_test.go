@@ -91,19 +91,19 @@ func TestClosingWindowKeepsServicesAliveButExplicitExitQuits(t *testing.T) {
 func TestSessionMarkerAndCrashLogRotation(t *testing.T) {
 	dir := t.TempDir()
 	session := filepath.Join(dir, "session.json")
-	if sessionWasUnclean(session) {
+	if unclean, _ := readPreviousSession(session); unclean {
 		t.Fatal("new installation marked as crashed")
 	}
 	if err := markSession(session, false); err != nil {
 		t.Fatal(err)
 	}
-	if !sessionWasUnclean(session) {
+	if unclean, started := readPreviousSession(session); !unclean || started.IsZero() {
 		t.Fatal("unexpected exit would be missed")
 	}
 	if err := markSession(session, true); err != nil {
 		t.Fatal(err)
 	}
-	if sessionWasUnclean(session) {
+	if unclean, _ := readPreviousSession(session); unclean {
 		t.Fatal("normal exit marked as crashed")
 	}
 	for _, value := range []string{"old crash", "new crash"} {

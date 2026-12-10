@@ -276,13 +276,44 @@ func TestPreviousAppCrashUsesRuntimeStderr(t *testing.T) {
 			if err := os.WriteFile(crash, []byte(fatal+"\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			summary, stack := r.previousAppCrash(dir, tc.unclean)
+			started := r.now().Add(-2 * time.Minute)
+			crashes := r.previousAppCrashes(dir, tc.unclean, started)
+			if len(crashes) != 1 {
+				t.Fatalf("got %d crashes, want 1", len(crashes))
+			}
+			summary, stack := crashes[0].summary, crashes[0].stack
 			if got := scrubStack(stack); summary != fatal || got != tc.wantStack {
 				t.Fatalf("summary=%q, stack=%q; want stack=%q", summary, got, tc.wantStack)
 			}
-			if summary, stack := r.previousAppCrash(dir, true); summary != "" || stack != "" {
-				t.Fatalf("crash reported again: %q, %q", summary, stack)
+			if crashes := r.previousAppCrashes(dir, true, started); len(crashes) != 0 {
+				t.Fatalf("crash reported again: %+v", crashes)
 			}
 		})
+	}
+}
+
+func TestPreviousAppCrashPreservesOlderUnreadCrash(t *testing.T) {
+	r, _ := newTestReporter(t)
+	dir := t.TempDir()
+	const olderText = "panic: older unread crash"
+	const newerText = "Exception 0xc0000005 0x0 0x18 0x7ffb1c2d3e4f"
+	older := filepath.Join(dir, "crash.previous.log")
+	newer := filepath.Join(dir, "stderr.previous.log")
+	if err := os.WriteFile(older, []byte(olderText+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if at := r.now().Add(-2 * time.Minute); os.Chtimes(older, at, at) != nil {
+		t.Fatal("could not date the older crash log")
+	}
+	if err := os.WriteFile(newer, []byte(newerText+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	started := r.now().Add(-time.Minute)
+	if crashes := r.previousAppCrashes(dir, true, started); len(crashes) != 2 ||
+		crashes[0].summary != olderText || crashes[1].summary != newerText {
+		t.Fatalf("want both crashes, older first; got %+v", crashes)
+	}
+	if crashes := r.previousAppCrashes(dir, true, started); len(crashes) != 0 {
+		t.Fatalf("crashes reported again: %+v", crashes)
 	}
 }

@@ -35,6 +35,7 @@ type App struct {
 	quitRequested   atomic.Bool
 	trayAvailable   atomic.Bool
 	previousUnclean bool
+	previousStart   time.Time
 	sessionPath     string
 	lifecycle       sync.Mutex
 	settingsMu      sync.Mutex
