@@ -37,6 +37,10 @@ type Account struct {
 	// или прямой IP с портом). Берём из ответа API, у Cloudflare может
 	// отличаться по регионам.
 	PeerEndpoint string `json:"peer_endpoint"`
+
+	// Imported — устройство взято из файла WireGuard (wgcf и подобные), а не
+	// зарегистрировано нами: id и токена у него нет, туннелю они не нужны.
+	Imported bool `json:"imported,omitempty"`
 }
 
 // Validate проверяет, что все обязательные поля на месте. Нужен при загрузке
@@ -49,10 +53,10 @@ func (a *Account) Validate() error {
 	if _, err := ParseKeypair(a.Keypair.Private, a.Keypair.Public); err != nil {
 		return err
 	}
-	if a.DeviceID == "" {
+	if !a.Imported && a.DeviceID == "" {
 		return fmt.Errorf("warp: device_id пуст")
 	}
-	if a.Token == "" {
+	if !a.Imported && a.Token == "" {
 		return fmt.Errorf("warp: token пуст")
 	}
 	if !a.IPv4.IsValid() {

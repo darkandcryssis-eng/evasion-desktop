@@ -357,7 +357,9 @@ func runIntercept(opts interceptOptions) error {
 		logger.Info("резерв сайтов: снят сценарий прокси, оставшийся от прошлого запуска")
 	}
 	if opts.discordOff {
-		voice = voiceMode{}
+		// Голос Discord не трогается, но тот же перехват UDP ведёт звонки
+		// Telegram: без него звонки теряют резервный туннель WARP.
+		voice = voiceMode{enabled: voice.enabled && !voice.probe, telegramOnly: true}
 		logger.Info("Discord выключен в списке сервисов: его трафик не трогается")
 	} else {
 		startDiscordSelfCheck(ctx, route, logger)
@@ -392,12 +394,39 @@ func runIntercept(opts interceptOptions) error {
 			logger.Info("Discord идёт через локальный прокси под обход: соединения без ответа обрываются для повтора", "listen", discordListen)
 		}
 	}
+	// Без прокси Discord резерв WARP поднимается на своём прокси: запасной путь
+	// YouTube, Instagram и Threads не должен зависеть от того, включён ли Discord.
+	if warpReserve == nil && !route.Tunnel && !cfg.Observe {
+		metaDomains := metaReserveDomains(cfg.Groups, groupNames)
+		if len(metaDomains) > 0 || len(youtubeWARPDomains) > 0 {
+			mp, err := startMetaProxy(ctx, defaultDiscordTunnelListen, metaDomains, youtubeWARPDomains, logger)
+			if err != nil {
+				logger.Warn("резерв WARP без Discord не поднят: YouTube, Instagram и Threads остаются на прямом пути", "err", err)
+			} else {
+				warpReserve = mp.Meta
+				defer mp.Close()
+				logger.Info("резерв WARP для YouTube, Instagram и Threads поднят без прокси Discord", "listen", mp.Listen)
+			}
+		}
+	}
 	// При стороннем VPN голос идёт через него; в режиме наблюдения трафик не
 	// меняется.
 	if opts.discordVoiceWARP && !route.Tunnel && !cfg.Observe {
 		voiceCtx, stopVoiceWARP := context.WithCancel(ctx)
 		wait := startDiscordVoiceWARP(voiceCtx, defaultStateDir, logger)
 		defer func() { stopVoiceWARP(); wait() }()
+	}
+	// Устройства WARP для резерва сайтов и звонков Telegram регистрируются
+	// заранее: туннель по требованию поднимается без долгой регистрации.
+	if !cfg.Observe {
+		var prewarm []string
+		if warpReserve != nil {
+			prewarm = append(prewarm, metaWARPStateFile)
+		}
+		if voice.enabled && !voice.probe && !auto && telegramCallTunnelSupported {
+			prewarm = append(prewarm, telegramCallWARPStateFile)
+		}
+		go prewarmWARP(ctx, defaultStateDir, prewarm, warpPrewarmDelay, logger)
 	}
 	// Автопилот v2 — отдельный путь сборки: подбор идёт на выделенных
 	// соединениях песочницы (5.2), отбор ведёт контур управления.
@@ -599,7 +628,11 @@ func runIntercept(opts interceptOptions) error {
 			_ = handle.Close()
 			os.Exit(engineHangExitCode)
 		},
+		IgnoreFailure: selfProbePort,
 		OnStall: func(sni string, desynced bool) {
+			if youtube != nil {
+				youtube.NoteStall(sni, desynced)
+			}
 			if desynced {
 				diag.stall(sni)
 				reportMetaStall(sni)
@@ -707,7 +740,9 @@ func runIntercept(opts interceptOptions) error {
 	// увидит открытый SNI и RST'нёт, Discord моментально следующий сервер
 	// (вместо TCP RTO backoff'а). Это и даёт быстрый фидбек по
 	// «пилинк→тупит→перезаход».
-	go startBlocklistRefresher(ctx, blocklist, rtcTracker, logger)
+	if !opts.discordOff {
+		go startBlocklistRefresher(ctx, blocklist, rtcTracker, logger)
+	}
 
 	tgProfile := ""
 	if tgBypass != nil {

@@ -150,11 +150,11 @@ func (p *TamperParams) validate(limits Limits) error {
 			return fmt.Errorf("подмена тела: заданы и preset %q, и length %d — нужно ровно одно", p.Preset, p.Length)
 		}
 		if hasPreset {
-			preset, ok := fakePresets[p.Preset]
+			size, ok := FakePresetMaxSize(p.Preset)
 			if !ok {
 				return fmt.Errorf("неизвестный пресет фейка %q", p.Preset)
 			}
-			if size := preset.maxSize(); size > limits.MaxFakePayload {
+			if size > limits.MaxFakePayload {
 				return fmt.Errorf("пресет фейка %q длиной до %d превышает предел %d", p.Preset, size, limits.MaxFakePayload)
 			}
 			return nil
@@ -450,7 +450,7 @@ func (p *TCPOverlapParams) validate(limits Limits) error {
 	if p.Preset == "" {
 		return fmt.Errorf("не задан preset для tcp_overlap")
 	}
-	if _, ok := fakePresets[p.Preset]; !ok {
+	if !HasFakePreset(p.Preset) {
 		return fmt.Errorf("неизвестный preset %q для tcp_overlap", p.Preset)
 	}
 	if p.Offset < 0 || p.Offset > limits.MaxFragmentOffset {

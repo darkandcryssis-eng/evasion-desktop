@@ -43,6 +43,8 @@ type albionLink struct {
 	// их не сбрасывает, только ответ сервера.
 	quietSince   time.Time
 	quietPackets int
+	// lastReply — когда от сервера последний раз пришёл пакет.
+	lastReply time.Time
 }
 
 func newAlbionLink(tn albionTunnel) *albionLink {
@@ -91,6 +93,21 @@ func (l *albionLink) answered() {
 	l.mu.Lock()
 	l.unanswered, l.quietSince, l.quietPackets = time.Time{}, time.Time{}, 0
 	l.mu.Unlock()
+}
+
+// replied отмечает пакет от сервера.
+func (l *albionLink) replied() {
+	l.mu.Lock()
+	l.lastReply = time.Now()
+	l.unanswered, l.quietSince, l.quietPackets = time.Time{}, time.Time{}, 0
+	l.mu.Unlock()
+}
+
+// repliedSince сообщает, что сервер ответил позже t.
+func (l *albionLink) repliedSince(t time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.lastReply.After(t)
 }
 
 // rearm начинает отсчёт молчания заново: туннель проверен и жив, значит
@@ -211,7 +228,7 @@ func (c *albionConn) pump(pc net.PacketConn) {
 		c.mu.Lock()
 		c.pending = albionFresh(c.pending, time.Now().Add(-albionReplyGrace))
 		c.mu.Unlock()
-		c.link.answered()
+		c.link.replied()
 		select {
 		case c.in <- albionDatagram{append([]byte(nil), buf[:n]...), from}:
 		case <-c.done:

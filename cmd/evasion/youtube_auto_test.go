@@ -9,8 +9,8 @@ import (
 	"net/http/httptrace"
 	"os"
 	"path/filepath"
-	"sync/atomic"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -846,35 +846,44 @@ func TestYouTubeFailedScanTriesSecureDNSBeforeGivingUp(t *testing.T) {
 	}
 }
 
-// Профиль проходит проверки, но браузер повторяет каждое третье рукопожатие —
-// автоподбор помечает его ненадёжным и переходит на другой.
-func TestYouTubeFlakyProfileIsReplacedByLiveRetransmits(t *testing.T) {
+// Профиль проходит проверки, но живые соединения под ним замирают после
+// рукопожатия — автоподбор помечает его ненадёжным и переходит на другой.
+// Одни повторы ClientHello без замираний профиль не меняют.
+func TestYouTubeFlakyProfileIsReplacedByLiveStalls(t *testing.T) {
 	a, _ := recoveryFixture(t)
 	a.measure = func(context.Context, string, bool) []youtubeCheck { return goodYouTubeChecks(true) }
 	a.p.set("fake-sld")
-	load := func(hellos, retx int, since time.Time) {
+	load := func(hellos, retx, stalls int, since time.Time) {
 		a.p.mu.Lock()
-		a.p.liveHellos, a.p.liveRetx, a.p.liveSince = hellos, retx, since
+		a.p.liveHellos, a.p.liveRetx, a.p.liveStalls, a.p.liveSince = hellos, retx, stalls, since
 		a.p.mu.Unlock()
 	}
-	// Одно окно с повторами — не приговор: так выглядит и смена сети.
-	load(30, 10, time.Time{})
+	// Повторы рукопожатий без замираний — потери на линии, не плохой профиль.
+	for range 3 {
+		load(30, 20, 0, time.Time{})
+		a.round(context.Background())
+	}
+	if a.p.current() != "fake-sld" {
+		t.Fatal("profile dropped on handshake retransmits alone")
+	}
+	// Одно окно с замираниями — не приговор: так выглядит и смена сети.
+	load(30, 10, 5, time.Time{})
 	a.round(context.Background())
 	if a.p.current() != "fake-sld" {
-		t.Fatal("profile dropped after a single window of retransmits")
+		t.Fatal("profile dropped after a single window of stalls")
 	}
 	// Чистое окно между двумя плохими сбрасывает счёт.
-	load(30, 0, time.Time{})
+	load(30, 0, 0, time.Time{})
 	a.round(context.Background())
-	load(30, 10, time.Time{})
+	load(30, 10, 5, time.Time{})
 	a.round(context.Background())
 	// Массовое переподключение за секунды не считается вовсе.
-	load(90, 80, time.Now())
+	load(90, 80, 40, time.Now())
 	a.round(context.Background())
 	if a.p.current() != "fake-sld" {
 		t.Fatal("profile dropped on a reconnect burst")
 	}
-	load(30, 10, time.Time{})
+	load(30, 10, 5, time.Time{})
 	a.round(context.Background())
 	if a.p.current() == "fake-sld" {
 		t.Fatal("flaky profile kept", a.state)
@@ -883,13 +892,21 @@ func TestYouTubeFlakyProfileIsReplacedByLiveRetransmits(t *testing.T) {
 		t.Fatal("flaky profile not cooled down")
 	}
 	// Мало живого трафика — выводов нет.
-	a.p.mu.Lock()
-	a.p.liveHellos, a.p.liveRetx = 5, 5
-	a.p.mu.Unlock()
+	load(5, 5, 5, time.Time{})
 	before := a.p.current()
 	a.round(context.Background())
 	if a.p.current() != before {
 		t.Fatal("profile changed on too little traffic")
+	}
+}
+
+func TestYouTubeStallsCountOnlyDesyncedYouTube(t *testing.T) {
+	p := &youtubeMux{}
+	p.NoteStall("www.youtube.com", false)
+	p.NoteStall("example.com", true)
+	p.NoteStall("rr1---sn-abc.googlevideo.com", true)
+	if p.liveStalls != 1 {
+		t.Fatalf("stalls=%d, want only the desynced YouTube one", p.liveStalls)
 	}
 }
 

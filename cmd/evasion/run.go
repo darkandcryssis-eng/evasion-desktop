@@ -146,6 +146,9 @@ func runCommand(ctx context.Context, args []string) error {
 		return fmt.Errorf("неизвестный режим %q: доступны proxy (этап 0) и intercept (этап 1)", *mode)
 	}
 
+	// Пресеты фейка из файла должны быть известны до разбора стратегий конфига.
+	fakeLoaded, fakeSkipped, fakeErr := strategy.LoadFakePresetFile(fakePresetsFile)
+	strategy.SetFakeVariation(true)
 	cfg, err := loadConfig(*configPath)
 	if err != nil {
 		return err
@@ -191,6 +194,16 @@ func runCommand(ctx context.Context, args []string) error {
 	// Логи — на stderr, чтобы не смешиваться с машинным выводом на stdout.
 	// Формат лога следует формату вывода: JSON при --json, иначе текст.
 	logger := newLogger(os.Stderr, *jsonOut)
+	switch {
+	case fakeErr != nil:
+		logger.Warn("пресеты фейка из файла не загружены, работают встроенные", "файл", fakePresetsFile, "err", fakeErr)
+	case fakeLoaded > 0 || len(fakeSkipped) > 0:
+		logger.Info("пресеты фейка из файла", "файл", fakePresetsFile, "загружено", fakeLoaded, "пропущено", fakeSkipped)
+	default:
+		logger.Info("пресеты фейка: своего файла нет, работают встроенные", "файл", fakePresetsFile)
+	}
+	go logFakeVariation(ctx, logger)
+	go logHealth(ctx, logger, healthFirst, healthEvery)
 
 	voice, err := parseVoiceMode(*voiceFlag)
 	if err != nil {
@@ -447,6 +460,9 @@ func parseGroups(s string) []string {
 	}
 	return out
 }
+
+// fakePresetsFile — пресеты фейка, добавленные без пересборки (в папке данных).
+const fakePresetsFile = "fake-payloads.json"
 
 // newLogger создаёт структурированный журнал нужного формата.
 func newLogger(w *os.File, jsonOut bool) *slog.Logger {
