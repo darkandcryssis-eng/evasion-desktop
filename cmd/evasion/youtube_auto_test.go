@@ -9,8 +9,8 @@ import (
 	"net/http/httptrace"
 	"os"
 	"path/filepath"
-	"sync/atomic"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -146,6 +146,31 @@ func TestYouTubeMixedDNSAndTLSFailuresStillTryProfiles(t *testing.T) {
 	a.round(t.Context())
 	if a.lastScan.IsZero() || a.state.Phase == "dns_error" {
 		t.Fatalf("mixed failures suppressed TLS profile recovery: %+v", a.state)
+	}
+}
+
+func TestYouTubeUnreachableAddressesRetryDNSWithoutCyclingProfiles(t *testing.T) {
+	for _, online := range []bool{true, false} {
+		a, _ := recoveryFixture(t)
+		a.control = func(context.Context) bool { return online }
+		repairs := 0
+		a.onDNSBlocked = func() bool { repairs++; return true }
+		a.measure = func(_ context.Context, name string, _ bool) []youtubeCheck {
+			if name != "active" {
+				t.Errorf("profile %s was tried for an address failure", name)
+			}
+			checks := goodYouTubeChecks(true)
+			checks[0] = youtubeCheck{Target: "site", Stage: "tcp", Outcome: "inconclusive", Reason: core.ReasonConnectFailed}
+			return checks
+		}
+		a.round(t.Context())
+		if repairs != 0 {
+			t.Fatal("the first failure was not confirmed")
+		}
+		a.round(t.Context())
+		if (repairs == 1) != online || a.state.Failures != 0 || a.state.Switches != 0 {
+			t.Fatalf("online=%v repairs=%d health=%+v", online, repairs, a.state)
+		}
 	}
 }
 

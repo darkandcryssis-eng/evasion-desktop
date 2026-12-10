@@ -513,6 +513,20 @@ func youtubeOnlyDNSFailures(checks []youtubeCheck) bool {
 	return failed
 }
 
+func youtubeOnlyConnectFailures(checks []youtubeCheck) bool {
+	failed := false
+	for _, check := range checks {
+		if check.OK || check.Reason == core.ReasonResolveFailed {
+			continue
+		}
+		if check.Reason != core.ReasonConnectFailed {
+			return false
+		}
+		failed = true
+	}
+	return failed
+}
+
 func youtubeOutcome(checks []youtubeCheck) core.Outcome {
 	if youtubeHealthy(checks) {
 		return core.OutcomeOK
@@ -860,9 +874,13 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 	a.state.CheckedAt = time.Now().UTC()
 	if youtubeOutcome(checks) == core.OutcomeInconclusive {
 		a.state.Phase = "inconclusive"
-		if youtubeOnlyDNSFailures(checks) {
+		dnsFailed := youtubeOnlyDNSFailures(checks)
+		addressFailed := youtubeOnlyConnectFailures(checks)
+		if dnsFailed || addressFailed {
 			a.dnsFailures++
-			a.state.Phase = "dns_error"
+			if dnsFailed {
+				a.state.Phase = "dns_error"
+			}
 			if a.dnsFailures < 2 {
 				a.emit()
 				return youtubeRetryDelay
@@ -874,7 +892,10 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 			a.state.Phase = "network_down"
 		} else {
 			a.enableFallback(ctx, id, media, a.nextShort)
-			if a.state.Phase == "dns_error" && a.onDNSBlocked != nil && a.onDNSBlocked() {
+			if ctx.Err() != nil || a.identity() != id || a.allowlist != nil && a.allowlist() {
+				return 0
+			}
+			if (dnsFailed || addressFailed) && a.onDNSBlocked != nil && a.onDNSBlocked() {
 				a.emit()
 				return 3 * time.Second
 			}
