@@ -40,9 +40,7 @@ func startRotationPersistence(provider proxy.MultiGroupProvider, logger *slog.Lo
 	go func() {
 		defer close(done)
 		saveTicker := time.NewTicker(rotationSaveInterval)
-		networkTicker := time.NewTicker(rotationNetworkInterval)
 		defer saveTicker.Stop()
-		defer networkTicker.Stop()
 
 		save := func(fp string) bool {
 			if fp == "" {
@@ -57,28 +55,24 @@ func startRotationPersistence(provider proxy.MultiGroupProvider, logger *slog.Lo
 		for {
 			select {
 			case <-saveTicker.C:
+				next, _ := currentFingerprint()
+				if next != fingerprint {
+					fingerprint = next
+					provider.ResetNetwork()
+					if fingerprint != "" {
+						restoreRotation(provider, store, fingerprint, logger)
+					}
+					lastSaved = provider.ActiveStrategies()
+					continue
+				}
 				active := provider.ActiveStrategies()
 				if !sameStrategies(active, lastSaved) && save(fingerprint) {
 					lastSaved = active
 				}
-			case <-networkTicker.C:
-				next, enabled := currentFingerprint()
-				nextFingerprint := ""
-				if enabled {
-					nextFingerprint = next
-				}
-				if nextFingerprint == fingerprint {
-					continue
-				}
-				save(fingerprint)
-				fingerprint = nextFingerprint
-				resetRotation(provider)
-				if fingerprint != "" {
-					restoreRotation(provider, store, fingerprint, logger)
-				}
-				lastSaved = provider.ActiveStrategies()
 			case <-stop:
-				save(fingerprint)
+				if next, _ := currentFingerprint(); next == fingerprint {
+					save(fingerprint)
+				}
 				return
 			}
 		}
@@ -98,14 +92,6 @@ func restoreRotation(provider proxy.MultiGroupProvider, store *rotationstore.Sto
 	}
 	for group, id := range active {
 		provider.SetActive(group, id)
-	}
-}
-
-func resetRotation(provider proxy.MultiGroupProvider) {
-	for _, rule := range provider.Rules() {
-		if len(rule.StrategyIDs) > 0 {
-			provider.SetActive(rule.Name, rule.StrategyIDs[0])
-		}
 	}
 }
 

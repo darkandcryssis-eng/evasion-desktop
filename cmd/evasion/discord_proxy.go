@@ -17,14 +17,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
-	"github.com/fitting-1c/evasion/internal/core"
 	"github.com/fitting-1c/evasion/internal/discordproxy"
 	"github.com/fitting-1c/evasion/internal/gamefilter"
 	"github.com/fitting-1c/evasion/internal/netbind"
-	"github.com/fitting-1c/evasion/internal/proxy"
 	"github.com/fitting-1c/evasion/internal/windivert"
 )
 
@@ -105,9 +102,6 @@ func startDiscordWatchProxy(parent context.Context, listen string, metaDomains, 
 		if discordAddrHost(host) {
 			picker.recheck()
 		}
-		if report := discordStallReport.Load(); report != nil {
-			(*report)(host)
-		}
 	}}
 	reconnectVoice := func() { server.Drop(isDiscordVoiceHost) }
 	voiceReconnect.Store(&reconnectVoice)
@@ -135,37 +129,6 @@ var discordProxyStatsPath = filepath.Join(defaultStateDir, "discord-proxy.json")
 // discordNoReply — сколько ждать первого байта ответа узла Discord. Рукопожатие
 // у живого соединения укладывается в сотни миллисекунд.
 const discordNoReply = 5 * time.Second
-
-// discordStallReport — куда прокси сообщает о соединении, застрявшем в начале:
-// перехват засчитывает срыв текущей стратегии узла. Задаётся после сборки
-// провайдера стратегий.
-var discordStallReport atomic.Pointer[func(host string)]
-
-// newDiscordStallReport засчитывает срыв стратегии, действующей сейчас для
-// узла. Срывы по одному узлу чаще раза в 2 секунды сливаются в один: клиент
-// открывает соединения пачкой, и пачка не должна прокрутить всю ротацию.
-func newDiscordStallReport(provider proxy.StrategyProvider, reporter interface {
-	ReportFailure(sni string, failed core.StrategyID)
-}) func(host string) {
-	var mu sync.Mutex
-	last := map[string]time.Time{}
-	return func(host string) {
-		now := time.Now()
-		mu.Lock()
-		recent := now.Sub(last[host]) < 2*time.Second
-		if !recent {
-			last[host] = now
-		}
-		mu.Unlock()
-		if recent {
-			return
-		}
-		sel := provider.Select(proxy.ConnMeta{Host: host, SNI: host, Port: 443, IsClientHello: true})
-		if sel.Strategy != nil {
-			reporter.ReportFailure(host, sel.ID)
-		}
-	}
-}
 
 func (p *discordDirectProxy) Close() {
 	p.once.Do(func() {
@@ -302,7 +265,7 @@ func startDiscordSelfCheck(ctx context.Context, route netbind.Route, logger *slo
 			if !downloaded {
 				logger.Warn("самопроверка Discord: контроль сети Cloudflare", "маршрут", path.name, "итог", discordControlCheck(ctx, path.dial))
 			}
-			discordUpdateSelfCheck(ctx, path.name, path.dial, !route.Tunnel, downloaded, logger)
+			discordUpdateSelfCheck(ctx, path.name, path.dial, logger)
 		}
 		if !route.Tunnel {
 			return
@@ -545,84 +508,10 @@ func discordUpdateURL(body []byte) (string, error) {
 	return selected, nil
 }
 
-// discordAdoptStrategy переносит действующую стратегию одной группы на
-// другую; задаётся вместе с discordStallReport.
-var discordAdoptStrategy atomic.Pointer[func(from, to string) (core.StrategyID, bool)]
-
-// discordUpdateSelfCheck повторяет шаги модуля обновления Discord: манифест с
-// updates.discord.com и начало пакета. При adapt срыв засчитывается стратегии
-// узла и проверка идёт заново на следующей; webProven — большая загрузка с
-// discord.com только что прошла, и её стратегия пробуется первой.
-func discordUpdateSelfCheck(ctx context.Context, route string, dial netbind.DialContextFunc, adapt, webProven bool, logger *slog.Logger) {
-	retry := adapt && waitForDiscordStallReport(ctx)
-	if ctx.Err() != nil {
-		return
-	}
-	attempts := 1
-	if retry {
-		attempts = 10
-	}
-	for attempt := 1; attempt <= attempts; attempt++ {
-		result, host, ok := discordUpdateCheckAttempt(ctx, dial)
-		if ctx.Err() != nil {
-			return
-		}
-		logger.Info("самопроверка Discord: обновление",
-			"маршрут", route, "итог", result, "попытка", attempt)
-		if ok || !retry || attempt == attempts {
-			return
-		}
-		adopted := false
-		if attempt == 1 && webProven {
-			group := "discord_updates"
-			if host != "updates.discord.com" {
-				group = "discord_cdn"
-			}
-			if adopt := discordAdoptStrategy.Load(); adopt != nil {
-				var id core.StrategyID
-				if id, adopted = (*adopt)("discord_web", group); adopted {
-					logger.Info("самопроверка Discord: обновлению назначена стратегия, на которой прошла загрузка с discord.com", "группа", group, "strategy", id)
-				}
-			}
-		}
-		if report := discordStallReport.Load(); !adopted && report != nil && *report != nil {
-			(*report)(host)
-		}
-		timer := time.NewTimer(3 * time.Second)
-		select {
-		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
-			return
-		case <-timer.C:
-		}
-	}
-}
-
-func waitForDiscordStallReport(ctx context.Context) bool {
-	hasReporter := func() bool {
-		report := discordStallReport.Load()
-		return report != nil && *report != nil
-	}
-	if hasReporter() {
-		return true
-	}
-	timeout := time.NewTimer(10 * time.Second)
-	defer timeout.Stop()
-	ticker := time.NewTicker(200 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-timeout.C:
-			return hasReporter()
-		case <-ticker.C:
-			if hasReporter() {
-				return true
-			}
-		}
+func discordUpdateSelfCheck(ctx context.Context, route string, dial netbind.DialContextFunc, logger *slog.Logger) {
+	result, _, _ := discordUpdateCheckAttempt(ctx, dial)
+	if ctx.Err() == nil {
+		logger.Info("самопроверка Discord: обновление", "маршрут", route, "итог", result)
 	}
 }
 

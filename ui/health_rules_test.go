@@ -11,6 +11,23 @@ import (
 	"github.com/fitting-1c/evasion-ui/internal/netcheck"
 )
 
+func TestHealthCheckBlockedHTTPStatuses(t *testing.T) {
+	for _, tc := range []struct {
+		code    string
+		status  int
+		blocked bool
+	}{
+		{"http_403", 0, true}, {"http_451", 0, true},
+		{"https_error", 403, true}, {"https_error", 451, true},
+		{"http_404", 404, false}, {"http_429", 429, false},
+	} {
+		r := netcheck.Result{Status: "fail", Steps: []netcheck.Step{{ID: "https", Code: tc.code, HTTPStatus: tc.status}}}
+		if failed := healthCheckFailed(r) != ""; failed != tc.blocked {
+			t.Errorf("HTTP %s / %d: failure=%v", tc.code, tc.status, failed)
+		}
+	}
+}
+
 func TestHealthTrackerNeedsPersistentFailure(t *testing.T) {
 	var tr healthTracker
 	t0 := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)

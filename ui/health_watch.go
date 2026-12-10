@@ -56,8 +56,16 @@ func (a *App) watchHealth(ctx context.Context) {
 		}
 		next = now.Add(healthInterval)
 
+		if a.youTubeHealth().Phase == "mobile_allowlist" {
+			tracker.reset()
+			continue
+		}
 		sample := a.healthSample(ctx, &lastTG)
 		if ctx.Err() != nil || a.engine.snapshot().Phase != phaseRunning {
+			continue
+		}
+		if a.youTubeHealth().Phase == "mobile_allowlist" {
+			tracker.reset()
 			continue
 		}
 		live := liveCounts(dataDir())
@@ -139,8 +147,6 @@ func (a *App) healthSample(ctx context.Context, lastTG **telegramCounters) healt
 	return s
 }
 
-// healthCheckFailed возвращает, что не прошло, или "" — сервис работает.
-// Ответ сервера с кодом HTTP (429, 403…) — это работающая сеть, не сбой обхода.
 // healthCheck проверяет сервис. Шлюз событий Discord — тем же путём, что
 // Discord.exe: через локальный прокси, который уводит недоступный напрямую
 // узел в WARP, так что прямой путь о работе клиента не говорит.
@@ -164,11 +170,12 @@ func clientRouteCheck(ctx context.Context, ep netcheck.Endpoint, route func(cont
 }
 
 func healthCheckFailed(r netcheck.Result) string {
-	if r.Status != "fail" || len(r.Steps) == 0 {
+	if len(r.Steps) == 0 || r.Route == netcheck.RouteUnknown {
 		return ""
 	}
 	last := r.Steps[len(r.Steps)-1]
-	if r.Route == netcheck.RouteUnknown || strings.HasPrefix(last.Code, "http_") {
+	blocked := last.HTTPStatus == 403 || last.HTTPStatus == 451 || last.Code == "http_403" || last.Code == "http_451"
+	if !blocked && (r.Status != "fail" || strings.HasPrefix(last.Code, "http_")) {
 		return ""
 	}
 	detail := strings.ToUpper(last.ID) + ": " + last.Code + " — " + last.Detail

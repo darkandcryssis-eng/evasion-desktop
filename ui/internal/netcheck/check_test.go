@@ -9,10 +9,42 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"testing"
 
 	"github.com/gorilla/websocket"
 )
+
+func TestTransferStageSeparatesBodyFromHTTPResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		declared, sent int
+		last           string
+	}{
+		{"sustained", 32, 32, "transfer_ok"},
+		{"empty", 0, 0, "https_ok"},
+		{"interrupted", 32, 4, "transfer_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Length", strconv.Itoa(tc.declared))
+				_, _ = w.Write(make([]byte, tc.sent))
+			}))
+			defer server.Close()
+			roots := x509.NewCertPool()
+			roots.AddCert(server.Certificate())
+			network := defaultProbeNetwork()
+			network.dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+			}
+			network.tlsConfig.RootCAs = roots
+			result := check(t.Context(), Endpoint{ID: "test", Host: "127.0.0.1", Path: "/", TransferBytes: 16}, network)
+			if len(result.Steps) < 4 || result.Steps[3].Stage != "http" || result.Steps[len(result.Steps)-1].Code != tc.last {
+				t.Fatalf("unexpected stages: %+v", result)
+			}
+		})
+	}
+}
 
 func TestEndpointStagesWithLocalTLS(t *testing.T) {
 	for _, tt := range []struct {

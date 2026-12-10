@@ -57,6 +57,33 @@ var helloPayload = []byte{
 	0xee, 0xff, 0x00, 0x11, 0x22,
 }
 
+type probeSocket struct {
+	net.Conn
+	local, remote *net.TCPAddr
+}
+
+func (c probeSocket) LocalAddr() net.Addr  { return c.local }
+func (c probeSocket) RemoteAddr() net.Addr { return c.remote }
+
+func TestWatchProbeOnlyCreditsTheMatchingConnection(t *testing.T) {
+	pkt := packetV4(t, helloPayload, core.DirectionOutbound)
+	e := &Engine{}
+	watch := func(port int) func() core.StrategyID {
+		return e.WatchProbe(probeSocket{
+			local:  &net.TCPAddr{IP: net.ParseIP("10.0.0.1"), Port: port},
+			remote: &net.TCPAddr{IP: net.ParseIP("93.184.216.34"), Port: 443},
+		})
+	}
+	other := watch(50001)
+	matching := watch(50000)
+	if !e.recordProbeApplication(pkt, 50000, "actual") || matching() != "actual" || other() != "" {
+		t.Fatal("application did not match the exact connection")
+	}
+	if e.recordProbeApplication(pkt, 50000, "actual") {
+		t.Fatal("completed probe still registered")
+	}
+}
+
 // testDetector распознаёт ClientHello по первому байту 0x16 — без tlsparse,
 // чтобы проверять логику цикла, а не разбор TLS.
 func testDetector(payload []byte) ([]byte, bool, bool) {

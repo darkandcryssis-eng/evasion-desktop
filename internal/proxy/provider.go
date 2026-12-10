@@ -205,6 +205,7 @@ type rotationState struct {
 	fallbackFailures      map[string]fallbackFailureState
 	onExhausted           func(string)
 	onAdvance             func(group, sni string, from, to core.StrategyID)
+	suspended             func() bool
 	now                   func() time.Time
 	// scores — счёт удач и срывов стратегий по группам; по нему ротация
 	// выбирает, куда уходить после срыва, и когда срыв можно переждать.
@@ -291,6 +292,7 @@ const (
 type groupRuleResolved struct {
 	matcher  HostMatcher
 	sels     *atomic.Pointer[[]Selection]
+	defaults *[]Selection
 	name     string
 	stateKey string
 }
@@ -350,6 +352,7 @@ func NewMultiGroupProvider(rules []GroupRule, fallbackStrategy *strategy.Strateg
 		out.rules = append(out.rules, groupRuleResolved{
 			matcher:  r.Matcher,
 			sels:     list,
+			defaults: &sels,
 			name:     r.Name,
 			stateKey: ruleStateKey(r.Name, len(out.rules)),
 		})
@@ -411,6 +414,12 @@ func (p MultiGroupProvider) ReportFailure(sni string, failed core.StrategyID) {
 	if p.rotation == nil || sni == "" || failed == "" {
 		return
 	}
+	p.rotation.mu.Lock()
+	suspended := p.rotation.suspended
+	p.rotation.mu.Unlock()
+	if suspended != nil && suspended() {
+		return
+	}
 	for _, r := range p.rules {
 		if !r.matcher.Matches("", sni) {
 			continue
@@ -446,6 +455,7 @@ func (p MultiGroupProvider) ReportFailure(sni string, failed core.StrategyID) {
 			}
 		}
 		p.rotation.active[r.stateKey] = next
+		nextID := r.list()[next].ID
 		advanceHook := p.rotation.onAdvance
 		advances := p.rotation.advances[r.stateKey]
 		cutoff := now.Add(-exhaustionWindow)
@@ -463,7 +473,7 @@ func (p MultiGroupProvider) ReportFailure(sni string, failed core.StrategyID) {
 		}
 		p.rotation.mu.Unlock()
 		if advanceHook != nil {
-			advanceHook(r.name, sni, failed, r.list()[next].ID)
+			advanceHook(r.name, sni, failed, nextID)
 		}
 		if exhaustedHook != nil {
 			exhaustedHook(r.name)
@@ -476,6 +486,30 @@ func (p MultiGroupProvider) ReportFailure(sni string, failed core.StrategyID) {
 		return
 	}
 	p.recordFallbackFailure(sni)
+}
+
+func (p MultiGroupProvider) SuspendRotationWhen(suspended func() bool) {
+	if p.rotation != nil {
+		p.rotation.mu.Lock()
+		defer p.rotation.mu.Unlock()
+		p.rotation.suspended = suspended
+	}
+}
+
+func (p MultiGroupProvider) ResetNetwork() {
+	if p.rotation != nil {
+		p.rotation.mu.Lock()
+		defer p.rotation.mu.Unlock()
+		clear(p.rotation.active)
+		clear(p.rotation.scores)
+		clear(p.rotation.advances)
+		clear(p.rotation.exhausted)
+		clear(p.rotation.fallbackFailures)
+		clear(p.rotation.overrides)
+		for _, r := range p.rules {
+			r.sels.Store(r.defaults)
+		}
+	}
 }
 
 func (p MultiGroupProvider) fallbackBypassed(sni string) bool {

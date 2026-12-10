@@ -170,6 +170,8 @@ type Engine struct {
 	block                 Blocklist
 	failureMu             sync.Mutex
 	recentDesync          map[desyncKey]desyncRecord
+	probeMu               sync.Mutex
+	probeApplications     map[desyncKey]*core.StrategyID
 	lastDesyncPrune       time.Time
 	passiveLogMu          sync.Mutex
 	lastPassiveLogs       map[string]time.Time
@@ -1083,9 +1085,10 @@ func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []
 		conn.SetSegmentTailAligned(true)
 	}
 
-	execute := func(execCtx context.Context) (error, bool) {
+	execute := func(execCtx context.Context) (error, bool, core.StrategyID) {
 		execErr := e.exec.Execute(execCtx, sel.Strategy, conn)
 		finalConn := conn
+		appliedID := sel.ID
 		if execErr != nil && e.shortHelloFallback && !conn.Sent() && errors.Is(execErr, desync.ErrCutUnavailable) &&
 			strategy.RequiredCapabilities(sel.Strategy).Has(core.CapTCPOverlap) {
 			// ClientHello не длиннее cover'а (клиент без постквантового обмена:
@@ -1094,15 +1097,16 @@ func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []
 			var buildErr error
 			finalConn, buildErr = packetexec.NewConnAt(sink, input, tmpl, baseSeq)
 			if buildErr != nil {
-				return buildErr, false
+				return buildErr, false, ""
 			}
 			finalConn.SetSegmentLimit(segmentLimit)
 			execErr = e.exec.Execute(execCtx, shortHelloFallback, finalConn)
+			appliedID = shortHelloFallbackID
 		}
-		return execErr, finalConn.Sent()
+		return execErr, finalConn.Sent(), appliedID
 	}
 
-	finish := func(execErr error, sent bool) bool {
+	finish := func(execErr error, sent bool, appliedID core.StrategyID) bool {
 		if execErr != nil {
 			if sent {
 				// Часть пакетов уже ушла: поток необратимо начат, пропускать
@@ -1125,18 +1129,27 @@ func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []
 			return true
 		}
 
-		if e.obs != nil {
-			e.obs.OnStrategyApplied(flowID, sni, sel.ID)
+		if !sent {
+			return true
 		}
-		e.rememberDesync(tmpl, sni, sel.ID, localPort)
-		e.log.Debug("стратегия применена", "sni", sni, "strategy", sel.ID)
+		if e.obs != nil {
+			e.obs.OnStrategyApplied(flowID, sni, appliedID)
+		}
+		probeID := appliedID
+		if appliedID != sel.ID {
+			probeID = ""
+		}
+		if !e.recordProbeApplication(tmpl, localPort, probeID) {
+			e.rememberDesync(tmpl, sni, appliedID, localPort)
+		}
+		e.log.Debug("стратегия применена", "sni", sni, "strategy", appliedID)
 		return false
 	}
 
 	if delayPlan && e.async.start(flowID, func(execCtx context.Context) func() {
-		execErr, sent := execute(execCtx)
+		execErr, sent, appliedID := execute(execCtx)
 		return func() {
-			if finish(execErr, sent) {
+			if finish(execErr, sent, appliedID) {
 				fallback()
 			}
 		}
@@ -1144,8 +1157,8 @@ func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []
 		return false
 	}
 
-	err, sent := execute(ctx)
-	return finish(err, sent)
+	err, sent, appliedID := execute(ctx)
+	return finish(err, sent, appliedID)
 }
 
 func (e *Engine) rememberDesync(tmpl capture.Packet, sni string, strategyID core.StrategyID, localPort uint16) {
@@ -1358,12 +1371,16 @@ var rawPassthrough = &strategy.Strategy{}
 
 // shortHelloFallback — замена tcp_overlap для ClientHello, который не длиннее
 // cover'а: разрез внутри имени, части в обратном порядке.
-var shortHelloFallback = func() *strategy.Strategy {
+var shortHelloFallback, shortHelloFallbackID = func() (*strategy.Strategy, core.StrategyID) {
 	s, err := strategy.Unmarshal([]byte(`{"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"fragment","params":{"proto":"tcp","at":"inside_sni","order":"reverse"},"left":{"kind":"send"},"right":{"kind":"send"}}}]}`), strategy.DefaultLimits())
 	if err != nil {
 		panic(err)
 	}
-	return s
+	id, err := strategy.ComputeID(s)
+	if err != nil {
+		panic(err)
+	}
+	return s, id
 }()
 
 const (

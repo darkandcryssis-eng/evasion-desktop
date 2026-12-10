@@ -9,6 +9,37 @@ import (
 	"time"
 )
 
+func TestMobileAllowlistStatusRequiresFreshEngineSample(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, "state", "mobile-allowlist.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		at     time.Time
+		pid    int
+		active bool
+		want   string
+	}{
+		{now, 10, true, "mobile_allowlist"},
+		{now, 10, false, "waiting"},
+		{now.Add(-2 * time.Minute), 10, true, "waiting"},
+		{now, 20, true, "waiting"},
+	} {
+		b, err := json.Marshal(map[string]any{"pid": tc.pid, "at": tc.at, "active": tc.active})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, b, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if v := readYouTubeHealth(base, 10, true, now); v.Phase != tc.want {
+			t.Fatalf("phase=%s, want %s", v.Phase, tc.want)
+		}
+	}
+}
+
 func TestYouTubeHealthRequiresCurrentPIDAndFreshState(t *testing.T) {
 	base := t.TempDir()
 	os.Mkdir(filepath.Join(base, "state"), 0700)

@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"sort"
@@ -31,12 +30,14 @@ import (
 )
 
 type youtubeCheck struct {
-	Target string `json:"target"`
-	Stage  string `json:"stage"`
-	OK     bool   `json:"ok"`
-	Code   int    `json:"code"`
-	MS     int64  `json:"ms"`
-	DNS    string `json:"dns,omitempty"`
+	Target  string      `json:"target"`
+	Stage   string      `json:"stage"`
+	OK      bool        `json:"ok"`
+	Code    int         `json:"code"`
+	MS      int64       `json:"ms"`
+	DNS     string      `json:"dns,omitempty"`
+	Outcome string      `json:"outcome,omitempty"`
+	Reason  core.Reason `json:"reason,omitempty"`
 }
 type youtubeHealth struct {
 	CheckedAt time.Time `json:"checkedAt"`
@@ -110,11 +111,12 @@ const youtubeFlakyQuietFor = 45 * time.Second
 var youtubeProbeTLS func(*tls.Config)
 
 type youtubeMux struct {
-	dial   func(context.Context, string, string) (net.Conn, error)
-	mu     sync.Mutex
-	base   proxy.StrategyProvider
-	scope  *config.DomainSet
-	active string
+	dial       func(context.Context, string, string) (net.Conn, error)
+	watchProbe probeWatcher
+	mu         sync.Mutex
+	base       proxy.StrategyProvider
+	scope      *config.DomainSet
+	active     string
 	// image — отдельный профиль для узлов превью (ytimg.com); пусто — как у
 	// остального YouTube. Нужен там, где сайт и видео идут, а картинки нет.
 	image       string
@@ -355,11 +357,24 @@ func (p *youtubeMux) lease(c net.Conn, name string) net.Conn {
 
 // Each probe registers its connected socket before net/http sends ClientHello.
 // Candidate selection is limited to that exact endpoint; user flows keep active.
-func (p *youtubeMux) probe(ctx context.Context, name, target, url string, short bool) youtubeCheck {
-	r := youtubeCheck{Target: target, Stage: "tcp"}
-	var traceMu sync.Mutex
-	phase := "tcp"
-	stage := func(s string) { traceMu.Lock(); phase = s; traceMu.Unlock() }
+func (p *youtubeMux) probe(parent context.Context, name, target, url string, short bool) (r youtubeCheck) {
+	r = youtubeCheck{Target: target, Stage: "tcp"}
+	probe := liveProbe{stage: "tcp", watch: p.watchProbe}
+	if name == youtubeTunnelLease {
+		probe.watch = nil
+	}
+	start := time.Now()
+	var probeErr error
+	defer func() {
+		_, applied := probe.finish()
+		if r.Outcome != "" {
+			return
+		}
+		outcome, reason := liveProbeOutcome(parent, r.Stage, probeErr, probe.watch == nil || applied != "", r.OK)
+		r.Outcome, r.Reason = outcome.String(), reason
+		r.OK = outcome == core.OutcomeOK
+		r.MS = time.Since(start).Milliseconds()
+	}()
 	tc := &tls.Config{MinVersion: tls.VersionTLS12}
 	if short {
 		tc.CurvePreferences = []tls.CurveID{tls.X25519}
@@ -376,28 +391,15 @@ func (p *youtubeMux) probe(ctx context.Context, name, target, url string, short 
 		if e != nil {
 			return nil, e
 		}
+		probe.connected(c)
 		return p.lease(c, name), nil
 	}}
 	defer tr.CloseIdleConnections()
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
-	trace := &httptrace.ClientTrace{
-		DNSStart: func(httptrace.DNSStartInfo) { stage("dns") },
-		DNSDone: func(d httptrace.DNSDoneInfo) {
-			if d.Err == nil {
-				stage("tcp")
-			}
-		},
-		ConnectStart:      func(string, string) { stage("tcp") },
-		TLSHandshakeStart: func() { stage("tls") },
-		TLSHandshakeDone: func(_ tls.ConnectionState, e error) {
-			if e == nil {
-				stage("http")
-			}
-		},
-	}
-	req, e := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), "GET", url, nil)
+	req, e := http.NewRequestWithContext(probe.trace(ctx), "GET", url, nil)
 	if e != nil {
+		r.Outcome, r.Reason = core.OutcomeInconclusive.String(), core.ReasonLocalError
 		return r
 	}
 	req.Header.Set("User-Agent", "Evasion-Connection-Check/2")
@@ -405,12 +407,12 @@ func (p *youtubeMux) probe(ctx context.Context, name, target, url string, short 
 	if target == "site" || target == "image" {
 		req.Header.Set("Accept-Encoding", "identity")
 	}
-	start := time.Now()
 	response, e := (&http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
 	if e != nil {
-		traceMu.Lock()
-		r.Stage = phase
-		traceMu.Unlock()
+		probeErr = e
+		probe.mu.Lock()
+		r.Stage = probe.stage
+		probe.mu.Unlock()
 		if dns, ok := errors.AsType[*net.DNSError](e); ok {
 			r.Stage = "dns"
 			switch {
@@ -424,7 +426,6 @@ func (p *youtubeMux) probe(ctx context.Context, name, target, url string, short 
 		} else if r.Stage == "dns" && errors.Is(e, context.DeadlineExceeded) {
 			r.DNS = "timeout"
 		}
-		r.MS = time.Since(start).Milliseconds()
 		return r
 	}
 	defer response.Body.Close()
@@ -433,25 +434,30 @@ func (p *youtubeMux) probe(ctx context.Context, name, target, url string, short 
 	switch target {
 	case "site":
 		if r.Code == http.StatusOK {
-			n, _ := io.Copy(io.Discard, io.LimitReader(response.Body, youtubePageBytes))
+			r.Stage = "transfer"
+			n, err := io.Copy(io.Discard, io.LimitReader(response.Body, youtubePageBytes))
+			probeErr = err
 			r.OK = n >= youtubePageBytes
 		}
 	case "image":
 		if r.Code == http.StatusOK {
+			r.Stage = "transfer"
 			minBytes := int64(youtubePageBytes)
 			if url == youtubeImageFallbackURL {
 				minBytes = youtubeImageFallbackMinBytes
 			}
 			var magic [2]byte
 			if _, err := io.ReadFull(response.Body, magic[:]); err == nil && magic == [2]byte{0xff, 0xd8} {
-				n, _ := io.Copy(io.Discard, io.LimitReader(response.Body, minBytes-int64(len(magic))))
+				n, err := io.Copy(io.Discard, io.LimitReader(response.Body, minBytes-int64(len(magic))))
+				probeErr = err
 				r.OK = n+int64(len(magic)) >= minBytes
+			} else {
+				probeErr = err
 			}
 		}
 	case "media_transport":
 		r.OK = r.Code == http.StatusNoContent || r.Code == http.StatusNotFound
 	}
-	r.MS = time.Since(start).Milliseconds()
 	return r
 }
 
@@ -507,6 +513,18 @@ func youtubeOnlyDNSFailures(checks []youtubeCheck) bool {
 	return failed
 }
 
+func youtubeOutcome(checks []youtubeCheck) core.Outcome {
+	if youtubeHealthy(checks) {
+		return core.OutcomeOK
+	}
+	for _, check := range checks {
+		if !check.OK && check.Outcome != core.OutcomeInconclusive.String() && check.Stage != "dns" {
+			return core.OutcomeFail
+		}
+	}
+	return core.OutcomeInconclusive
+}
+
 type youtubeRecovery struct {
 	// imagePin закрепляет узел превью за рабочим адресом, когда превью не
 	// идут ни на одном профиле; nil — не используется.
@@ -517,6 +535,7 @@ type youtubeRecovery struct {
 	directGood      int
 	nextShort       bool
 	consecutive     int
+	dnsFailures     int
 	failureByShape  [2]int
 	checkedShape    [2]bool
 	p               *youtubeMux
@@ -528,6 +547,7 @@ type youtubeRecovery struct {
 	tunnelActive    func() bool
 	routeName       string // как называется запасной путь в состоянии: "vpn" или "warp"
 	control         func(context.Context) bool
+	allowlist       func() bool
 	identity        func() string
 	publish         func(youtubeHealth)
 	store           func(id, profile, media string)
@@ -544,13 +564,14 @@ type youtubeRecovery struct {
 	// (провайдер не отдаёт адреса). true — подмена DNS включена, стоит
 	// перепроверить сразу.
 	onDNSBlocked func() bool
+	resetDNS     func()
 	// flakyUntil — профили, признанные ненадёжными по живому трафику.
 	flakyUntil      map[string]time.Time
 	mediaStallUntil map[string]time.Time
 }
 
 // Verify both handshake shapes concurrently, retaining full probe timeouts.
-func (a *youtubeRecovery) verify(ctx context.Context, name string) ([]youtubeCheck, bool) {
+func (a *youtubeRecovery) verify(ctx context.Context, name string) ([]youtubeCheck, core.Outcome) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type result struct {
@@ -562,18 +583,23 @@ func (a *youtubeRecovery) verify(ctx context.Context, name string) ([]youtubeChe
 		go func(short bool) { results <- result{short, a.measure(ctx, name, short)} }(short)
 	}
 	var checks []youtubeCheck
-	ok := true
+	outcome := core.OutcomeOK
 	for range 2 {
 		r := <-results
-		if !youtubeHealthy(r.checks) {
-			ok = false
+		switch youtubeOutcome(r.checks) {
+		case core.OutcomeFail:
+			outcome = core.OutcomeFail
 			cancel()
+		case core.OutcomeInconclusive:
+			if outcome == core.OutcomeOK {
+				outcome = core.OutcomeInconclusive
+			}
 		}
 		if !r.short {
 			checks = r.checks
 		}
 	}
-	return checks, ok && ctx.Err() == nil
+	return checks, outcome
 }
 
 func (a *youtubeRecovery) candidates(ctx context.Context, old string) <-chan string {
@@ -604,10 +630,10 @@ func (a *youtubeRecovery) candidates(ctx context.Context, old string) <-chan str
 		go func() {
 			defer wg.Done()
 			for name := range jobs {
-				if ctx.Err() != nil {
+				if ctx.Err() != nil || a.allowlist != nil && a.allowlist() {
 					return
 				}
-				if _, ok := a.verify(ctx, name); ok {
+				if _, outcome := a.verify(ctx, name); outcome == core.OutcomeOK {
 					select {
 					case results <- name:
 					case <-ctx.Done():
@@ -647,6 +673,9 @@ func (a *youtubeRecovery) scanImage(ctx context.Context) string {
 	}
 	order := append([]string{"split-sld", "split", "split-forward", "fake-sld", "multisplit", "fake-multisplit", "fake-disorder", "fake-forward", "fake-split", "overlap", "fake-overlap"}, youtubetune.ImageProfiles...)
 	for _, name := range order {
+		if a.allowlist != nil && a.allowlist() {
+			return ""
+		}
 		if name == skip {
 			continue
 		}
@@ -681,9 +710,19 @@ func (a *youtubeRecovery) resetNetwork(id string, clearMedia bool) {
 	}
 	a.network = id
 	a.warm = a.load(id)
+	a.setFallback(false)
+	a.flakyUntil, a.mediaStallUntil = nil, nil
+	a.nextShort = false
+	a.dnsFailures = 0
+	a.state.HealthyAt = time.Time{}
+	if clearMedia && a.resetDNS != nil {
+		a.resetDNS()
+	}
 	a.p.mu.Lock()
 	defer a.p.mu.Unlock()
 	a.p.image = ""
+	a.p.liveHellos, a.p.liveRetx, a.p.flakyStreak = 0, 0, 0
+	a.p.liveSince = time.Time{}
 	a.p.active = a.warm
 	if a.p.active == "" {
 		a.p.active = "current"
@@ -764,6 +803,16 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 	}
 	a.state.MediaObserved = observed
 	a.state.Profile = a.p.current()
+	if a.allowlist != nil && a.allowlist() {
+		a.state.Phase = "mobile_allowlist"
+		a.state.Checks = nil
+		a.state.CheckedAt = time.Time{}
+		a.consecutive, a.dnsFailures, a.state.Failures = 0, 0, 0
+		a.failureByShape, a.checkedShape = [2]int{}, [2]bool{}
+		a.lastScan = time.Time{}
+		a.emit()
+		return youtubeRetryDelay
+	}
 	if a.paused != nil && a.paused() {
 		a.state.Phase = "network_down"
 		a.state.Checks = nil
@@ -799,6 +848,9 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 	if latest, _ := a.p.mediaHost(); latest != media {
 		return 0
 	}
+	if a.allowlist != nil && a.allowlist() {
+		return 0
+	}
 	if tunnelResult != nil {
 		a.tunnelChecks = tunnelChecks
 		a.tunnelCheckedAt = time.Now().UTC()
@@ -806,6 +858,31 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 	a.nextShort = !a.nextShort
 	a.state.Checks = checks
 	a.state.CheckedAt = time.Now().UTC()
+	if youtubeOutcome(checks) == core.OutcomeInconclusive {
+		a.state.Phase = "inconclusive"
+		if youtubeOnlyDNSFailures(checks) {
+			a.dnsFailures++
+			a.state.Phase = "dns_error"
+			if a.dnsFailures < 2 {
+				a.emit()
+				return youtubeRetryDelay
+			}
+		} else {
+			a.dnsFailures = 0
+		}
+		if a.control != nil && !a.control(ctx) {
+			a.state.Phase = "network_down"
+		} else {
+			a.enableFallback(ctx, id, media, a.nextShort)
+			if a.state.Phase == "dns_error" && a.onDNSBlocked != nil && a.onDNSBlocked() {
+				a.emit()
+				return 3 * time.Second
+			}
+		}
+		a.emit()
+		return 30 * time.Second
+	}
+	a.dnsFailures = 0
 	a.checkedShape[shape] = true
 	hellos, retx, flaky := a.p.flaky()
 	name := a.state.Profile
@@ -895,15 +972,6 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 	if ctx.Err() != nil || a.identity() != id {
 		return 0
 	}
-	if youtubeOnlyDNSFailures(checks) {
-		// A different TLS profile cannot change name resolution.
-		a.state.Phase = "dns_error"
-		a.emit()
-		if a.onDNSBlocked != nil && a.onDNSBlocked() {
-			return 3 * time.Second // DoH отвечает за секунду-две, кэш DNS уже сброшен
-		}
-		return 30 * time.Second
-	}
 	if !a.lastScan.IsZero() && time.Since(a.lastScan) < 2*time.Minute {
 		a.state.Phase = "unavailable"
 		a.emit()
@@ -958,7 +1026,7 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		}
 	}()
 	for name := range candidates {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || a.allowlist != nil && a.allowlist() {
 			return 0
 		}
 		if latest, _ := a.p.mediaHost(); latest != media {
@@ -970,21 +1038,29 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		// Check the committed production selector too; rollback on any regression.
 		a.p.set(name)
 		var verified []youtubeCheck
+		outcome := core.OutcomeInconclusive
 		passes := 0
 		for passes < youtubeScanPasses {
-			checks, ok := a.verify(ctx, "active")
-			if ctx.Err() != nil || !ok {
+			var checks []youtubeCheck
+			checks, outcome = a.verify(ctx, "active")
+			if ctx.Err() != nil || outcome != core.OutcomeOK {
 				break
 			}
 			verified = checks
 			passes++
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || a.allowlist != nil && a.allowlist() {
 			a.p.set(old)
 			return 0
 		}
 		if passes < youtubeScanPasses {
 			a.p.set(old)
+			if outcome == core.OutcomeInconclusive {
+				a.lastScan = time.Time{}
+				a.state.Phase = "inconclusive"
+				a.emit()
+				return youtubeRetryDelay
+			}
 			a.state.Rollbacks++
 			continue
 		}
@@ -1049,7 +1125,7 @@ func (a *youtubeRecovery) emit() {
 	a.state.PID = enginePID()
 	a.state.At = time.Now().UTC()
 	state := a.state
-	if usingFallback && a.tunnelMeasure != nil && !a.tunnelCheckedAt.IsZero() && state.Phase != "stopped" && state.Phase != "network_down" {
+	if usingFallback && a.tunnelMeasure != nil && !a.tunnelCheckedAt.IsZero() && state.Phase != "stopped" && state.Phase != "network_down" && state.Phase != "mobile_allowlist" {
 		state.Checks = a.tunnelChecks
 		state.CheckedAt = a.tunnelCheckedAt
 		if youtubeHealthy(state.Checks) {
