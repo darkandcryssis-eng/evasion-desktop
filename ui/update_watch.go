@@ -22,7 +22,10 @@ const (
 	updateVerificationTimeout = 60 * time.Second
 )
 
-var errUpdateUnconfirmed = errors.New("не удалось подтвердить запуск новой версии; предыдущая копия сохранена")
+var (
+	errUpdateUnconfirmed       = errors.New("не удалось подтвердить запуск новой версии; предыдущая копия сохранена")
+	errUpdateExitedBeforeReady = errors.New("новая версия завершилась до проверки готовности движка")
+)
 
 func isUpdateStageName(name string) bool {
 	suffix, prefixed := strings.CutPrefix(name, updateDirPrefix)
@@ -224,6 +227,13 @@ func (a *App) confirmUpdateEngine(ctx context.Context, exe, dir string, resume r
 	}
 }
 
+func (a *App) updateExitError() error {
+	if a.updatePending.Load() {
+		return errUpdateExitedBeforeReady
+	}
+	return nil
+}
+
 func (a *App) runUpdateProbe(ctx context.Context, dir string) bool {
 	a.lifecycle.Lock()
 	if ctx.Err() != nil || a.shuttingDown || a.engine.active() {
@@ -251,7 +261,16 @@ func (a *App) runUpdateProbe(ctx context.Context, dir string) bool {
 		return false
 	}
 	assignEngineJob(cmd)
-	return cmd.Wait() == nil && confirmUpdateProbe(ctx, dir, stdout.Bytes())
+	if cmd.Wait() != nil {
+		return false
+	}
+	a.lifecycle.Lock()
+	defer a.lifecycle.Unlock()
+	if a.shuttingDown || !confirmUpdateProbe(ctx, dir, stdout.Bytes()) {
+		return false
+	}
+	a.updatePending.Store(false)
+	return true
 }
 
 func confirmUpdateProbe(ctx context.Context, dir string, stdout []byte) bool {

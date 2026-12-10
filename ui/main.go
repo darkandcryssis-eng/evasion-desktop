@@ -78,6 +78,9 @@ func main() {
 			OnSecondInstanceLaunch: app.onSecondInstance,
 		},
 	})
+	if err == nil {
+		err = app.updateExitError()
+	}
 	if err != nil {
 		log.Fatal(err)
 	}

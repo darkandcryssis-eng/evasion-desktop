@@ -43,6 +43,7 @@ type App struct {
 	stopHeartbeat   context.CancelFunc
 	shuttingDown    bool
 	updateProbe     bool
+	updatePending   atomic.Bool
 	ctx             context.Context
 	engine          *engineManager
 	games           *engineManager
@@ -74,6 +75,12 @@ func NewApp() *App {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	exe, _ := currentExecutable()
+	dir := ""
+	if exe != "" {
+		dir = updateReadyDir(exe, os.Args[1:], appVersion)
+	}
+	a.updatePending.Store(dir != "")
 	cleanAfterUpdate()
 	a.startReliabilityLog()
 	// Подчистить оставшиеся подпроцессы этой установки Evasion.
@@ -106,13 +113,11 @@ func (a *App) startup(ctx context.Context) {
 	go a.restoreYandexMusic()
 	go a.browserMusic.start()
 	r, resume := parseResume(os.Args[1:])
-	if exe, err := currentExecutable(); err == nil {
-		if dir := updateReadyDir(exe, os.Args[1:], appVersion); dir != "" {
-			var autoCtx context.Context
-			autoCtx, a.cancelAutoStart = context.WithCancel(ctx)
-			go a.confirmUpdateEngine(autoCtx, exe, dir, r)
-			return
-		}
+	if dir != "" {
+		var autoCtx context.Context
+		autoCtx, a.cancelAutoStart = context.WithCancel(ctx)
+		go a.confirmUpdateEngine(autoCtx, exe, dir, r)
+		return
 	}
 	if resume {
 		var autoCtx context.Context

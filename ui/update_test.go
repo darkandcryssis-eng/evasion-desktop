@@ -294,6 +294,23 @@ func TestUpdateMarkerRequiresVerifiedEngineReadiness(t *testing.T) {
 	}
 }
 
+func TestUpdateCandidateExitBeforeReadiness(t *testing.T) {
+	a := NewApp()
+	if err := a.updateExitError(); err != nil {
+		t.Fatalf("normal or forwarded exit: %v", err)
+	}
+	a.updatePending.Store(true)
+	exited := make(chan error, 1)
+	exited <- a.updateExitError()
+	if err := waitForUpdateWindow(t.Context(), t.TempDir(), exited); !errors.Is(err, errUpdateExitedBeforeReady) {
+		t.Fatalf("candidate exit did not request rollback: %v", err)
+	}
+	a.updatePending.Store(false)
+	if err := a.updateExitError(); err != nil {
+		t.Fatalf("verified candidate exit: %v", err)
+	}
+}
+
 func TestUpdateFallbackRestoresAndRelaunchesOldBuild(t *testing.T) {
 	exe := filepath.Join(t.TempDir(), "Evasion.exe")
 	old := exe + ".old"
