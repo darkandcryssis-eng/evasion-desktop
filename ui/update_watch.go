@@ -252,6 +252,7 @@ func (a *App) runUpdateProbe(ctx context.Context, dir string) bool {
 	if err != nil || installPayload(l) != nil || prepareEngine(l) != nil {
 		return false
 	}
+	removeStaleWinDivertService()
 	cmd := exec.CommandContext(ctx, l.Engine, "run", "--update-probe", "--config", l.Config)
 	cmd.Dir = l.Base
 	hideConsole(cmd)
