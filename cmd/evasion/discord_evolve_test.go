@@ -176,7 +176,7 @@ func TestRotationRestoresLearnedDiscordSelectionOnNetworkReturn(t *testing.T) {
 		t.Fatal("learned strategy leaked onto another network")
 	}
 	resetRotationNetwork(provider, store, home, logger, evolver)
-	if evolver.evolved[id] == nil || provider.ActiveStrategies()[evolveReferenceGrp] != id || provider.Scores(evolveReferenceGrp)[id].Rate() != 1 {
+	if evolver.evolved[id] == nil || provider.ActiveStrategies()[evolveReferenceGrp] != id || provider.Scores(evolveReferenceGrp)[id] != (proxy.Score{OK: 1}) {
 		t.Fatal("returning to a known network did not restore its learned strategy, score and selection")
 	}
 }
