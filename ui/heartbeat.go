@@ -62,19 +62,37 @@ func (r *autoReporter) heartbeatLoop(ctx context.Context, interval time.Duration
 	defer ticker.Stop()
 	var id string
 	for ctx.Err() == nil {
-		if id == "" {
-			if saved, err := heartbeatInstallID(r.dir); err == nil {
-				id = saved
-			}
-		}
-		if id != "" {
-			postHeartbeat(ctx, client, endpoint.String(), id)
-		}
+		r.sendHeartbeat(ctx, client, endpoint.String(), &id)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
+	}
+}
+
+func (r *autoReporter) sendHeartbeat(ctx context.Context, client *http.Client, endpoint string, id *string) {
+	r.mu.Lock()
+	if !r.settings.Enabled || ctx.Err() != nil {
+		r.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	r.heartbeatCancel = cancel
+	r.mu.Unlock()
+	defer func() {
+		cancel()
+		r.mu.Lock()
+		r.heartbeatCancel = nil
+		r.mu.Unlock()
+	}()
+	if *id == "" {
+		if saved, err := heartbeatInstallID(r.dir); err == nil {
+			*id = saved
+		}
+	}
+	if *id != "" && ctx.Err() == nil {
+		postHeartbeat(ctx, client, endpoint, *id)
 	}
 }
 

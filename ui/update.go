@@ -527,9 +527,9 @@ func parseResume(args []string) (resumeState, bool) {
 	return resumeState{}, false
 }
 
-func (a *App) resumeAfterUpdate(ctx context.Context, r resumeState) {
-	if r.Engine {
-		a.connectAtLogin(ctx, &r.Options)
+func (a *App) resumeAfterUpdate(ctx, engineCtx context.Context, r resumeState) {
+	if r.Engine && engineCtx.Err() == nil {
+		a.connectAtLogin(engineCtx, &r.Options)
 	}
 	if r.Games && ctx.Err() == nil {
 		if err := a.ApplyGameFilter(r.Options); err != nil {

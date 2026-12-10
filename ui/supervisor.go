@@ -46,7 +46,14 @@ func (a *App) superviseEngine(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		crashedAt, opts, ok := a.engine.crashInfo()
+		a.lifecycle.Lock()
+		if !a.shuttingDown {
+			if cmd := a.engine.takeExpiredStartup(time.Now()); cmd != nil {
+				_ = cmd.Process.Kill()
+			}
+		}
+		a.lifecycle.Unlock()
+		crashedAt, _, ok := a.engine.crashInfo()
 		if !ok {
 			continue
 		}
@@ -61,24 +68,28 @@ func (a *App) superviseEngine(ctx context.Context) {
 		if wait {
 			continue
 		}
-		if !revive {
-			a.engine.giveUp(fmt.Sprintf("Движок падал %d раза за 10 минут — автоподъём приостановлен. Откройте диагностику.", reviveLimit))
-			go a.autoReport(reportKindGaveUp, fmt.Sprintf("движок падал %d раза за 10 минут", reviveLimit), "")
+		a.lifecycle.Lock()
+		current, opts, still := a.engine.crashInfo()
+		if !still || !current.Equal(crashedAt) || a.shuttingDown || a.updateProbe {
+			a.lifecycle.Unlock()
 			continue
 		}
-		a.lifecycle.Lock()
-		if _, _, still := a.engine.crashInfo(); !still || a.shuttingDown {
+		if !revive {
+			a.engine.giveUp(fmt.Sprintf("Движок не запустился или завершился %d раза за 10 минут — автоподъём приостановлен. Откройте диагностику.", reviveLimit))
 			a.lifecycle.Unlock()
+			go a.autoReport(reportKindGaveUp, fmt.Sprintf("движок не запустился или завершился %d раза за 10 минут", reviveLimit), "")
 			continue
 		}
 		history = append(history, time.Now())
 		err := a.startEngineLocked(opts, true)
+		if err == nil {
+			a.engine.noteRevived()
+		} else {
+			a.engine.giveUp("Автоподъём не удался: " + err.Error())
+		}
 		a.lifecycle.Unlock()
 		if err != nil {
-			a.engine.giveUp("Автоподъём не удался: " + err.Error())
 			go a.autoReport(reportKindGaveUp, "автоподъём не удался: "+err.Error(), "")
-			continue
 		}
-		a.engine.noteRevived()
 	}
 }

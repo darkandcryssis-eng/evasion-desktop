@@ -35,8 +35,6 @@ const defaultDiscordTunnelListen = "127.0.0.1:17657"
 // умолчанию занят сторонним VPN: Discord идёт мимо туннеля и под десинк.
 type discordDirectProxy struct {
 	Listen string
-	// Meta — резерв WARP для Instagram, Threads и YouTube (nil, если не поднят).
-	Meta   *metaReserve
 	cancel context.CancelFunc
 	done   chan struct{}
 	once   sync.Once
@@ -77,7 +75,7 @@ func startDiscordDirectProxy(parent context.Context, route netbind.Route, listen
 // Маршрут он не меняет: соединения идут обычным путём под десинк. Нужен он,
 // чтобы журнал показывал, на каком узле застрял клиент, и чтобы соединение без
 // ответа обрывалось сразу — клиент повторяет его уже со следующей стратегией.
-func startDiscordWatchProxy(parent context.Context, listen string, metaDomains, youtubeDomains []string, logger *slog.Logger) (*discordDirectProxy, error) {
+func startDiscordWatchProxy(parent context.Context, listen string, logger *slog.Logger) (*discordDirectProxy, error) {
 	ln, err := net.Listen("tcp4", listen)
 	if err != nil {
 		return nil, fmt.Errorf("не удалось открыть локальный прокси Discord: %w", err)
@@ -87,20 +85,10 @@ func startDiscordWatchProxy(parent context.Context, listen string, metaDomains, 
 	dial := discordproxy.DialContextFunc((&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext)
 	picker := newDiscordAddrPicker(netbind.DialContextFunc(dial), logger)
 	picker.path, picker.pin, picker.unpin = discordAddrPath, pinDiscordAddrBlock, unpinDiscordAddrBlock
-	// Через тот же прокси идут домены Instagram и Threads, которые браузер
-	// приводит сюда по сценарию прокси: их соединения замерзали под обходом.
-	passthrough := dial
-	var meta *metaReserve
-	if len(metaDomains) > 0 || len(youtubeDomains) > 0 {
-		meta = newMetaReserve(ctx, defaultStateDir, metaDomains, dial, windowsPACSettings{}, p.Listen, logger)
-		meta.allowYouTube(youtubeDomains)
-		passthrough = meta.Dial
-		p.Meta = meta
-	}
 	var server *discordproxy.Server
 	picker.onPick = func() { server.Drop(discordAddrHost) }
 	split := newHelloSplit(logger)
-	server = &discordproxy.Server{Dial: picker.dial, Passthrough: passthrough, NoReply: discordNoReply, Logger: logger, StatsFile: discordProxyStatsPath, SplitHello: split.enabled, OnStall: func(host string) {
+	server = &discordproxy.Server{Dial: picker.dial, Passthrough: dial, NoReply: discordNoReply, Logger: logger, StatsFile: discordProxyStatsPath, SplitHello: split.enabled, OnStall: func(host string) {
 		split.stalled(host)
 		if discordAddrHost(host) {
 			picker.recheck()
@@ -112,49 +100,12 @@ func startDiscordWatchProxy(parent context.Context, listen string, metaDomains, 
 	reconnectVoice := func() { server.Drop(isDiscordVoiceHost) }
 	voiceReconnect.Store(&reconnectVoice)
 	context.AfterFunc(ctx, func() { voiceReconnect.CompareAndSwap(&reconnectVoice, nil) })
-	if meta != nil {
-		server.PAC = meta.PAC
-	}
 	picker.restore()
 	pickerDone := make(chan struct{})
 	go func() { picker.run(ctx); close(pickerDone) }()
 	go func() {
 		_ = server.Serve(ctx, ln)
-		if meta != nil {
-			meta.Close()
-		}
 		<-pickerDone
-		close(p.done)
-	}()
-	return p, nil
-}
-
-// startMetaProxy — loopback-прокси только для резерва WARP Instagram, Threads и
-// YouTube, когда прокси Discord не поднят (Discord выключен в списке
-// сервисов). Браузер приводит сюда лишь домены из сценария прокси; узлы
-// Discord он не обслуживает.
-func startMetaProxy(parent context.Context, listen string, metaDomains, youtubeDomains []string, logger *slog.Logger) (*discordDirectProxy, error) {
-	ln, err := net.Listen("tcp4", listen)
-	if err != nil {
-		return nil, fmt.Errorf("не удалось открыть локальный прокси резерва WARP: %w", err)
-	}
-	ctx, cancel := context.WithCancel(parent)
-	p := &discordDirectProxy{Listen: ln.Addr().String(), cancel: cancel, done: make(chan struct{})}
-	direct := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
-	meta := newMetaReserve(ctx, defaultStateDir, metaDomains, direct, windowsPACSettings{}, p.Listen, logger)
-	meta.allowYouTube(youtubeDomains)
-	p.Meta = meta
-	server := &discordproxy.Server{
-		Dial: func(context.Context, string, string) (net.Conn, error) {
-			return nil, errors.New("Discord выключен в списке сервисов")
-		},
-		Passthrough: meta.Dial,
-		PAC:         meta.PAC,
-		Logger:      logger,
-	}
-	go func() {
-		_ = server.Serve(ctx, ln)
-		meta.Close()
 		close(p.done)
 	}()
 	return p, nil

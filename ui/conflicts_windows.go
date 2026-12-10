@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,6 +34,28 @@ func resetWinDivertDrivers(expectedSys string) {
 	resetDriverServices(&r, true, expectedSys)
 }
 
+func removeStaleWinDivertService() {
+	m, err := mgr.Connect()
+	if err != nil {
+		return
+	}
+	defer m.Disconnect()
+	const name = "WinDivert"
+	s, err := m.OpenService(name)
+	if err != nil {
+		return
+	}
+	defer s.Close()
+	path, disabled := driverRegistration(name)
+	exists := func(p string) bool {
+		_, err := os.Stat(p)
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	if st, err := s.Query(); err == nil && st.State == svc.Stopped && staleDriver(path, disabled, os.Getenv("SystemRoot"), exists) {
+		_ = s.Delete()
+	}
+}
+
 func serviceImagePath(name string) string {
 	k, err := registry.OpenKey(registry.LOCAL_MACHINE, servicesKey+`\`+name, registry.QUERY_VALUE)
 	if err != nil {
@@ -41,6 +64,17 @@ func serviceImagePath(name string) string {
 	defer k.Close()
 	path, _, _ := k.GetStringValue("ImagePath")
 	return path
+}
+
+func driverRegistration(name string) (path string, disabled bool) {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, servicesKey+`\`+name, registry.QUERY_VALUE)
+	if err != nil {
+		return "", false
+	}
+	defer k.Close()
+	path, _, _ = k.GetStringValue("ImagePath")
+	start, _, err := k.GetIntegerValue("Start")
+	return path, err == nil && start == mgr.StartDisabled
 }
 
 func stopConflictServices(r *conflictReport) {
@@ -184,15 +218,8 @@ func resetDriverServices(r *conflictReport, allowMain bool, expectedSys string) 
 		}
 		deleted := false
 		if err == nil && st.State == svc.Stopped {
-			var path string
-			var start uint64
-			var startErr error
-			if k, kerr := registry.OpenKey(registry.LOCAL_MACHINE, servicesKey+`\`+name, registry.QUERY_VALUE); kerr == nil {
-				path, _, _ = k.GetStringValue("ImagePath")
-				start, _, startErr = k.GetIntegerValue("Start")
-				k.Close()
-			}
-			if shouldDeleteDriverService(name, path, expectedSys, startErr == nil && start == 4, systemRoot, exists) {
+			path, disabled := driverRegistration(name)
+			if shouldDeleteDriverService(name, path, expectedSys, disabled, systemRoot, exists) {
 				if s.Delete() == nil {
 					deleted = true
 					r.Stopped = append(r.Stopped, "устаревшая запись драйвера "+name)

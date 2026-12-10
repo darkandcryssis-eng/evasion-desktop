@@ -43,7 +43,7 @@ func main() {
 	for _, arg := range args {
 		if arg == updateRolledBackFlag {
 			app.updates.change(func(s *UpdateState) {
-				s.Error = "Новая версия не открылась; восстановлена предыдущая версия."
+				s.Error = "Новая версия не подтвердила готовность движка; восстановлена предыдущая версия."
 			})
 			break
 		}
@@ -78,6 +78,9 @@ func main() {
 			OnSecondInstanceLaunch: app.onSecondInstance,
 		},
 	})
+	if err == nil {
+		err = app.updateExitError()
+	}
 	if err != nil {
 		log.Fatal(err)
 	}

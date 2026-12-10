@@ -276,6 +276,41 @@ func TestWaitForUpdateWindow(t *testing.T) {
 	})
 }
 
+func TestUpdateMarkerRequiresVerifiedEngineReadiness(t *testing.T) {
+	dir := t.TempDir()
+	started := `{"version":1,"type":"interception_ready","info":{"filter":"false"}}`
+	if confirmUpdateProbe(t.Context(), dir, []byte(started)) {
+		t.Fatal("confirmed without connectivity")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ready")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("readiness marker exists before connectivity: %v", err)
+	}
+	online := `{"version":1,"type":"connectivity_ready"}`
+	if !confirmUpdateProbe(t.Context(), dir, []byte(started+"\n"+online)) {
+		t.Fatal("did not confirm with both readiness signals")
+	}
+	if info, err := os.Stat(filepath.Join(dir, "ready")); err != nil || !info.IsDir() {
+		t.Fatalf("missing readiness marker: %v", err)
+	}
+}
+
+func TestUpdateCandidateExitBeforeReadiness(t *testing.T) {
+	a := NewApp()
+	if err := a.updateExitError(); err != nil {
+		t.Fatalf("normal or forwarded exit: %v", err)
+	}
+	a.updatePending.Store(true)
+	exited := make(chan error, 1)
+	exited <- a.updateExitError()
+	if err := waitForUpdateWindow(t.Context(), t.TempDir(), exited); !errors.Is(err, errUpdateExitedBeforeReady) {
+		t.Fatalf("candidate exit did not request rollback: %v", err)
+	}
+	a.updatePending.Store(false)
+	if err := a.updateExitError(); err != nil {
+		t.Fatalf("verified candidate exit: %v", err)
+	}
+}
+
 func TestUpdateFallbackRestoresAndRelaunchesOldBuild(t *testing.T) {
 	exe := filepath.Join(t.TempDir(), "Evasion.exe")
 	old := exe + ".old"

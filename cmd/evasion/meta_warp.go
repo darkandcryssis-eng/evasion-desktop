@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/fitting-1c/evasion/internal/discordproxy"
 )
 
 // Резерв Instagram и Threads: когда соединения с доменом этой группы под
@@ -24,8 +26,9 @@ import (
 // В сценарии и в туннеле бывают только домены группы; всё остальное идёт
 // прежним путём.
 const (
-	metaStallWindow = 5 * time.Minute
-	metaStallLimit  = 3 // срывов одного домена за окно
+	defaultSiteReserveListen = "127.0.0.1:17659"
+	metaStallWindow          = 5 * time.Minute
+	metaStallLimit           = 3 // срывов одного домена за окно
 	// Срок долгий намеренно: каждая смена сценария прокси заставляет браузер
 	// переоткрыть все соединения, и это бьёт по остальным сервисам. Группа
 	// уходит в туннель один раз и остаётся в нём, в том числе после перезапуска.
@@ -43,6 +46,40 @@ const (
 	metaWARPProfile   = "warp-meta-profile"
 	metaHostsFile     = "warp-meta-hosts.json"
 )
+
+func startSiteReserve(parent context.Context, listen, dir string, metaDomains, youtubeDomains []string, observe bool, settings pacSettings, logger *slog.Logger) (*metaReserve, func(), error) {
+	if observe || (len(metaDomains) == 0 && len(youtubeDomains) == 0) {
+		return nil, func() {}, nil
+	}
+	ln, err := net.Listen("tcp4", listen)
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithCancel(parent)
+	direct := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	reserve := newMetaReserve(ctx, dir, metaDomains, direct, settings, ln.Addr().String(), logger)
+	reserve.allowYouTube(youtubeDomains)
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil || (reserve.domain(host) == "" && !reserve.youtubeDomain(host)) {
+			return nil, fmt.Errorf("узел вне резерва сайтов: %q", addr)
+		}
+		return reserve.Dial(ctx, network, addr)
+	}
+	server := &discordproxy.Server{Dial: dial, Passthrough: dial, PAC: reserve.PAC, Logger: logger}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = server.Serve(ctx, ln)
+		reserve.Close()
+	}()
+	return reserve, func() { cancel(); <-done }, nil
+}
+
+func clearSiteReservePAC(settings pacSettings) bool {
+	return clearStaleSitePAC(settings, defaultSiteReserveListen) ||
+		clearStaleSitePAC(settings, defaultDiscordTunnelListen)
+}
 
 // metaStallHook — куда перехват сообщает о соединении, сорванном под обходом.
 var metaStallHook atomic.Pointer[func(sni string)]

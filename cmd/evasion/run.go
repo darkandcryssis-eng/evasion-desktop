@@ -78,6 +78,7 @@ type runInfo struct {
 func runCommand(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	gameOnlyFlag := fs.Bool("game-only", false, "independent game filter")
+	updateProbe := fs.Bool("update-probe", false, "verify WinDivert and connectivity without intercepting traffic")
 	gameAdaptive := fs.Bool("game-adaptive", true, "enable only after unanswered game traffic")
 	gameModeFlag := fs.String("game-mode", "off", "off|auto|gentle|balanced|strong")
 	gameProtocolFlag := fs.String("game-protocol", "both", "both|tcp|udp")
@@ -108,6 +109,13 @@ func runCommand(ctx context.Context, args []string) error {
 	)
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *updateProbe {
+		cfg, err := loadConfig(*configPath)
+		if err != nil {
+			return err
+		}
+		return runUpdateProbe(ctx, cfg.ControlTargets)
 	}
 
 	games := gamefilter.Options{Mode: *gameModeFlag, Protocol: *gameProtocolFlag, Executables: gameExes}

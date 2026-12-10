@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -134,33 +135,35 @@ type EngineState struct {
 
 // engineManager владеет единственным подпроцессом evasion.exe.
 type engineManager struct {
-	mu            sync.Mutex
-	phase         string
-	cmd           *exec.Cmd
-	stdin         io.WriteCloser
-	done          chan struct{}
-	startedAt     time.Time
-	opts          StartOptions
-	lastErr       string
-	offline       bool
-	searching     bool
-	filter        string
-	quicMode      string
-	strategies    map[string]string
-	hello         *HelloStats
-	telegramCalls *reportTelegramCalls
-	discord       string
-	discordProxy  string
-	discordForce  bool
-	logs          []LogLine
-	history       []LogLine
-	ready         chan struct{}
-	stopAsked     bool
+	mu              sync.Mutex
+	phase           string
+	cmd             *exec.Cmd
+	stdin           io.WriteCloser
+	done            chan struct{}
+	startedAt       time.Time
+	opts            StartOptions
+	lastErr         string
+	offline         bool
+	searching       bool
+	filter          string
+	quicMode        string
+	strategies      map[string]string
+	hello           *HelloStats
+	telegramCalls   *reportTelegramCalls
+	discord         string
+	discordProxy    string
+	discordForce    bool
+	logs            []LogLine
+	history         []LogLine
+	ready           chan struct{}
+	online          bool
+	driverReady     bool
+	stopAsked       bool
+	startupTimedOut bool
 
 	discordProxyStats *reportDiscordProxy
 	// Сторож (supervisor.go).
 	crashedAt time.Time
-	revived   bool
 	restarts  int
 	guard     string
 }
@@ -181,8 +184,7 @@ func (m *engineManager) noteRevived() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.restarts++
-	m.revived = true
-	m.guard = fmt.Sprintf("Движок внезапно завершился и был поднят заново (%d).", m.restarts)
+	m.guard = fmt.Sprintf("Движок автоматически перезапущен (%d).", m.restarts)
 }
 
 // giveUp снимает ожидание автоподъёма и объясняет почему.
@@ -257,6 +259,7 @@ func (m *engineManager) start(l layout, opts StartOptions, gameFlags ...string) 
 	}
 	cmd := exec.Command(l.Engine, args...)
 	cmd.Dir = l.Base
+	cmd.Env = append(os.Environ(), "EVASION_ENGINE_IPC=1")
 	hideConsole(cmd)
 
 	stdin, err := cmd.StdinPipe()
@@ -291,6 +294,7 @@ func (m *engineManager) start(l layout, opts StartOptions, gameFlags ...string) 
 	m.logs = nil
 	m.history = nil
 	m.stopAsked = false
+	m.startupTimedOut, m.driverReady, m.online = false, false, false
 	m.crashedAt = time.Time{}
 	m.done = make(chan struct{})
 	m.ready = make(chan struct{})
@@ -313,6 +317,11 @@ func (m *engineManager) wait(cmd *exec.Cmd, readers *sync.WaitGroup) {
 	defer m.mu.Unlock()
 	wasRunning := m.phase == phaseRunning
 	switch {
+	case m.startupTimedOut && !m.stopAsked:
+		m.phase = phaseFailed
+		m.crashedAt = time.Now()
+		m.lastErr = "движок не подтвердил готовность за 30 секунд"
+		go clearEngineProxyScript(cmd.Path, cmd.Dir)
 	case m.stopAsked && err == nil:
 		m.phase = phaseStopped
 	case m.stopAsked:
@@ -344,6 +353,17 @@ func (m *engineManager) wait(cmd *exec.Cmd, readers *sync.WaitGroup) {
 	close(m.done)
 }
 
+func (m *engineManager) takeExpiredStartup(now time.Time) *exec.Cmd {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.phase != phaseStarting || m.cmd == nil || now.Sub(m.startedAt) < readyTimeout {
+		return nil
+	}
+	m.startupTimedOut = true
+	m.phase = phaseStopping
+	return m.cmd
+}
+
 // stop просит движок остановиться (закрытие stdin = Ctrl+C для движка) и ждёт.
 func (m *engineManager) stop() error {
 	m.mu.Lock()
@@ -371,7 +391,7 @@ func (m *engineManager) stop() error {
 // waitReady ждёт строки запуска; false — не дождались (упал или таймаут).
 func (m *engineManager) waitReady() bool {
 	m.mu.Lock()
-	ready := m.ready
+	ready, cmd := m.ready, m.cmd
 	m.mu.Unlock()
 	if ready == nil {
 		return false
@@ -383,7 +403,13 @@ func (m *engineManager) waitReady() bool {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.phase == phaseRunning
+	return m.cmd == cmd && m.phase == phaseRunning
+}
+
+func (m *engineManager) isVerifiedReady() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.phase == phaseRunning && m.driverReady && m.online
 }
 
 func (m *engineManager) setDiscord(msg string) {
@@ -400,7 +426,7 @@ func (m *engineManager) discordProxyAddress() (string, bool) {
 	return m.discordProxy, m.discordForce
 }
 
-// interceptInfo — нужные оболочке поля строки запуска `run --json` (stdout).
+// interceptInfo — поля готовности перехвата (stdout).
 type interceptInfo struct {
 	Filter       string `json:"filter"`
 	QUICMode     string `json:"quic_mode"`
@@ -412,31 +438,77 @@ type interceptInfo struct {
 	} `json:"overrides"`
 }
 
+type engineMessageType string
+
+const (
+	engineIPCVersion                   = "1"
+	engineStarted    engineMessageType = "interception_ready"
+	engineOnline     engineMessageType = "connectivity_ready"
+)
+
+type engineMessage struct {
+	Version json.RawMessage   `json:"version"`
+	Type    engineMessageType `json:"type"`
+	Info    *interceptInfo    `json:"info"`
+}
+
 func (m *engineManager) readStdout(r io.Reader) {
 	dec := json.NewDecoder(r)
 	for {
-		var info interceptInfo
-		if err := dec.Decode(&info); err != nil {
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
 			_, _ = io.Copy(io.Discard, r)
 			return
 		}
-		m.mu.Lock()
-		m.filter, m.quicMode = info.Filter, info.QUICMode
-		m.discordProxy = info.DiscordProxy
-		m.discordForce = info.DiscordForce
-		for _, o := range info.Overrides {
-			if _, ok := m.strategies[o.Group]; !ok {
-				m.strategies[o.Group] = o.StrategyID
-			}
-		}
-		if m.phase == phaseStarting {
-			m.phase = phaseRunning
-			close(m.ready)
-		}
-		m.mu.Unlock()
+		m.consumeEngineMessage(raw)
 	}
 }
 
+func (m *engineManager) consumeEngineMessage(raw json.RawMessage) {
+	var msg engineMessage
+	if json.Unmarshal(raw, &msg) != nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if msg.Version == nil && msg.Type == "" {
+		// Older engines still announce startup as an unversioned JSON object.
+		var info interceptInfo
+		if json.Unmarshal(raw, &info) == nil {
+			m.markEngineStarted(info)
+		}
+		return
+	}
+	if string(msg.Version) != engineIPCVersion {
+		return
+	}
+	switch msg.Type {
+	case engineStarted:
+		if msg.Info != nil && m.markEngineStarted(*msg.Info) {
+			m.driverReady = true
+		}
+	case engineOnline:
+		if m.phase == phaseRunning && m.driverReady {
+			m.online = true
+		}
+	}
+}
+
+func (m *engineManager) markEngineStarted(info interceptInfo) bool {
+	if m.phase != phaseStarting || info.Filter == "" {
+		return false
+	}
+	m.filter, m.quicMode = info.Filter, info.QUICMode
+	m.discordProxy, m.discordForce = info.DiscordProxy, info.DiscordForce
+	for _, o := range info.Overrides {
+		if _, ok := m.strategies[o.Group]; !ok {
+			m.strategies[o.Group] = o.StrategyID
+		}
+	}
+	m.phase = phaseRunning
+	close(m.ready)
+	return true
+}
 func (m *engineManager) readStderr(r io.Reader) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)

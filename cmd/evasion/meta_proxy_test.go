@@ -14,16 +14,17 @@ import (
 func TestMetaProxyRunsWithoutDiscord(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	mp, err := startMetaProxy(ctx, "127.0.0.1:0", []string{"instagram.com"}, []string{"www.youtube.com", "googlevideo.com"}, nil)
+	reserve, stop, err := startSiteReserve(ctx, "127.0.0.1:0", t.TempDir(), []string{"instagram.com"}, []string{"www.youtube.com", "googlevideo.com"}, false, &fakePAC{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer mp.Close()
-	if mp.Meta == nil || len(mp.Meta.youtube) == 0 {
+	defer stop()
+	if reserve == nil || len(reserve.youtube) == 0 {
 		t.Fatal("резерв YouTube не включён")
 	}
+	listen := reserve.listen
 	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get("http://" + mp.Listen + "/proxy.pac")
+	resp, err := client.Get("http://" + listen + "/proxy.pac")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +33,7 @@ func TestMetaProxyRunsWithoutDiscord(t *testing.T) {
 	if strings.Contains(string(body), "discord") {
 		t.Fatalf("сценарий прокси уводит Discord: %s", body)
 	}
-	req, _ := http.NewRequest(http.MethodConnect, "http://"+mp.Listen, nil)
+	req, _ := http.NewRequest(http.MethodConnect, "http://"+listen, nil)
 	req.Host = "discord.com:443"
 	if resp, err := client.Do(req); err == nil {
 		resp.Body.Close()

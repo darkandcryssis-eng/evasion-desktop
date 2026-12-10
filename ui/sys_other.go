@@ -22,6 +22,7 @@ func beforeEngineStart()                         {}
 func killStrayEngine(string)                     {}
 func clearConflicts(bool, string) conflictReport { return conflictReport{} }
 func resetWinDivertDrivers(string)               {}
+func removeStaleWinDivertService()               {}
 func stopIdleWinDivert()                         {}
 func restartDiscord(string, bool) (discordStartResult, error) {
 	return discordStartResult{}, errWindowsOnly

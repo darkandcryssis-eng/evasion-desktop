@@ -353,7 +353,7 @@ func runIntercept(opts interceptOptions) error {
 	if !route.Tunnel && runtime.GOOS == "windows" {
 		go watchProxyVPN(ctx, currentProxyVPN, vpnWatchInterval, func(v proxyVPN) { logProxyVPN(logger, v, route.Default.Name) })
 	}
-	if clearStaleSitePAC(windowsPACSettings{}, defaultDiscordTunnelListen) {
+	if clearSiteReservePAC(windowsPACSettings{}) {
 		logger.Info("резерв сайтов: снят сценарий прокси, оставшийся от прошлого запуска")
 	}
 	if opts.discordOff {
@@ -381,32 +381,26 @@ func runIntercept(opts interceptOptions) error {
 	if !cfg.Observe && domainSet.Matches("www.youtube.com", "www.youtube.com") && youtubetune.ValidateVideoGroup(cfg) == nil {
 		youtubeWARPDomains = youtubetune.Domains
 	}
-	if !opts.discordOff && !route.Tunnel && discordListen == "" {
-		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, metaReserveDomains(cfg.Groups, groupNames), youtubeWARPDomains, logger)
-		if err == nil {
-			warpReserve = dp.Meta
+	if !route.Tunnel {
+		reserve, stopReserve, err := startSiteReserve(ctx, defaultSiteReserveListen, defaultStateDir, metaReserveDomains(cfg.Groups, groupNames), youtubeWARPDomains, cfg.Observe, windowsPACSettings{}, logger)
+		if err != nil {
+			logger.Warn("резерв сайтов не поднят", "err", err)
+		} else {
+			warpReserve = reserve
+			defer stopReserve()
+			if reserve != nil {
+				logger.Info("резерв WARP для YouTube, Instagram и Threads поднят на своём прокси, независимо от Discord", "listen", defaultSiteReserveListen)
+			}
 		}
+	}
+	if !opts.discordOff && !route.Tunnel && discordListen == "" {
+		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, logger)
 		if err != nil {
 			logger.Warn("локальный прокси Discord не поднят, клиент идёт без него", "err", err)
 		} else {
 			discordListen, discordForce = dp.Listen, true
 			defer dp.Close()
 			logger.Info("Discord идёт через локальный прокси под обход: соединения без ответа обрываются для повтора", "listen", discordListen)
-		}
-	}
-	// Без прокси Discord резерв WARP поднимается на своём прокси: запасной путь
-	// YouTube, Instagram и Threads не должен зависеть от того, включён ли Discord.
-	if warpReserve == nil && !route.Tunnel && !cfg.Observe {
-		metaDomains := metaReserveDomains(cfg.Groups, groupNames)
-		if len(metaDomains) > 0 || len(youtubeWARPDomains) > 0 {
-			mp, err := startMetaProxy(ctx, defaultDiscordTunnelListen, metaDomains, youtubeWARPDomains, logger)
-			if err != nil {
-				logger.Warn("резерв WARP без Discord не поднят: YouTube, Instagram и Threads остаются на прямом пути", "err", err)
-			} else {
-				warpReserve = mp.Meta
-				defer mp.Close()
-				logger.Info("резерв WARP для YouTube, Instagram и Threads поднят без прокси Discord", "listen", mp.Listen)
-			}
 		}
 	}
 	// При стороннем VPN голос идёт через него; в режиме наблюдения трафик не
@@ -771,7 +765,7 @@ func runIntercept(opts interceptOptions) error {
 		// Общей стратегии нет и переопределений нет — применять нечего.
 		info.StrategyApplies = false
 	}
-	emitInterceptInfo(os.Stdout, info, jsonOut)
+	announceInterception(ctx, info, jsonOut, cfg.ControlTargets)
 
 	// Serve блокирует до отмены контекста. Отмена — штатное завершение, а не
 	// ошибка, поэтому её наверх не отдаём.
@@ -1183,7 +1177,7 @@ func runInterceptAuto(ctx context.Context, cfg *config.Config, domainSet *config
 		DiscordProxyForce:     discordForce,
 		TelegramBypassProfile: tgProfile,
 	}
-	emitInterceptInfo(os.Stdout, info, jsonOut)
+	announceInterception(ctx, info, jsonOut, cfg.ControlTargets)
 
 	// Продуктовый цикл блокирует до отмены контекста. Отмена — штатное
 	// завершение, а не ошибка.

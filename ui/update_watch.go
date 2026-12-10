@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,15 +14,18 @@ import (
 )
 
 const (
-	updateWatchFlag      = "--update-watch"
-	updateReadyFlag      = "--update-ready="
-	updateRolledBackFlag = "--update-rolled-back"
-	updateDirPrefix      = ".evasion-update-"
-	updateVerifiedSuffix = ".verified"
-	updateWindowTimeout  = 60 * time.Second
+	updateWatchFlag           = "--update-watch"
+	updateReadyFlag           = "--update-ready="
+	updateRolledBackFlag      = "--update-rolled-back"
+	updateDirPrefix           = ".evasion-update-"
+	updateVerifiedSuffix      = ".verified"
+	updateVerificationTimeout = 60 * time.Second
 )
 
-var errUpdateUnconfirmed = errors.New("не удалось подтвердить запуск новой версии; предыдущая копия сохранена")
+var (
+	errUpdateUnconfirmed       = errors.New("не удалось подтвердить запуск новой версии; предыдущая копия сохранена")
+	errUpdateExitedBeforeReady = errors.New("новая версия завершилась до проверки готовности движка")
+)
 
 func isUpdateStageName(name string) bool {
 	suffix, prefixed := strings.CutPrefix(name, updateDirPrefix)
@@ -81,8 +85,8 @@ func waitForUpdateWindow(ctx context.Context, dir string, exited <-chan error) e
 				}
 				return err
 			}
-			// Wails exits successfully when it forwards to an existing window.
-			// That window can acknowledge readiness on behalf of this launch.
+			// Wails can exit successfully if it forwarded to an existing window.
+			// Only the candidate's own engine may acknowledge readiness.
 			exited = nil
 		case <-ticker.C:
 		}
@@ -101,7 +105,7 @@ func verifyUpdatedCopy(exe, dir string, args []string) error {
 		close(finished)
 		exited <- exitErr
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), updateWindowTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), updateVerificationTimeout)
 	defer cancel()
 	err := waitForUpdateWindow(ctx, dir, exited)
 	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
@@ -113,7 +117,7 @@ func verifyUpdatedCopy(exe, dir string, args []string) error {
 			return errUpdateUnconfirmed
 		}
 	default:
-		if killErr := cmd.Process.Kill(); killErr != nil {
+		if killErr := cmd.Process.Kill(); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
 			return errors.Join(errUpdateUnconfirmed, killErr)
 		}
 		<-finished
@@ -214,27 +218,66 @@ func removeUpdateBackupLater(exe string, every, limit time.Duration) {
 	}
 }
 
-func (a *App) ConfirmUpdateWindowReady() {
-	a.readyOnce.Do(func() { close(a.windowReady) })
-	a.confirmUpdateArgs(os.Args[1:])
+func (a *App) confirmUpdateEngine(ctx, engineCtx context.Context, exe, dir string, resume resumeState) {
+	verifyCtx, cancel := context.WithTimeout(ctx, updateVerificationTimeout)
+	defer cancel()
+	if a.runUpdateProbe(verifyCtx, dir) {
+		go removeUpdateBackupLater(exe, time.Second, 3*time.Minute)
+		a.resumeAfterUpdate(ctx, engineCtx, resume)
+	}
 }
 
-func (a *App) confirmUpdateArgs(args []string) {
-	exe, err := currentExecutable()
-	if err != nil {
-		return
+func (a *App) updateExitError() error {
+	if a.updatePending.Load() {
+		return errUpdateExitedBeforeReady
 	}
-	dir := updateReadyDir(exe, args, appVersion)
-	if dir == "" {
-		return
+	return nil
+}
+
+func (a *App) runUpdateProbe(ctx context.Context, dir string) bool {
+	a.lifecycle.Lock()
+	if ctx.Err() != nil || a.shuttingDown || a.engine.active() {
+		a.lifecycle.Unlock()
+		return false
 	}
-	timer := time.NewTimer(updateWindowTimeout)
-	defer timer.Stop()
-	select {
-	case <-a.windowReady:
-		if signalUpdateReady(dir) == nil {
-			go removeUpdateBackupLater(exe, time.Second, 3*time.Minute)
-		}
-	case <-timer.C:
+	a.updateProbe = true
+	a.lifecycle.Unlock()
+	defer func() {
+		a.lifecycle.Lock()
+		a.updateProbe = false
+		a.lifecycle.Unlock()
+	}()
+
+	l, err := resolveLayout()
+	if err != nil || installPayload(l) != nil || prepareEngine(l) != nil {
+		return false
 	}
+	removeStaleWinDivertService()
+	cmd := exec.CommandContext(ctx, l.Engine, "run", "--update-probe", "--config", l.Config)
+	cmd.Dir = l.Base
+	hideConsole(cmd)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := cmd.Start(); err != nil {
+		return false
+	}
+	assignEngineJob(cmd)
+	if cmd.Wait() != nil {
+		return false
+	}
+	a.lifecycle.Lock()
+	defer a.lifecycle.Unlock()
+	if a.shuttingDown || !confirmUpdateProbe(ctx, dir, stdout.Bytes()) {
+		return false
+	}
+	a.updatePending.Store(false)
+	return true
+}
+
+func confirmUpdateProbe(ctx context.Context, dir string, stdout []byte) bool {
+	probe := newEngineManager()
+	probe.phase = phaseStarting
+	probe.ready = make(chan struct{})
+	probe.readStdout(bytes.NewReader(stdout))
+	return probe.isVerifiedReady() && ctx.Err() == nil && signalUpdateReady(dir) == nil
 }
