@@ -54,3 +54,47 @@ func TestDirectRoutesIncludeFrontingAfterFixedAddress(t *testing.T) {
 		t.Fatalf("missing WebZ WSS fallback route: %+v", routes[3])
 	}
 }
+
+func TestCommunityRoutesPreferEncryptedWSSOverPlainWS(t *testing.T) {
+	routes := communityRoutes(2, false, "pclead.co.uk")
+	if len(routes) != 2 {
+		t.Fatalf("communityRoutes len = %d, want 2", len(routes))
+	}
+	if routes[0].plain || !routes[0].isEncryptedWSS() {
+		t.Fatalf("first community route must be encrypted wss://, got %+v", routes[0])
+	}
+	if !routes[1].plain {
+		t.Fatalf("second community route must be plain ws:// fallback, got %+v", routes[1])
+	}
+}
+
+func TestFetchCommunityDomainsFallsBackToBackupSource(t *testing.T) {
+	if len(communityDomainSources) < 2 {
+		t.Fatalf("expected backup community domain sources, got %v", communityDomainSources)
+	}
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "blocked", http.StatusForbidden)
+	}))
+	defer failing.Close()
+	invalid := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("not-a-valid-list\n"))
+	}))
+	defer invalid.Close()
+	healthy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("virkgj.com\nvmmzovy.com\nmkuosckvso.com\n"))
+	}))
+	defer healthy.Close()
+
+	domains, err := fetchCommunityDomainsFromSources(
+		context.Background(),
+		healthy.Client(),
+		[]string{failing.URL, invalid.URL, healthy.URL},
+	)
+	if err != nil {
+		t.Fatalf("expected fallback to succeed, got %v", err)
+	}
+	want := []string{"pclead.co.uk", "offshor.co.uk", "cakeisalie.co.uk"}
+	if !reflect.DeepEqual(domains, want) {
+		t.Fatalf("domains = %#v, want %#v", domains, want)
+	}
+}

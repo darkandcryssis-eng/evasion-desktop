@@ -2,12 +2,24 @@ package tgproxy
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"io"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 type inertPeer struct{}
@@ -180,5 +192,334 @@ func TestCooldownIsBoundedAndRecoveredRouteResetsFailures(t *testing.T) {
 	r.success("test", time.Millisecond)
 	if r.health["test"].failures != 0 || !r.health["test"].retryAt.IsZero() {
 		t.Fatal("successful route did not recover")
+	}
+}
+
+func TestCommunityWSSPreferredOverPlainWSOnColdConnect(t *testing.T) {
+	r := newRouter(func(ctx context.Context, c route) (peer, error) {
+		if !c.community {
+			return nil, errors.New("official blocked")
+		}
+		return inertPeer{}, nil
+	}, true)
+	defer r.pool.close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	p, got, _, err := r.connect(ctx, 2, false)
+	if err != nil {
+		t.Fatalf("connect failed: %v", err)
+	}
+	_ = p.Close()
+	if !got.community || got.plain {
+		t.Fatalf("expected encrypted community wss:// route first, got %+v", got)
+	}
+}
+
+func TestFrontingSNIRotation(t *testing.T) {
+	rot := &frontingSNIRotator{snis: frontingSNIs}
+	seen := map[string]bool{}
+	for range len(frontingSNIs) {
+		sni := rot.pick("")
+		if sni == "" || strings.Contains(sni, "telegram") {
+			t.Fatalf("invalid fronting SNI: %q", sni)
+		}
+		seen[sni] = true
+	}
+	if len(seen) < 4 {
+		t.Fatalf("expected SNI rotation across multiple domains, got %v", seen)
+	}
+}
+
+func TestFrontingFallsBackToWorkingSNIWhenOneSNIBlocked(t *testing.T) {
+	frontingRotator.mu.Lock()
+	prevPreferred, prevIdx := frontingRotator.preferred, frontingRotator.nextIdx
+	frontingRotator.preferred = ""
+	frontingRotator.nextIdx = 0
+	frontingRotator.mu.Unlock()
+	t.Cleanup(func() {
+		frontingRotator.mu.Lock()
+		frontingRotator.preferred, frontingRotator.nextIdx = prevPreferred, prevIdx
+		frontingRotator.mu.Unlock()
+	})
+
+	blockedSNI := frontingSNIs[0]
+	roots, validCert := generateTestCAAndCert(t, []string{"*.web.telegram.org"})
+	var mu sync.Mutex
+	var attempted []string
+	upgrader := websocket.Upgrader{
+		Subprotocols: []string{"binary"},
+		CheckOrigin:  func(*http.Request) bool { return true },
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _, _ = c.ReadMessage()
+	}))
+	srv.TLS = &tls.Config{
+		Certificates: []tls.Certificate{validCert},
+		NextProtos:   []string{"http/1.1"},
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			mu.Lock()
+			attempted = append(attempted, hello.ServerName)
+			mu.Unlock()
+			if hello.ServerName == blockedSNI {
+				return nil, errors.New("sni blocked by dpi")
+			}
+			return nil, nil
+		},
+	}
+	srv.StartTLS()
+	defer srv.Close()
+
+	dial := newNetworkDialer(&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots})
+	candidate := route{
+		id:       "front:kws2.web.telegram.org@fallback",
+		host:     "kws2.web.telegram.org",
+		address:  srv.Listener.Addr().String(),
+		fronting: true,
+		dc:       2,
+	}
+	p1, err := dial(context.Background(), candidate)
+	if err != nil {
+		t.Fatalf("expected fallback to second SNI to succeed, got %v", err)
+	}
+	_ = p1.Close()
+	p2, err := dial(context.Background(), candidate)
+	if err != nil {
+		t.Fatalf("expected subsequent dial to reuse working SNI, got %v", err)
+	}
+	_ = p2.Close()
+
+	mu.Lock()
+	got := append([]string(nil), attempted...)
+	mu.Unlock()
+	if len(got) != 3 || got[0] != blockedSNI || got[1] == blockedSNI || got[2] != got[1] {
+		t.Fatalf("expected [blocked, working, working], got %v", got)
+	}
+}
+
+func TestFrontingFallsBackWhenFirstSNIStalls(t *testing.T) {
+	frontingRotator.mu.Lock()
+	prevPreferred, prevIdx := frontingRotator.preferred, frontingRotator.nextIdx
+	frontingRotator.preferred = ""
+	frontingRotator.nextIdx = 0
+	frontingRotator.mu.Unlock()
+	t.Cleanup(func() {
+		frontingRotator.mu.Lock()
+		frontingRotator.preferred, frontingRotator.nextIdx = prevPreferred, prevIdx
+		frontingRotator.mu.Unlock()
+	})
+
+	stalledSNI := frontingSNIs[0]
+	roots, validCert := generateTestCAAndCert(t, []string{"*.web.telegram.org"})
+	stallDone := make(chan struct{})
+	defer close(stallDone)
+	upgrader := websocket.Upgrader{
+		Subprotocols: []string{"binary"},
+		CheckOrigin:  func(*http.Request) bool { return true },
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _, _ = c.ReadMessage()
+	}))
+	srv.TLS = &tls.Config{
+		Certificates: []tls.Certificate{validCert},
+		NextProtos:   []string{"http/1.1"},
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			if hello.ServerName == stalledSNI {
+				select {
+				case <-stallDone:
+				case <-time.After(3 * time.Second):
+				}
+				return nil, errors.New("stalled")
+			}
+			return nil, nil
+		},
+	}
+	srv.StartTLS()
+	defer srv.Close()
+
+	dial := newNetworkDialer(&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots})
+	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+	defer cancel()
+	p, err := dial(ctx, route{
+		id:       "front:kws2.web.telegram.org@stall-fallback",
+		host:     "kws2.web.telegram.org",
+		address:  srv.Listener.Addr().String(),
+		fronting: true,
+		dc:       2,
+	})
+	if err != nil {
+		t.Fatalf("expected fallback after stalled first SNI, got %v", err)
+	}
+	_ = p.Close()
+}
+
+func generateTestCAAndCert(t *testing.T, dnsNames []string) (*x509.CertPool, tls.Certificate) {
+	t.Helper()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Test Root CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(caCert)
+
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: dnsNames[0]},
+		DNSNames:     dnsNames,
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, &leafKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return roots, tls.Certificate{
+		Certificate: [][]byte{leafDER, caDER},
+		PrivateKey:  leafKey,
+	}
+}
+
+func startTestWSSServer(t *testing.T, cert tls.Certificate) (*httptest.Server, *sync.Mutex, *string, *http.Header) {
+	t.Helper()
+	var mu sync.Mutex
+	var gotSNI string
+	var gotHeaders http.Header
+	upgrader := websocket.Upgrader{
+		Subprotocols: []string{"binary"},
+		CheckOrigin:  func(*http.Request) bool { return true },
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotHeaders = r.Header.Clone()
+		mu.Unlock()
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _, _ = c.ReadMessage()
+	}))
+	srv.TLS = &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		NextProtos:   []string{"h2", "http/1.1"},
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			mu.Lock()
+			gotSNI = hello.ServerName
+			mu.Unlock()
+			return nil, nil
+		},
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv, &mu, &gotSNI, &gotHeaders
+}
+
+func TestFrontingVerifiesTelegramDNSNameAndSendsBrowserHeaders(t *testing.T) {
+	roots, validCert := generateTestCAAndCert(t, []string{"*.web.telegram.org"})
+	srv, mu, gotSNI, gotHeaders := startTestWSSServer(t, validCert)
+
+	dial := newNetworkDialer(&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots})
+	candidate := route{
+		id:       "front:kws2.web.telegram.org@test",
+		host:     "kws2.web.telegram.org",
+		address:  srv.Listener.Addr().String(),
+		fronting: true,
+		dc:       2,
+	}
+	p, err := dial(context.Background(), candidate)
+	if err != nil {
+		t.Fatalf("expected valid Telegram cert fronting dial to succeed, got %v", err)
+	}
+	_ = p.Close()
+
+	mu.Lock()
+	sni := *gotSNI
+	headers := *gotHeaders
+	mu.Unlock()
+	if sni == "" || sni == candidate.host {
+		t.Fatalf("expected masking SNI, got %q", sni)
+	}
+	if got := headers.Get("Origin"); got != "https://web.telegram.org" {
+		t.Fatalf("Origin = %q, want https://web.telegram.org", got)
+	}
+	if ua := headers.Get("User-Agent"); !strings.Contains(ua, "Chrome/") {
+		t.Fatalf("expected browser User-Agent, got %q", ua)
+	}
+	if al := headers.Get("Accept-Language"); al == "" {
+		t.Fatal("expected Accept-Language header")
+	}
+}
+
+func TestFrontingRejectsMITMCertificateSignedByTrustedCA(t *testing.T) {
+	// Even if a MITM certificate is signed by a CA trusted by the client (e.g.
+	// a rogue/ISP root CA), a certificate issued for a non-Telegram DNS name
+	// (including the masking SNI itself) must be rejected.
+	roots, mitmCert := generateTestCAAndCert(t, []string{"sprinthost.ru", "evil.example"})
+	srv, _, _, _ := startTestWSSServer(t, mitmCert)
+
+	dial := newNetworkDialer(&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots})
+	candidate := route{
+		id:       "front:kws2.web.telegram.org@mitm",
+		host:     "kws2.web.telegram.org",
+		address:  srv.Listener.Addr().String(),
+		fronting: true,
+		dc:       2,
+	}
+	p, err := dial(context.Background(), candidate)
+	if err == nil {
+		_ = p.Close()
+		t.Fatal("MITM certificate for wrong DNSName was accepted by fronting dialer")
+	}
+}
+
+func TestFrontingRejectsUntrustedCA(t *testing.T) {
+	trustedRoots, _ := generateTestCAAndCert(t, []string{"*.web.telegram.org"})
+	_, untrustedCert := generateTestCAAndCert(t, []string{"*.web.telegram.org"})
+	srv, _, _, _ := startTestWSSServer(t, untrustedCert)
+
+	dial := newNetworkDialer(&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: trustedRoots})
+	candidate := route{
+		id:       "front:kws2.web.telegram.org@untrusted",
+		host:     "kws2.web.telegram.org",
+		address:  srv.Listener.Addr().String(),
+		fronting: true,
+		dc:       2,
+	}
+	p, err := dial(context.Background(), candidate)
+	if err == nil {
+		_ = p.Close()
+		t.Fatal("certificate from untrusted CA was accepted by fronting dialer")
 	}
 }

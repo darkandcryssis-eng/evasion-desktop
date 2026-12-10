@@ -163,8 +163,8 @@ func (s *Server) refreshDomains() {
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	refresh := func() {
-		ctx, cancel := context.WithTimeout(s.ctx, 12*time.Second)
-		domains, err := fetchCommunityDomains(ctx, client, communityDomainsURL)
+		ctx, cancel := context.WithTimeout(s.ctx, 24*time.Second)
+		domains, err := fetchCommunityDomainsFromSources(ctx, client, communityDomainSources)
 		cancel()
 		if err == nil && s.router.domains.replace(domains) && s.ctx.Err() == nil {
 			s.log("INFO", "Резервные маршруты Telegram обновлены", fmt.Sprintf("%d доменов", len(domains)))

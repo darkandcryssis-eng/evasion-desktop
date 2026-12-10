@@ -102,15 +102,12 @@ func TestEvasionActivityPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"details":"Обходит блокировки","type":0,"timestamps":{"start":1800000000},"assets":{"large_image":"evasion-icon","large_text":"Evasion"},"buttons":[{"label":"Скачать Evasion","url":"https://github.com/darkandcryssis-eng/evasion-desktop/releases/latest"}]}`
+	want := `{"details":"Активно","type":0,"timestamps":{"start":1800000000},"assets":{"large_image":"evasion-icon","large_text":"Evasion"}}`
 	if string(b) != want {
 		t.Fatalf("activity = %s\nwant %s", b, want)
 	}
 	if discordPresenceClientID != "1579890672222081146" {
 		t.Fatalf("client id = %s", discordPresenceClientID)
-	}
-	if len([]rune(discordPresenceButton)) > 32 {
-		t.Fatal("Discord ограничивает подпись кнопки 32 символами")
 	}
 }
 
@@ -184,8 +181,14 @@ func TestDiscordPresenceDiscordMissingOrRejects(t *testing.T) {
 func TestDiscordPresenceSetting(t *testing.T) {
 	dir := t.TempDir()
 	p := newDiscordPresence(dir)
-	if !p.isEnabled() {
-		t.Fatal("статус в Discord включён по умолчанию")
+	if p.isEnabled() {
+		t.Fatal("статус в Discord должен быть выключен по умолчанию (opt-in)")
+	}
+	if err := p.setEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	if !newDiscordPresence(dir).isEnabled() {
+		t.Fatal("включённый статус должен сохраниться")
 	}
 	if err := p.setEnabled(false); err != nil {
 		t.Fatal(err)
@@ -196,8 +199,8 @@ func TestDiscordPresenceSetting(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "discord-presence.json"), []byte("{broken"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if !newDiscordPresence(dir).isEnabled() {
-		t.Fatal("повреждённый файл — значение по умолчанию")
+	if newDiscordPresence(dir).isEnabled() {
+		t.Fatal("повреждённый файл — значение по умолчанию (выключено)")
 	}
 }
 
@@ -229,6 +232,13 @@ func TestDiscordPresenceRunFollowsToggleAndEngine(t *testing.T) {
 		_, acts := f.snapshot()
 		t.Fatalf("ждали %d статусов, есть %v", n, acts)
 		return nil
+	}
+	time.Sleep(50 * time.Millisecond)
+	if dials, acts := f.snapshot(); dials != 0 || len(acts) != 0 {
+		t.Fatalf("выключенный по умолчанию статус не должен подключаться к Discord: dials=%d acts=%v", dials, acts)
+	}
+	if err := p.setEnabled(true); err != nil {
+		t.Fatal(err)
 	}
 	waitActs(1)
 	if err := p.setEnabled(false); err != nil {

@@ -25,6 +25,13 @@ var communityDomains = []string{
 
 const communityDomainsURL = "https://raw.githubusercontent.com/Flowseal/tg-ws-proxy/main/.github/cfproxy-domains.txt"
 
+var communityDomainSources = []string{
+	communityDomainsURL,
+	"https://cdn.jsdelivr.net/gh/Flowseal/tg-ws-proxy@main/.github/cfproxy-domains.txt",
+	"https://fastly.jsdelivr.net/gh/Flowseal/tg-ws-proxy@main/.github/cfproxy-domains.txt",
+	"https://gcore.jsdelivr.net/gh/Flowseal/tg-ws-proxy@main/.github/cfproxy-domains.txt",
+}
+
 type domainPool struct {
 	mu        sync.Mutex
 	domains   []string
@@ -202,4 +209,24 @@ func fetchCommunityDomains(ctx context.Context, client *http.Client, source stri
 		return nil, fmt.Errorf("domain list contains only %d valid entries", len(domains))
 	}
 	return domains, nil
+}
+
+func fetchCommunityDomainsFromSources(ctx context.Context, client *http.Client, sources []string) ([]string, error) {
+	if len(sources) == 0 {
+		return nil, fmt.Errorf("no community domain sources configured")
+	}
+	var errs []string
+	for _, source := range sources {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		domains, err := fetchCommunityDomains(reqCtx, client, source)
+		cancel()
+		if err == nil {
+			return domains, nil
+		}
+		errs = append(errs, fmt.Sprintf("%s: %v", source, err))
+	}
+	return nil, fmt.Errorf("all community domain sources failed: %s", strings.Join(errs, "; "))
 }
