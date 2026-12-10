@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"time"
 )
 
 type TunnelDialer interface {
@@ -33,6 +34,10 @@ const traceURL = "https://1.1.1.1/cdn-cgi/trace"
 // Verify checks a session with a validated account and an opened device.
 // The caller owns closing any session that fails verification.
 func (s Supervisor) Verify(ctx context.Context, t *Tunnel, service ServiceProbe, requireUDP bool) error {
+	return s.verify(ctx, nil, t, service, requireUDP)
+}
+
+func (s Supervisor) verify(ctx, serviceParent context.Context, t *Tunnel, service ServiceProbe, requireUDP bool) error {
 	stage := "registered"
 	mark := func(next string, bytes int64) {
 		stage = next
@@ -62,6 +67,11 @@ func (s Supervisor) Verify(ctx context.Context, t *Tunnel, service ServiceProbe,
 		}
 	}
 	if service == ServiceHTTPS {
+		if serviceParent != nil {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(serviceParent, 10*time.Second)
+			defer cancel()
+		}
 		n, err := probeHTTPS(ctx, t, traceURL, s.Roots, func() {
 			if stage == "handshake" {
 				mark("transport", 0)

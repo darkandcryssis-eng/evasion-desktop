@@ -101,6 +101,20 @@ func TestWireGuardTunnelEndToEnd(t *testing.T) {
 	}
 }
 
+func TestWireGuardHTTPSHasOwnProbeBudget(t *testing.T) {
+	const transportTimeout = time.Second
+	srv := masquetest.StartWireGuardWithTraceDelay(t, transportTimeout+100*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	opts := Options{Account: srv.Account(t), Service: ServiceHTTPS, VerifyUDP: true,
+		Supervisor: Supervisor{Roots: masquetest.TraceRoots()}}
+	tn, err := OpenWithFallbackEndpoints(ctx, opts, []string{srv.Addr}, transportTimeout, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tn.Close()
+}
+
 func TestDeadTunnelProbesFailOnDeadline(t *testing.T) {
 	tn, err := Open(Options{Account: goodAccount(t)})
 	if err != nil {

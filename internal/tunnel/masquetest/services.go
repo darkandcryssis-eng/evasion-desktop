@@ -69,12 +69,16 @@ func TraceRoots() *x509.CertPool {
 
 // serveServices поднимает службы узла на его стеке.
 func serveServices(stack *netstack.Net) {
+	serveServicesWithTraceDelay(stack, 0)
+}
+
+func serveServicesWithTraceDelay(stack *netstack.Net, traceDelay time.Duration) {
 	TraceRoots()
 	for _, addr := range []string{"1.1.1.1:53", "8.8.8.8:53"} {
 		go serveDNS(stack, netip.MustParseAddrPort(addr))
 	}
 	go serveEcho(stack)
-	go serveTrace(stack)
+	go serveTrace(stack, traceDelay)
 }
 
 func serveDNS(stack *netstack.Net, addr netip.AddrPort) {
@@ -145,12 +149,19 @@ func serveEcho(stack *netstack.Net) {
 	}
 }
 
-func serveTrace(stack *netstack.Net) {
+func serveTrace(stack *netstack.Net, delay time.Duration) {
 	ln, err := stack.ListenTCPAddrPort(netip.MustParseAddrPort("1.1.1.1:443"))
 	if err != nil {
 		return
 	}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-timer.C:
+		}
 		_, _ = io.WriteString(w, Trace)
 	})}
 	_ = srv.Serve(tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{traceCert}}))

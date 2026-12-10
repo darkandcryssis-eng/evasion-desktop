@@ -594,7 +594,8 @@ func OpenWithFallbackEndpoints(ctx context.Context, opts Options, endpoints []st
 		}
 		batch := endpoints[start:end]
 
-		bctx, bcancel := context.WithTimeout(ctx, perPortTimeout)
+		batchCtx, cancelBatch := context.WithCancel(ctx)
+		bctx, bcancel := context.WithTimeout(batchCtx, perPortTimeout)
 		var (
 			mu       sync.Mutex
 			winner   *Tunnel
@@ -622,12 +623,12 @@ func OpenWithFallbackEndpoints(ctx context.Context, opts Options, endpoints []st
 					mu.Unlock()
 					return
 				}
-				werr := opts.Supervisor.Verify(bctx, tn, opts.Service, opts.VerifyUDP)
+				werr := opts.Supervisor.verify(bctx, batchCtx, tn, opts.Service, opts.VerifyUDP)
 				if werr == nil {
 					mu.Lock()
 					if winner == nil {
 						winner = tn
-						bcancel()
+						cancelBatch()
 						mu.Unlock()
 						logger.Info("tunnel: адрес подтверждён", "endpoint", endpoint)
 						return
@@ -646,6 +647,7 @@ func OpenWithFallbackEndpoints(ctx context.Context, opts Options, endpoints []st
 		}
 		wg.Wait()
 		bcancel()
+		cancelBatch()
 
 		if winner != nil {
 			return winner, nil
