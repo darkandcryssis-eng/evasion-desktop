@@ -11,12 +11,16 @@ import (
 
 const ReserveProxyAddress = "127.0.0.1:17659"
 
-// IsReserveTarget restricts the loopback DNS tunnel to the DoH bootstrap IPs.
+// IsReserveTarget restricts the loopback DNS tunnel to the DoH/DoT bootstrap IPs.
 func IsReserveTarget(address string) bool {
-	return address == "1.1.1.1:443" || address == "8.8.8.8:443"
+	switch address {
+	case "1.1.1.1:443", "8.8.8.8:443", "1.1.1.1:853", "8.8.8.8:853":
+		return true
+	}
+	return false
 }
 
-// DialReserve opens a byte stream to a DoH endpoint through the engine's
+// DialReserve opens a byte stream to a DoH/DoT endpoint through the engine's
 // loopback reserve. The caller still performs end-to-end TLS verification.
 func DialReserve(ctx context.Context, network, address string) (net.Conn, error) {
 	if !IsReserveTarget(address) {
