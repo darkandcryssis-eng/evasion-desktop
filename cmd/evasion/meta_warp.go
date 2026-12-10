@@ -515,6 +515,7 @@ func (r *metaReserve) Dial(ctx context.Context, network, addr string) (net.Conn,
 	if err != nil {
 		return r.direct(ctx, network, addr)
 	}
+	gatewayFallback := false
 	if r.youtubeDomain(host) {
 		r.mu.Lock()
 		selected, gateway := r.youtubeOn && r.youtubeGateway, r.gateway
@@ -527,10 +528,11 @@ func (r *metaReserve) Dial(ctx context.Context, network, addr string) (net.Conn,
 				r.noteYouTube(host)
 				return conn, nil
 			}
+			gatewayFallback = true
 		}
 	}
 	if tn := r.routed(host); tn != nil {
-		if conn, err := r.viaTunnel(ctx, tn, network, addr); err == nil {
+		if conn, err := r.viaTunnel(ctx, tn, network, addr, gatewayFallback); err == nil {
 			r.noteYouTube(host)
 			return conn, nil
 		}
@@ -587,7 +589,7 @@ func (r *metaReserve) routed(host string) metaDialer {
 	return tn
 }
 
-func (r *metaReserve) viaTunnel(ctx context.Context, tn metaDialer, network, addr string) (net.Conn, error) {
+func (r *metaReserve) viaTunnel(ctx context.Context, tn metaDialer, network, addr string, gatewayFallback bool) (net.Conn, error) {
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	conn, err := tn.DialContext(dctx, network, addr)
@@ -599,7 +601,7 @@ func (r *metaReserve) viaTunnel(ctx context.Context, tn metaDialer, network, add
 		}
 		return conn, nil
 	}
-	if ctx.Err() != nil || r.tunnel != tn {
+	if gatewayFallback || ctx.Err() != nil || r.tunnel != tn {
 		return nil, err
 	}
 	r.broken++
