@@ -498,6 +498,19 @@ func TestExecuteMD5SigInsertsOption(t *testing.T) {
 		t.Error("опция MD5 не найдена в отправленном фейке")
 	}
 
+	otherSink := &capture.SyntheticSink{}
+	if err := New().Execute(context.Background(), s, newConn(t, otherSink, nil)); err != nil {
+		t.Fatal(err)
+	}
+	_, otherTCP, _ := dissect(t, otherSink.Sent()[0])
+	for o := range th.Options() {
+		for other := range otherTCP.Options() {
+			if o.Kind == packet.TCPOptMD5 && other.Kind == packet.TCPOptMD5 && string(o.Value) == string(other.Value) {
+				t.Fatal("MD5 option was reused")
+			}
+		}
+	}
+
 	// Нагрузка не искажена, seq соответствует базовому, суммы сходятся.
 	pay, _ := d.Payload(sent[0].Data)
 	if string(pay) != string(tlsPayload) {

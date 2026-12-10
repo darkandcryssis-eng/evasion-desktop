@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"math/big"
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/capture"
@@ -9,9 +10,9 @@ import (
 	"github.com/fitting-1c/evasion/internal/quic"
 )
 
+var quicFakeHosts = [...]string{"www.google.com", "www.gstatic.com", "fonts.googleapis.com"}
+
 const (
-	// quicFakeHost — имя в подделке: посторонний QUIC к тому же владельцу адресов.
-	quicFakeHost = "www.google.com"
 	// quicFakeTTL — подделка доходит до фильтра провайдера и умирает раньше
 	// сервера, как подделки голоса.
 	quicFakeTTL = voiceDecoyTTL
@@ -93,7 +94,8 @@ func quicFakePacket(pkt capture.Packet) (capture.Packet, bool) {
 	if _, err := rand.Read(dcid); err != nil {
 		return capture.Packet{}, false
 	}
-	initial, ok := quic.BuildClientInitial(quicFakeHost, dcid)
+	variant, _ := rand.Int(rand.Reader, big.NewInt(int64(len(quicFakeHosts))))
+	initial, ok := quic.BuildClientInitial(quicFakeHosts[variant.Int64()], dcid)
 	if !ok {
 		return capture.Packet{}, false
 	}

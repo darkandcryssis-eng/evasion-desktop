@@ -22,6 +22,7 @@ import (
 	"github.com/fitting-1c/evasion/internal/packetexec"
 	"github.com/fitting-1c/evasion/internal/proxy"
 	"github.com/fitting-1c/evasion/internal/strategy"
+	"github.com/fitting-1c/evasion/internal/youtubetune"
 )
 
 // HelloParser извлекает из распознанного ClientHello то, что нужно для выбора и
@@ -1031,11 +1032,17 @@ func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []
 	}
 
 	input := desync.Input{
-		Direction:     core.DirectionOutbound,
-		Payload:       payload,
-		Ordinal:       1,
-		IsClientHello: true,
-		Cuts:          cuts,
+		Direction:           core.DirectionOutbound,
+		Payload:             payload,
+		Ordinal:             1,
+		IsClientHello:       true,
+		Cuts:                cuts,
+		RotateFakeTemplates: youtubetune.IsYouTube(sni),
+	}
+	if segmentLimit > 0 {
+		input.FakePayloadLimit = min(segmentLimit, safeSegment)
+	} else {
+		input.FakePayloadLimit = min(len(payload), safeSegment)
 	}
 	delayPlan := e.async != nil && strategy.RequiredCapabilities(sel.Strategy).Has(core.CapDelay)
 	if delayPlan {

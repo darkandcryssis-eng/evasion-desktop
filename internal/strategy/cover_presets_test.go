@@ -2,8 +2,7 @@ package strategy
 
 import "testing"
 
-// coverPresets — все cover-пресеты фиксированного размера для ActionTCPOverlap.
-// Базовый плюс SNI-варианты: приём рассчитывает, что каждый ровно 681 байт.
+// coverPresets — варианты cover-пресетов с общим верхним пределом.
 var coverPresets = []string{
 	PresetTLSCover681,
 	PresetTLSCover681Apple,
@@ -11,19 +10,19 @@ var coverPresets = []string{
 	PresetTLSCover681Yandex,
 }
 
-// Каждый cover-пресет должен быть в реестре и иметь РОВНО 681 байт. Смещение
-// overlap-пакета считается как L - M (M — длина cover'а); разошёлся размер —
-// рукопожатие под tcp_overlap сорвётся. Единый размер делает варианты
-// взаимозаменяемыми в одной стратегии.
 func TestCoverPresetsRegisteredAndSized(t *testing.T) {
 	const want = 681
 	for _, name := range coverPresets {
-		b, ok := FakePreset(name)
-		if !ok {
-			t.Fatalf("cover-пресет %q не зарегистрирован в fakePresets", name)
+		sizes := map[int]bool{}
+		for range 24 {
+			b, ok := FakePreset(name)
+			if !ok || len(b) < want-63 || len(b) > want {
+				t.Fatalf("cover %q: ok=%v, length %d outside [%d, %d]", name, ok, len(b), want-63, want)
+			}
+			sizes[len(b)] = true
 		}
-		if len(b) != want {
-			t.Fatalf("cover-пресет %q: %d байт, ожидали %d", name, len(b), want)
+		if len(sizes) < 2 {
+			t.Fatalf("cover %q has a fixed length", name)
 		}
 	}
 }

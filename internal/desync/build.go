@@ -1,8 +1,10 @@
 package desync
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"math/big"
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/core"
@@ -27,9 +29,7 @@ var ErrCutUnavailable = errors.New("desync: структурная точка р
 
 // BuildPlan разворачивает стратегию в план для одного события.
 //
-// Детерминирован и без ввода-вывода: одна и та же пара (стратегия, событие)
-// всегда даёт один и тот же план. Это и позволяет проверять desync золотыми
-// тестами офлайн (8.3).
+// Нагрузки именованных фейков генерируются заново для каждого плана.
 //
 // Если ни одно правило не сработало, план — сквозной пропуск: событие уходит
 // неизменным (одна операция OpSendReal с полной нагрузкой). Это безопасное
@@ -43,6 +43,11 @@ func BuildPlan(s *strategy.Strategy, in Input) (Plan, error) {
 
 	var ops []Op
 	matched := false
+	variant := 0
+	if in.RotateFakeTemplates {
+		n, _ := rand.Int(rand.Reader, big.NewInt(int64(strategy.FakeVariantCount)))
+		variant = int(n.Int64())
+	}
 
 	for i := range s.Rules {
 		r := &s.Rules[i]
@@ -53,7 +58,7 @@ func BuildPlan(s *strategy.Strategy, in Input) (Plan, error) {
 			continue
 		}
 		matched = true
-		b := builder{in: in}
+		b := builder{in: in, fakeVariant: variant}
 		produced, err := b.walk(r.Action, rootUnit(in.Payload))
 		if err != nil {
 			return Plan{}, err
@@ -119,10 +124,17 @@ func rootUnit(payload []byte) unit {
 // Нужен потому, что разрешение структурных точек требует доступа к Input, а
 // протаскивать его отдельным параметром через каждую функцию обхода значило бы
 // засорить все подписи. Состояния builder не имеет: обход остаётся
-// детерминированным и без побочных действий, что и позволяет проверять его
-// золотыми тестами (8.3).
+// независимым от сокетов и пакетов.
 type builder struct {
-	in Input
+	in          Input
+	fakeVariant int
+}
+
+func (b *builder) fakePreset(name string, budget int) ([]byte, bool) {
+	if b.in.FakePayloadLimit > 0 {
+		budget = min(budget, b.in.FakePayloadLimit)
+	}
+	return strategy.FakePresetVariant(name, budget, b.fakeVariant)
 }
 
 // clone возвращает копию единицы с независимым срезом правок.
@@ -218,17 +230,24 @@ func (b *builder) walk(a *strategy.Action, u unit) ([]Op, error) {
 // сегмент содержит cover и начало нагрузки, но начинается на len(cover) байт
 // раньше окна; сервер отбрасывает cover как out-of-window, а DPI его разбирает.
 func (b *builder) walkTCPOverlap(u unit, p *strategy.TCPOverlapParams) ([]Op, error) {
-	pattern, ok := strategy.FakePreset(p.Preset)
-	if !ok {
+	if !strategy.HasFakePreset(p.Preset) {
 		return nil, ErrMalformedStrategy
 	}
 	L := len(u.payload)
-	M := len(pattern)
 	if p.Offset > 0 {
 		cut, err := b.cutOffset(u, &strategy.FragmentParams{Offset: p.Offset})
-		if err != nil || cut == 0 || cut == L || M+cut > 1200 {
+		if cap := strategy.CoverPresetLimit(p.Preset); err != nil || cut == 0 || cut == L || (cap > 0 && cap+cut > 1200) {
 			return nil, fmt.Errorf("%w: split-seqovl offset %d недопустим для нагрузки %d байт", ErrCutUnavailable, p.Offset, L)
 		}
+		limit := 1200
+		if b.in.FakePayloadLimit > 0 {
+			limit = min(limit, b.in.FakePayloadLimit)
+		}
+		pattern, ok := b.fakePreset(p.Preset, limit-cut)
+		if !ok {
+			return nil, fmt.Errorf("%w: split-seqovl cover не помещается в %d байт", ErrCutUnavailable, limit-cut)
+		}
+		M := len(pattern)
 		firstPayload := make([]byte, 0, M+cut)
 		firstPayload = append(firstPayload, pattern...)
 		firstPayload = append(firstPayload, u.payload[:cut]...)
@@ -237,17 +256,11 @@ func (b *builder) walkTCPOverlap(u unit, p *strategy.TCPOverlapParams) ([]Op, er
 			{Kind: OpSendReal, Payload: u.payload[cut:], Frame: FrameSegment, StreamOffset: u.start + cut},
 		}, nil
 	}
-	if M >= L {
-		// Короткий ClientHello (без постквантового key_share): собираем cover
-		// той же личности на байт короче нагрузки вместо отказа.
-		if sized, ok := strategy.CoverPresetSized(p.Preset, L-1); ok {
-			pattern, M = sized, len(sized)
-		}
+	pattern, ok := b.fakePreset(p.Preset, L-1)
+	if !ok {
+		return nil, fmt.Errorf("%w: tcp_overlap cover не помещается в нагрузку %d байт", ErrCutUnavailable, L)
 	}
-	if M >= L {
-		return nil, fmt.Errorf("%w: tcp_overlap cover %d байт >= нагрузки %d байт, перекрытие невозможно",
-			ErrCutUnavailable, M, L)
-	}
+	M := len(pattern)
 	coverOp := Op{
 		Kind:         OpSendReal,
 		Payload:      pattern,
@@ -267,17 +280,27 @@ func (b *builder) walkTCPOverlap(u unit, p *strategy.TCPOverlapParams) ([]Op, er
 func (b *builder) walkTamper(a *strategy.Action, u unit, p *strategy.TamperParams) ([]Op, error) {
 	if p.Field == strategy.FieldPayload {
 		// Правка тела: подменяем нагрузку фейковыми байтами немедленно.
-		// Содержимое детерминировано: именованный пресет (готовая нагрузка,
-		// например безобидный ClientHello) либо синтетический узор заданной
+		// Именованный пресет (например ClientHello) либо синтетический узор заданной
 		// длины. Пресет уже проверен валидацией; отказ здесь — защита от прямого
 		// вызова BuildPlan с несогласованным деревом.
 		u = u.clone()
 		if p.Preset != "" {
-			b, ok := strategy.FakePreset(p.Preset)
-			if !ok {
+			if !strategy.HasFakePreset(p.Preset) {
 				return nil, ErrMalformedStrategy
 			}
-			u.payload = b
+			budget := strategy.MaxTCPFakePayload
+			for _, edit := range u.edits {
+				if edit.Field == strategy.FieldTCPSeq && edit.Mode == strategy.TamperAdd {
+					if delta := int32(edit.Value); delta < 0 {
+						budget = min(budget, int(-int64(delta)))
+					}
+				}
+			}
+			fake, ok := b.fakePreset(p.Preset, budget)
+			if !ok {
+				return nil, fmt.Errorf("%w: fake payload %q exceeds segment budget", ErrCutUnavailable, p.Preset)
+			}
+			u.payload = fake
 		} else {
 			u.payload = synthFakePayload(u.payload, p.Length)
 		}

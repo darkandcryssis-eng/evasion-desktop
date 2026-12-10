@@ -34,10 +34,9 @@ func TestTCPOverlapGeometry(t *testing.T) {
 	if !ok {
 		t.Fatal("базовый cover-пресет не найден в реестре")
 	}
-	M := len(cover)
 	// Нагрузка заведомо длиннее cover'а: берём M+64, чтобы была чистая зона
 	// L-M, где настоящие байты не перекрыты.
-	L := M + 64
+	L := 681 + 64
 	payload := bytes.Repeat([]byte{0xAB}, L)
 
 	plan, err := BuildPlan(overlapStrategy(strategy.PresetTLSCover681),
@@ -56,10 +55,11 @@ func TestTCPOverlapGeometry(t *testing.T) {
 	if coverOp.Kind != OpSendReal {
 		t.Fatalf("cover: вид %v, ожидали OpSendReal", coverOp.Kind)
 	}
-	if !tlsfake.EqualIgnoringRandom(coverOp.Payload, cover) {
+	if helloSNI(t, coverOp.Payload) != helloSNI(t, cover) {
 		t.Fatal("cover: нагрузка не совпадает с байтами пресета")
 	}
-	if coverOp.StreamOffset != L-M {
+	M := len(coverOp.Payload)
+	if M < 618 || M > 681 || coverOp.StreamOffset != L-M {
 		t.Fatalf("cover: смещение %d, ожидали %d (L-M)", coverOp.StreamOffset, L-M)
 	}
 
@@ -85,7 +85,7 @@ func TestTCPOverlapEdgeUnavailable(t *testing.T) {
 		name string
 		L    int
 	}{
-		{"cover не сжимается короче нагрузки", tlsfake.MinCoverSize("www.google.com")},
+		{"cover не сжимается короче нагрузки", tlsfake.MinFreshCoverSize("www.google.com")},
 		{"нагрузка много короче cover", 100},
 		{"пустая нагрузка L=0", 0},
 	}
@@ -105,8 +105,7 @@ func TestTCPOverlapEdgeUnavailable(t *testing.T) {
 // L = M+1 уже даёт перекрытие (чистая зона в 1 байт). Проверяет, что условие
 // именно M >= L (строгая граница), а не M > L или M >= L-1.
 func TestTCPOverlapMinimalWorking(t *testing.T) {
-	cover, _ := strategy.FakePreset(strategy.PresetTLSCover681)
-	M := len(cover)
+	M := tlsfake.MinFreshCoverSize("www.google.com")
 	payload := bytes.Repeat([]byte{0x1}, M+1)
 
 	plan, err := BuildPlan(overlapStrategy(strategy.PresetTLSCover681),
@@ -122,22 +121,14 @@ func TestTCPOverlapMinimalWorking(t *testing.T) {
 	}
 }
 
-// TestTCPOverlapAllCoverPresetsSameGeometry — все cover-пресеты (базовый и
-// SNI-варианты) имеют один размер 681, значит при одной нагрузке дают
-// идентичную геометрию смещений и различаются только байтами cover'а (SNI).
-// Это и есть инвариант взаимозаменяемости вариантов в одной стратегии.
-func TestTCPOverlapAllCoverPresetsSameGeometry(t *testing.T) {
+func TestTCPOverlapAllCoverPresetsUseActualLength(t *testing.T) {
 	const L = 681 + 64
 	payload := bytes.Repeat([]byte{0x5A}, L)
 
-	var firstOffset int
-	for i, name := range strategy.CoverPresetNames() {
+	for _, name := range strategy.CoverPresetNames() {
 		cover, ok := strategy.FakePreset(name)
 		if !ok {
 			t.Fatalf("cover-пресет %q не найден", name)
-		}
-		if len(cover) != 681 {
-			t.Fatalf("cover-пресет %q: %d байт, ожидали 681", name, len(cover))
 		}
 		plan, err := BuildPlan(overlapStrategy(name),
 			Input{Direction: core.DirectionOutbound, Payload: payload})
@@ -147,21 +138,16 @@ func TestTCPOverlapAllCoverPresetsSameGeometry(t *testing.T) {
 		if len(plan.Ops) != 2 {
 			t.Fatalf("%q: ожидали 2 операции, получили %d", name, len(plan.Ops))
 		}
-		if !tlsfake.EqualIgnoringRandom(plan.Ops[0].Payload, cover) {
+		if helloSNI(t, plan.Ops[0].Payload) != helloSNI(t, cover) {
 			t.Fatalf("%q: cover-операция несёт не байты своего пресета", name)
 		}
-		off := plan.Ops[0].StreamOffset
-		if i == 0 {
-			firstOffset = off
-		} else if off != firstOffset {
-			t.Fatalf("%q: смещение cover %d, у остальных %d — размеры разошлись",
-				name, off, firstOffset)
+		if c := plan.Ops[0]; len(c.Payload) > 681 || c.StreamOffset != L-len(c.Payload) {
+			t.Fatalf("%q: invalid cover length %d or offset %d", name, len(c.Payload), c.StreamOffset)
 		}
 	}
 }
 
 func TestTCPSplitSeqOverlapGeometry(t *testing.T) {
-	cover, _ := strategy.FakePreset(strategy.PresetTLSCover681)
 	payload := bytes.Repeat([]byte{0x5c}, 800)
 	s := overlapStrategy(strategy.PresetTLSCover681)
 	s.Rules[0].Action.Params.(*strategy.TCPOverlapParams).Offset = 1
@@ -169,11 +155,11 @@ func TestTCPSplitSeqOverlapGeometry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.Ops) != 2 || plan.Ops[0].StreamOffset != -len(cover) || plan.Ops[1].StreamOffset != 1 {
+	if len(plan.Ops) != 2 || plan.Ops[0].StreamOffset != 1-len(plan.Ops[0].Payload) || plan.Ops[1].StreamOffset != 1 {
 		t.Fatalf("unexpected split-seqovl geometry: %+v", plan.Ops)
 	}
-	wantFirst := append(append([]byte(nil), cover...), payload[0])
-	if !tlsfake.EqualIgnoringRandom(plan.Ops[0].Payload[:len(cover)], cover) || !bytes.Equal(plan.Ops[0].Payload[len(cover):], wantFirst[len(cover):]) || !bytes.Equal(plan.Ops[1].Payload, payload[1:]) {
+	coverLen := len(plan.Ops[0].Payload) - 1
+	if coverLen > 681 || helloSNI(t, plan.Ops[0].Payload[:coverLen]) != "www.google.com" || !bytes.Equal(plan.Ops[0].Payload[coverLen:], payload[:1]) || !bytes.Equal(plan.Ops[1].Payload, payload[1:]) {
 		t.Fatal("split-seqovl changed the real byte stream")
 	}
 	if payload[0] != 0x5c {
@@ -210,8 +196,8 @@ func TestTCPOverlapShortHelloShrinksCover(t *testing.T) {
 			t.Fatalf("L=%d: %v", L, err)
 		}
 		c := plan.Ops[0]
-		if len(c.Payload) != L-1 || c.StreamOffset != 1 {
-			t.Fatalf("L=%d: cover %d байт со смещением %d, ожидали %d и 1", L, len(c.Payload), c.StreamOffset, L-1)
+		if len(c.Payload) >= L || c.StreamOffset != L-len(c.Payload) {
+			t.Fatalf("L=%d: invalid cover length %d or offset %d", L, len(c.Payload), c.StreamOffset)
 		}
 		ch, err := tlsparse.ParseClientHello(c.Payload)
 		if err != nil {
@@ -224,4 +210,17 @@ func TestTCPOverlapShortHelloShrinksCover(t *testing.T) {
 			t.Fatalf("L=%d: настоящая нагрузка искажена", L)
 		}
 	}
+}
+
+func helloSNI(t *testing.T, payload []byte) string {
+	t.Helper()
+	ch, err := tlsparse.ParseClientHello(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sni, ok := ch.SNI(payload)
+	if !ok {
+		t.Fatal("ClientHello has no SNI")
+	}
+	return string(sni)
 }

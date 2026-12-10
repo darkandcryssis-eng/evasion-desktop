@@ -1,6 +1,7 @@
 package quicfake
 
 import (
+	"crypto/rand"
 	"encoding/binary"
 	"fmt"
 )
@@ -22,11 +23,6 @@ const (
 	scidLen                  = 0
 )
 
-// benignDCID — восемь байт DCID для фейка. Произвольные байты; важно не
-// повторять очевидные паттерны (все нули, все одинаковые): они опознавались бы
-// примитивным DPI как подозрительные.
-var benignDCID = [dcidLen]byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}
-
 // BenignInitial74 возвращает 74-байтный QUIC v1 Initial, пригодный как
 // нагрузка UDP decoy голоса Discord (строго 74 байта — размер шаблона IP
 // discovery). Если формат когда-нибудь поменяется, подгонка под 74 байта
@@ -37,30 +33,24 @@ var benignDCID = [dcidLen]byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}
 //	[0:1]   flags = 0xc0
 //	[1:5]   version = 0x00000001
 //	[5:6]   DCID len = 8
-//	[6:14]  DCID = benignDCID
+//	[6:14]  DCID = случайные байты
 //	[14:15] SCID len = 0
 //	[15:16] token len (varint, 1 байт) = 0
 //	[16:17] length (varint, 1 байт) = 57 (packet number + payload = 1 + 56)
 //	        — варинт помещается в 1 байт при значении < 64 (RFC 9000 §16).
 //	[17:18] packet number = 0x00
-//	[18:74] payload = детерминированный узор (56 байт)
-//
-// payload-узор — повторяющиеся `0xa5` (не нули, чтоб DPI, который считает
-// энтропию, видел непустой пакет; не рандомные, чтобы detкрэш был
-// воспроизводим в золотых тестах, 8.3).
+//	[18:74] payload = случайные байты (56 байт)
 func BenignInitial74() []byte {
 	out := make([]byte, 74)
 	out[0] = flagsLongInitialPN1
 	binary.BigEndian.PutUint32(out[1:5], quicV1Version)
 	out[5] = dcidLen
-	copy(out[6:14], benignDCID[:])
+	_, _ = rand.Read(out[6:14])
 	out[14] = scidLen
 	out[15] = 0  // token length varint = 0
 	out[16] = 57 // length varint = packet number (1) + payload (56)
 	out[17] = 0  // packet number (0x00)
-	for i := 18; i < 74; i++ {
-		out[i] = 0xa5
-	}
+	_, _ = rand.Read(out[18:])
 	return out
 }
 

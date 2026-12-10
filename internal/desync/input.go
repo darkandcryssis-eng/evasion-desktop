@@ -31,6 +31,10 @@ type Input struct {
 	// Payload — полезная нагрузка события (для исходящего ClientHello — байты
 	// записи TLS). Операции OpSendReal возвращают срезы именно этого буфера.
 	Payload []byte
+	// FakePayloadLimit caps the size of a generated fake; zero uses the default.
+	FakePayloadLimit int
+	// RotateFakeTemplates selects among otherwise equivalent fake templates.
+	RotateFakeTemplates bool
 	// Ordinal — порядковый номер события в своём направлении, с единицы.
 	// Нужен триггеру MatchNthPacket.
 	Ordinal int

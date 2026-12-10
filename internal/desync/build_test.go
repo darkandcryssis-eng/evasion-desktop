@@ -8,7 +8,6 @@ import (
 
 	"github.com/fitting-1c/evasion/internal/core"
 	"github.com/fitting-1c/evasion/internal/strategy"
-	"github.com/fitting-1c/evasion/internal/tlsfake"
 )
 
 // Помощники построения деревьев. Строим структуры напрямую, а не из JSON:
@@ -204,12 +203,8 @@ func TestBuildPlanFakePreset(t *testing.T) {
 	if fake.Kind != OpSendFake {
 		t.Fatalf("первая операция = %s, ожидался send_fake", fake.Kind)
 	}
-	want, ok := strategy.FakePreset(strategy.PresetTLSGoogle)
-	if !ok {
-		t.Fatal("пресет tls_clienthello_google не найден в реестре")
-	}
-	if !tlsfake.EqualIgnoringRandom(fake.Payload, want) {
-		t.Fatalf("нагрузка фейка не равна пресету: %d байт против %d", len(fake.Payload), len(want))
+	if got := helloSNI(t, fake.Payload); got != "www.google.com" {
+		t.Fatalf("fake SNI = %q, want www.google.com", got)
 	}
 	// Фейк не должен нести настоящую нагрузку (SNI discord) — проверяем, что
 	// содержимое пришло от пресета, а не от исходного ClientHello.
@@ -219,6 +214,37 @@ func TestBuildPlanFakePreset(t *testing.T) {
 	// Вторая ветвь — реальные данные, без правок.
 	if plan.Ops[1].Kind != OpSendReal {
 		t.Fatalf("вторая операция = %s, ожидался send_real", plan.Ops[1].Kind)
+	}
+}
+
+func TestBuildPlanRotatesFakeTemplatesBetweenConnections(t *testing.T) {
+	fake := func() *strategy.Action {
+		return tamper(strategy.TamperParams{
+			Field: strategy.FieldPayload, Mode: strategy.TamperReplace, Preset: strategy.PresetTLSGoogle,
+		}, send())
+	}
+	s := clientHelloRule(duplicate(fake(), duplicate(fake(), send())))
+	in := outboundHello("REAL-CLIENT-HELLO")
+	in.RotateFakeTemplates = true
+	in.FakePayloadLimit = 568
+	hosts := map[string]bool{}
+	for range 32 {
+		plan, err := BuildPlan(s, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, second := plan.Ops[0].Payload, plan.Ops[1].Payload
+		host := helloSNI(t, first)
+		if host != helloSNI(t, second) || bytes.Equal(first, second) {
+			t.Fatal("burst did not use fresh packets from the same template")
+		}
+		if len(first) > in.FakePayloadLimit || len(second) > in.FakePayloadLimit {
+			t.Fatal("fake exceeded the segment payload limit")
+		}
+		hosts[host] = true
+	}
+	if len(hosts) < 2 {
+		t.Fatal("connections did not rotate the fake SNI")
 	}
 }
 
