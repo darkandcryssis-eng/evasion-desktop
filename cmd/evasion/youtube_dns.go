@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fitting-1c/evasion/dnsshield"
 	"github.com/fitting-1c/evasion/internal/capture"
 	"github.com/fitting-1c/evasion/internal/dnsfix"
 	"github.com/fitting-1c/evasion/internal/windivert"
@@ -53,7 +54,7 @@ func (y *youtubeDNSFix) enable() bool {
 		defer sendMu.Unlock()
 		return handle.Send(p)
 	}
-	resolver := dnsfix.NewResolver()
+	resolver := &dnsfix.Resolver{Exchange: dnsshield.Default.Exchange}
 	fixer := &dnsfix.Fixer{
 		Match:    dnsfix.YouTube,
 		Resolver: resolver,

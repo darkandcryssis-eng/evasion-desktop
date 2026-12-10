@@ -39,6 +39,7 @@ type Resolver struct {
 	Endpoints []string
 	Client    *http.Client
 	Now       func() time.Time
+	Exchange  func(context.Context, []byte) ([]byte, error)
 
 	mu    sync.Mutex
 	cache map[string]cached
@@ -86,9 +87,13 @@ func (r *Resolver) Resolve(ctx context.Context, name string) ([]netip.Addr, erro
 	start := r.best
 	r.mu.Unlock()
 	var lastErr error
-	for i := range r.Endpoints {
-		idx := (start + i) % len(r.Endpoints)
-		v4, ttl4, err := r.ask(ctx, r.Endpoints[idx], name, TypeA)
+	endpoints := r.Endpoints
+	if r.Exchange != nil {
+		endpoints = []string{""}
+	}
+	for i := range endpoints {
+		idx := (start + i) % len(endpoints)
+		v4, ttl4, err := r.ask(ctx, endpoints[idx], name, TypeA)
 		if err != nil {
 			lastErr = err
 			if ctx.Err() != nil {
@@ -96,7 +101,7 @@ func (r *Resolver) Resolve(ctx context.Context, name string) ([]netip.Addr, erro
 			}
 			continue
 		}
-		v6, ttl6, _ := r.ask(ctx, r.Endpoints[idx], name, TypeAAAA)
+		v6, ttl6, _ := r.ask(ctx, endpoints[idx], name, TypeAAAA)
 		addrs := append(v4, v6...)
 		ttl := ttl4
 		if ttl6 != 0 && (ttl == 0 || ttl6 < ttl) {
@@ -132,6 +137,13 @@ func (r *Resolver) ask(ctx context.Context, endpoint, name string, qtype uint16)
 	query, err := BuildQuery(uint16(rand.N(1<<16)), name, qtype)
 	if err != nil {
 		return nil, 0, err
+	}
+	if r.Exchange != nil {
+		answer, err := r.Exchange(ctx, query)
+		if err != nil {
+			return nil, 0, err
+		}
+		return ParseAnswers(answer)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(query))
 	if err != nil {

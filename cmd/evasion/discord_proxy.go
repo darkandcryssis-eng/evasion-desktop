@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fitting-1c/evasion/dnsshield"
 	"github.com/fitting-1c/evasion/internal/discordproxy"
 	"github.com/fitting-1c/evasion/internal/gamefilter"
 	"github.com/fitting-1c/evasion/internal/netbind"
@@ -80,7 +81,8 @@ func startDiscordWatchProxy(parent context.Context, listen string, logger *slog.
 	ctx, cancel := context.WithCancel(parent)
 	p := &discordDirectProxy{Listen: ln.Addr().String(), cancel: cancel, done: make(chan struct{})}
 	dial := discordproxy.DialContextFunc((&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext)
-	picker := newDiscordAddrPicker(netbind.DialContextFunc(dial), logger)
+	shielded := dnsshield.Default.Dial(dnsshield.DialFunc(dial))
+	picker := newDiscordAddrPicker(netbind.DialContextFunc(shielded), logger)
 	picker.path, picker.pin, picker.unpin = discordAddrPath, pinDiscordAddrBlock, unpinDiscordAddrBlock
 	var server *discordproxy.Server
 	picker.onPick = func() { server.Drop(discordAddrHost) }

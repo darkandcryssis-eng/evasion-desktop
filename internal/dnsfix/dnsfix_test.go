@@ -1,6 +1,7 @@
 package dnsfix
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/capture"
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 func udpQueryPacket(t *testing.T, ipv6 bool, name string, qtype uint16) []byte {
@@ -230,16 +232,52 @@ func TestFixerAnswersBlockedNamesAndPassesOthers(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0] != addr {
 		t.Fatalf("подменённый ответ: %v %v", got, err)
 	}
-	// HTTPS-запрос получает пустой успешный ответ сразу, без DoH.
-	if !f.Handle(context.Background(), capture.Packet{Data: udpQueryPacket(t, false, "www.youtube.com", TypeHTTPS), Reinject: "out"}) {
-		t.Fatal("HTTPS-запрос не забран")
-	}
-	<-out.ch
-	if got, _, _ := ParseAnswers(out.pkts[1].Data[28:]); len(got) != 0 {
-		t.Fatal("на HTTPS-запрос пришли адреса")
-	}
-	if a, _, _ := f.Stats(); a != 2 {
+	if a, _, _ := f.Stats(); a != 1 {
 		t.Fatalf("подменено %d", a)
+	}
+}
+
+func TestFixerPreservesServiceBindings(t *testing.T) {
+	out := &sent{ch: make(chan struct{}, 2)}
+	ech := []byte{0, 1, 0, 0, 5, 0, 3, 1, 2, 3}
+	f := &Fixer{Match: YouTube, Send: out.send, Inbound: func(any) (any, bool) { return "inbound", true }}
+	respond := func(ctx context.Context, wire []byte) ([]byte, error) {
+		var q dnsmessage.Message
+		if err := q.Unpack(wire); err != nil {
+			return nil, err
+		}
+		q.Response = true
+		typ := q.Questions[0].Type
+		q.Answers = []dnsmessage.Resource{{
+			Header: dnsmessage.ResourceHeader{Name: q.Questions[0].Name, Type: typ, Class: dnsmessage.ClassINET, TTL: 60},
+			Body:   &dnsmessage.UnknownResource{Type: typ, Data: ech},
+		}}
+		return q.Pack()
+	}
+	f.Resolver = &Resolver{Exchange: respond}
+	for i, typ := range []uint16{TypeHTTPS, TypeSVCB} {
+		pkt := udpQueryPacket(t, false, "www.youtube.com", typ)
+		want, err := respond(t.Context(), pkt[28:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !f.Handle(t.Context(), capture.Packet{Data: pkt, Reinject: "out"}) {
+			t.Fatalf("type %d not handled", typ)
+		}
+		select {
+		case <-out.ch:
+		case <-time.After(3 * time.Second):
+			t.Fatal("no reply")
+		}
+		if got := out.pkts[i].Data[28:]; !bytes.Equal(got, want) {
+			t.Fatalf("type %d binding not preserved: got %x want %x", typ, got, want)
+		}
+	}
+	if f.Handle(t.Context(), capture.Packet{Data: udpQueryPacket(t, false, "www.youtube.com", 16), Reinject: "out"}) {
+		t.Fatal("unrelated query type intercepted")
+	}
+	if f.Handle(t.Context(), capture.Packet{Data: udpQueryPacket(t, false, "example.com", TypeHTTPS), Reinject: "out"}) {
+		t.Fatal("unrelated domain intercepted")
 	}
 }
 

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/fitting-1c/evasion/dnsshield"
 )
 
 // Public relay snapshot from Flowseal/tg-ws-proxy (MIT; see LICENSE).
@@ -164,13 +166,15 @@ func normalizeDomains(values []string) []string {
 
 func communityHTTPClient() *http.Client {
 	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
+	shielded := dnsshield.Default.Dial(dialer.DialContext)
 	transport := &http.Transport{Proxy: http.ProxyFromEnvironment}
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
-		if err == nil && strings.EqualFold(host, "raw.githubusercontent.com") {
-			address = net.JoinHostPort("185.199.109.133", port)
+		conn, dialErr := shielded(ctx, network, address)
+		if dialErr != nil && err == nil && ctx.Err() == nil && strings.EqualFold(host, "raw.githubusercontent.com") {
+			return dialer.DialContext(ctx, network, net.JoinHostPort("185.199.109.133", port))
 		}
-		return dialer.DialContext(ctx, network, address)
+		return conn, dialErr
 	}
 	return &http.Client{Timeout: 10 * time.Second, Transport: transport}
 }

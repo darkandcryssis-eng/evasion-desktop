@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fitting-1c/evasion/dnsshield"
 	"github.com/fitting-1c/evasion/internal/hosts"
 )
 
@@ -101,7 +102,7 @@ func newYouTubeImagePin(p *youtubeMux, logger *slog.Logger) *youtubeImagePin {
 	return &youtubeImagePin{
 		log: logger,
 		lookup: func(ctx context.Context, host string) []string {
-			addrs, _ := net.DefaultResolver.LookupIP(ctx, "ip4", host)
+			addrs, _ := dnsshield.Default.LookupNetIP(ctx, "ip4", host)
 			out := make([]string, 0, len(addrs))
 			for _, addr := range addrs {
 				out = append(out, addr.String())

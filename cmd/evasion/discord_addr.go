@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fitting-1c/evasion/dnsshield"
 	"github.com/fitting-1c/evasion/internal/hosts"
 	"github.com/fitting-1c/evasion/internal/netbind"
 )
@@ -142,7 +143,7 @@ func (p *discordAddrPicker) awaitFirst(ctx context.Context) {
 func newDiscordAddrPicker(base netbind.DialContextFunc, logger *slog.Logger) *discordAddrPicker {
 	p := &discordAddrPicker{base: base, log: logger, served: make(map[string]bool), refused: make(map[string]time.Time), warned: make(map[string]bool), wake: make(chan struct{}, 1), settled: make(chan struct{})}
 	p.lookup = func(ctx context.Context, host string) ([]string, error) {
-		addrs, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
+		addrs, err := dnsshield.Default.LookupNetIP(ctx, "ip4", host)
 		out := make([]string, 0, len(addrs))
 		for _, addr := range addrs {
 			out = append(out, addr.String())
