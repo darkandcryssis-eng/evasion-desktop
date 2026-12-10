@@ -218,11 +218,20 @@ func (s *Store) ApplySigned(raw, sig []byte) (*Bundle, bool, error) {
 			return nil, false, err
 		}
 		// Preserve current verified active disk bundle as previous for rollback.
+		// Fail before modifying active files if the rollback backup cannot be persisted.
+		var prevCurRaw []byte
 		if curRaw, err1 := os.ReadFile(filepath.Join(s.dir, activeBundleFile)); err1 == nil {
 			if curSig, err2 := os.ReadFile(filepath.Join(s.dir, activeSigFile)); err2 == nil {
 				if Verify(curRaw, curSig, s.publicKey) == nil {
-					_ = writeAtomic(filepath.Join(s.dir, prevBundleFile), curRaw)
-					_ = writeAtomic(filepath.Join(s.dir, prevSigFile), curSig)
+					if err := writeAtomic(filepath.Join(s.dir, prevBundleFile), curRaw); err != nil {
+						s.lastError = err.Error()
+						return nil, false, err
+					}
+					if err := writeAtomic(filepath.Join(s.dir, prevSigFile), curSig); err != nil {
+						s.lastError = err.Error()
+						return nil, false, err
+					}
+					prevCurRaw = curRaw
 				}
 			}
 		}
@@ -231,7 +240,11 @@ func (s *Store) ApplySigned(raw, sig []byte) (*Bundle, bool, error) {
 			return nil, false, err
 		}
 		if err := writeAtomic(filepath.Join(s.dir, activeSigFile), sig); err != nil {
-			_ = os.Remove(filepath.Join(s.dir, activeBundleFile))
+			if len(prevCurRaw) > 0 {
+				_ = writeAtomic(filepath.Join(s.dir, activeBundleFile), prevCurRaw)
+			} else {
+				_ = os.Remove(filepath.Join(s.dir, activeBundleFile))
+			}
 			s.lastError = err.Error()
 			return nil, false, err
 		}
