@@ -22,9 +22,10 @@ import (
 // адресом, с которого картинка действительно скачалась. Блок снимается при
 // остановке обхода.
 const (
-	youtubeImageHost    = "i.ytimg.com"
-	youtubeImageBlockID = "youtube-image"
-	youtubeImageURL     = "https://i.ytimg.com/vi/M7lc1UVf-VE/default.jpg"
+	youtubeImageHost        = "i.ytimg.com"
+	youtubeImageBlockID     = "youtube-image"
+	youtubeImageURL         = "https://i.ytimg.com/vi/M7lc1UVf-VE/maxresdefault.jpg"
+	youtubeImageFallbackURL = "https://i.ytimg.com/vi/M7lc1UVf-VE/sddefault.jpg"
 	// youtubeImageParallel — сколько адресов превью проверяется одновременно.
 	youtubeImageParallel = 8
 )
@@ -111,7 +112,7 @@ func newYouTubeImagePin(p *youtubeMux, logger *slog.Logger) *youtubeImagePin {
 			pinned := context.WithValue(ctx, youtubePinKey{}, ip)
 			for pass := 0; pass < 2; pass++ {
 				for _, short := range []bool{false, true} {
-					if !p.probe(pinned, "active", "image", youtubeImageURL, short).OK {
+					if !p.probeImage(pinned, "active", short).OK {
 						return false
 					}
 				}

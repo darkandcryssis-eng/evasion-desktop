@@ -126,9 +126,7 @@ type youtubeMux struct {
 	lastWake    time.Time
 	wake        chan struct{}
 	cancelRound context.CancelFunc
-	// deep — проверка сайта качает страницу целиком, а не ждёт пустой ответ:
-	// так ловится путь, который пропускает рукопожатие и замораживает данные.
-	deep bool
+	mediaStalls youtubeMediaStalls
 	// liveHellos/liveRetx — живые ClientHello браузера к YouTube и их повторы
 	// при текущем профиле. Повтор — рукопожатие не прошло с первого раза, и
 	// видео ждёт секунду и больше: так виден профиль, который «работает через раз».
@@ -179,6 +177,7 @@ func (p *youtubeMux) Select(m proxy.ConnMeta) proxy.Selection {
 		}
 		p.liveHellos++
 		if validMediaHost(m.SNI) {
+			p.mediaStalls.register(m, now)
 			cancelRound = p.noteMediaLocked(m.SNI, now)
 		}
 	}
@@ -228,6 +227,7 @@ func (p *youtubeMux) set(name string) {
 	p.mu.Lock()
 	if p.active != name {
 		p.liveHellos, p.liveRetx, p.flakyStreak = 0, 0, 0
+		p.mediaStalls.reset()
 	}
 	p.active = name
 	p.mu.Unlock()
@@ -357,9 +357,6 @@ func (p *youtubeMux) lease(c net.Conn, name string) net.Conn {
 // Candidate selection is limited to that exact endpoint; user flows keep active.
 func (p *youtubeMux) probe(ctx context.Context, name, target, url string, short bool) youtubeCheck {
 	r := youtubeCheck{Target: target, Stage: "tcp"}
-	if target == "site_page" {
-		r.Target = "site"
-	}
 	var traceMu sync.Mutex
 	phase := "tcp"
 	stage := func(s string) { traceMu.Lock(); phase = s; traceMu.Unlock() }
@@ -405,7 +402,7 @@ func (p *youtubeMux) probe(ctx context.Context, name, target, url string, short 
 	}
 	req.Header.Set("User-Agent", "Evasion-Connection-Check/2")
 	req.Header.Set("Cache-Control", "no-cache")
-	if target == "site_page" {
+	if target == "site" || target == "image" {
 		req.Header.Set("Accept-Encoding", "identity")
 	}
 	start := time.Now()
@@ -435,19 +432,17 @@ func (p *youtubeMux) probe(ctx context.Context, name, target, url string, short 
 	r.Stage = "http"
 	switch target {
 	case "site":
-		r.OK = r.Code == http.StatusNoContent
-	case "site_page":
-		switch {
-		case r.Code == http.StatusOK:
+		if r.Code == http.StatusOK {
 			n, _ := io.Copy(io.Discard, io.LimitReader(response.Body, youtubePageBytes))
 			r.OK = n >= youtubePageBytes
-		case r.Code >= 300 && r.Code < 400:
-			r.OK = true
 		}
 	case "image":
 		if r.Code == http.StatusOK {
-			data, err := io.ReadAll(io.LimitReader(response.Body, 65537))
-			r.OK = err == nil && len(data) > 32 && len(data) <= 65536 && data[0] == 0xff && data[1] == 0xd8
+			var magic [2]byte
+			if _, err := io.ReadFull(response.Body, magic[:]); err == nil && magic == [2]byte{0xff, 0xd8} {
+				n, _ := io.Copy(io.Discard, io.LimitReader(response.Body, youtubePageBytes-int64(len(magic))))
+				r.OK = n+int64(len(magic)) >= youtubePageBytes
+			}
 		}
 	case "media_transport":
 		r.OK = r.Code == http.StatusNoContent || r.Code == http.StatusNotFound
@@ -455,19 +450,27 @@ func (p *youtubeMux) probe(ctx context.Context, name, target, url string, short 
 	r.MS = time.Since(start).Milliseconds()
 	return r
 }
+
+func (p *youtubeMux) probeImage(ctx context.Context, name string, short bool) youtubeCheck {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	check := p.probe(ctx, name, "image", youtubeImageURL, short)
+	if check.Code == http.StatusNotFound && ctx.Err() == nil {
+		fallback := p.probe(ctx, name, "image", youtubeImageFallbackURL, short)
+		fallback.MS += check.MS
+		return fallback
+	}
+	return check
+}
+
 func (p *youtubeMux) measure(ctx context.Context, name string, short bool) []youtubeCheck {
 	media, _ := p.mediaHost()
-	site := struct{ key, url string }{"site", "https://www.youtube.com/generate_204"}
-	if p.deep {
-		site.key, site.url = "site_page", "https://www.youtube.com/"
-	}
-	targets := []struct{ key, url string }{site, {"image", "https://i.ytimg.com/vi/M7lc1UVf-VE/default.jpg"}, {"media_transport", "https://" + media + "/generate_204"}}
-	ch := make(chan youtubeCheck, len(targets))
-	for _, v := range targets {
-		go func(key, url string) { ch <- p.probe(ctx, name, key, url, short) }(v.key, v.url)
-	}
-	checks := make([]youtubeCheck, 0, len(targets))
-	for range targets {
+	ch := make(chan youtubeCheck, 3)
+	go func() { ch <- p.probe(ctx, name, "site", "https://www.youtube.com/", short) }()
+	go func() { ch <- p.probeImage(ctx, name, short) }()
+	go func() { ch <- p.probe(ctx, name, "media_transport", "https://"+media+"/generate_204", short) }()
+	checks := make([]youtubeCheck, 0, cap(ch))
+	for range cap(ch) {
 		checks = append(checks, <-ch)
 	}
 	return checks
@@ -538,7 +541,8 @@ type youtubeRecovery struct {
 	// перепроверить сразу.
 	onDNSBlocked func() bool
 	// flakyUntil — профили, признанные ненадёжными по живому трафику.
-	flakyUntil map[string]time.Time
+	flakyUntil      map[string]time.Time
+	mediaStallUntil map[string]time.Time
 }
 
 // Verify both handshake shapes concurrently, retaining full probe timeouts.
@@ -681,6 +685,8 @@ func (a *youtubeRecovery) resetNetwork(id string, clearMedia bool) {
 		a.p.active = "current"
 	}
 	if clearMedia {
+		a.p.mediaStalls.reset()
+		a.mediaStallUntil = nil
 		a.p.media = ""
 		a.p.mediaAt = time.Time{}
 		a.p.lastUse = time.Time{}
@@ -798,8 +804,21 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 	a.state.CheckedAt = time.Now().UTC()
 	a.checkedShape[shape] = true
 	hellos, retx, flaky := a.p.flaky()
+	name := a.state.Profile
+	now := time.Now()
+	if host, stalls := a.p.takeMediaStalls(now); stalls >= youtubeMediaMinStalls {
+		if a.mediaStallUntil == nil {
+			a.mediaStallUntil = map[string]time.Time{}
+		}
+		a.mediaStallUntil[name] = now.Add(youtubeFlakyCooldown)
+		if a.log != nil {
+			a.log.Warn("YouTube: потоки видео зависают около 16 КиБ, ищем другой профиль",
+				"профиль", name, "узел_видео", host, "потоков", stalls)
+		}
+		a.lastScan = time.Time{}
+	}
+	mediaStalled := now.Before(a.mediaStallUntil[name])
 	if flaky {
-		name := a.p.current()
 		if a.flakyUntil == nil {
 			a.flakyUntil = map[string]time.Time{}
 		}
@@ -809,10 +828,12 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 				"профиль", name, "рукопожатий", hellos, "повторов", retx)
 		}
 		a.lastScan = time.Time{}
+	}
+	if flaky || mediaStalled {
 		a.failureByShape[shape] = max(a.failureByShape[shape], 1)
 		a.consecutive = max(a.consecutive, 1)
 	}
-	if youtubeHealthy(checks) && !flaky {
+	if youtubeHealthy(checks) && !flaky && !mediaStalled {
 		a.state.HealthyAt = time.Now().UTC()
 		a.consecutive = 0
 		a.failureByShape[shape] = 0
@@ -885,7 +906,7 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		return 30 * time.Second
 	}
 	a.lastScan = time.Now()
-	if youtubeOnlyImageFailed(checks) {
+	if !mediaStalled && youtubeOnlyImageFailed(checks) {
 		// Сайт и видео идут, не грузятся только превью: общий профиль не
 		// трогаем, а узлам превью подбираем свой.
 		a.state.Phase = "recovering"
@@ -939,7 +960,7 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		if latest, _ := a.p.mediaHost(); latest != media {
 			return 0
 		}
-		if until, bad := a.flakyUntil[name]; bad && time.Now().Before(until) {
+		if now := time.Now(); now.Before(a.flakyUntil[name]) || now.Before(a.mediaStallUntil[name]) {
 			continue
 		}
 		// Check the committed production selector too; rollback on any regression.
@@ -1043,7 +1064,7 @@ func (a *youtubeRecovery) emit() {
 }
 
 func measureYouTubeReserve(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error), media string, short bool) []youtubeCheck {
-	p := &youtubeMux{dial: dial, media: media, deep: true}
+	p := &youtubeMux{dial: dial, media: media}
 	return p.measure(ctx, "", short)
 }
 
