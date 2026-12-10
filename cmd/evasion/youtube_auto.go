@@ -438,10 +438,14 @@ func (p *youtubeMux) probe(ctx context.Context, name, target, url string, short 
 		}
 	case "image":
 		if r.Code == http.StatusOK {
+			minBytes := int64(youtubePageBytes)
+			if url == youtubeImageFallbackURL {
+				minBytes = youtubeImageFallbackMinBytes
+			}
 			var magic [2]byte
 			if _, err := io.ReadFull(response.Body, magic[:]); err == nil && magic == [2]byte{0xff, 0xd8} {
-				n, _ := io.Copy(io.Discard, io.LimitReader(response.Body, youtubePageBytes-int64(len(magic))))
-				r.OK = n+int64(len(magic)) >= youtubePageBytes
+				n, _ := io.Copy(io.Discard, io.LimitReader(response.Body, minBytes-int64(len(magic))))
+				r.OK = n+int64(len(magic)) >= minBytes
 			}
 		}
 	case "media_transport":

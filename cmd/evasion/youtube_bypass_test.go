@@ -52,11 +52,12 @@ func TestYouTubeImageProbeNeedsLargeJPEG(t *testing.T) {
 		want         bool
 	}{
 		{"large JPEG", youtubePageBytes, 200, true, true},
+		{"maxres too small", youtubeImageFallbackMinBytes, 200, true, false},
 		{"frozen early", 16 << 10, 200, true, false},
 		{"empty response", 0, 200, true, false},
 		{"wrong format", youtubePageBytes, 200, false, false},
-		{"fallback JPEG", youtubePageBytes + 100, 404, true, true},
-		{"fallback too small", youtubePageBytes - 1, 404, true, false},
+		{"fallback JPEG", youtubeImageFallbackMinBytes, 404, true, true},
+		{"fallback too small", youtubeImageFallbackMinBytes - 1, 404, true, false},
 		{"no fallback on forbidden", youtubePageBytes, 403, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

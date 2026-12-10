@@ -22,10 +22,11 @@ import (
 // адресом, с которого картинка действительно скачалась. Блок снимается при
 // остановке обхода.
 const (
-	youtubeImageHost        = "i.ytimg.com"
-	youtubeImageBlockID     = "youtube-image"
-	youtubeImageURL         = "https://i.ytimg.com/vi/M7lc1UVf-VE/maxresdefault.jpg"
-	youtubeImageFallbackURL = "https://i.ytimg.com/vi/M7lc1UVf-VE/sddefault.jpg"
+	youtubeImageHost             = "i.ytimg.com"
+	youtubeImageBlockID          = "youtube-image"
+	youtubeImageURL              = "https://i.ytimg.com/vi/M7lc1UVf-VE/maxresdefault.jpg"
+	youtubeImageFallbackURL      = "https://i.ytimg.com/vi/M7lc1UVf-VE/sddefault.jpg"
+	youtubeImageFallbackMinBytes = 32 << 10
 	// youtubeImageParallel — сколько адресов превью проверяется одновременно.
 	youtubeImageParallel = 8
 )
