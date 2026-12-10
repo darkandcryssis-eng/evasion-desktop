@@ -38,6 +38,7 @@ import (
 	"github.com/fitting-1c/evasion/internal/store"
 	"github.com/fitting-1c/evasion/internal/strategy"
 	"github.com/fitting-1c/evasion/internal/telegramtune"
+	"github.com/fitting-1c/evasion/internal/tunnel"
 	"github.com/fitting-1c/evasion/internal/vantage"
 	"github.com/fitting-1c/evasion/internal/windivert"
 	"github.com/fitting-1c/evasion/internal/youtubetune"
@@ -390,6 +391,16 @@ func runIntercept(opts interceptOptions) error {
 			warpReserve = reserve
 			defer stopReserve()
 			if reserve != nil {
+				if cfg.BYOGateway.Enabled {
+					gateway, err := tunnel.NewGatewayDialer(cfg.BYOGateway.Endpoint)
+					if err != nil {
+						logger.Warn("резерв BYO-Gateway недоступен, прямой обход не меняется", "err", err)
+					} else {
+						reserve.mu.Lock()
+						reserve.gateway = gateway
+						reserve.mu.Unlock()
+					}
+				}
 				logger.Info("резерв WARP для YouTube, Instagram и Threads поднят на своём прокси, независимо от Discord", "listen", defaultSiteReserveListen)
 			}
 		}
@@ -707,10 +718,19 @@ func runIntercept(opts interceptOptions) error {
 			monitor.tunnelActive = warpReserve.YouTubePACActive
 			warpReserve.ObserveYouTube(youtube.NoteTunneledMedia)
 			monitor.tunnelMeasure = warpReserve.MeasureYouTube
+			if gateway := warpReserve.gateway; gateway != nil {
+				monitor.gatewayMeasure = func(ctx context.Context, media string, short bool) []youtubeCheck {
+					return measureYouTubeReserve(ctx, gateway.DialContext, media, short)
+				}
+			}
 			monitor.route = func(enabled bool) {
-				warpReserve.SetYouTube(enabled)
+				warpReserve.setYouTube(enabled, monitor.onGateway)
+				monitor.routeName = "warp"
+				if monitor.onGateway {
+					monitor.routeName = "byo_gateway"
+				}
 				if enabled {
-					logger.Warn("YouTube: прямой обход не проходит, YouTube уводится в WARP")
+					logger.Warn("YouTube: прямой обход не проходит, включён резерв", "маршрут", monitor.routeName)
 				} else {
 					logger.Info("YouTube: прямой обход восстановлен, YouTube снова идёт напрямую")
 				}

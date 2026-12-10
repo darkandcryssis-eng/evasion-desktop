@@ -323,6 +323,28 @@ func TestJunkBindPrependsJunkOnlyOnHandshakeInitiation(t *testing.T) {
 	}
 }
 
+func TestPublicWARPPreambleKeepsWireGuardInitiationUnchanged(t *testing.T) {
+	rec := &recordingBind{}
+	b := newObfuscatedBind(rec, Obfuscation{CPS: publicWARPPreamble()})
+	initiation := make([]byte, wgHandshakeInitiationLen)
+	initiation[0] = wgHandshakeInitiationType
+	initiation[len(initiation)-1] = 17
+	if err := b.Send([][]byte{initiation}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.sent) != 6 {
+		t.Fatalf("got %d packets, want I1–I5 followed by the handshake", len(rec.sent))
+	}
+	for i, packet := range rec.sent[:5] {
+		if packet[0] <= 4 {
+			t.Fatalf("I%d collides with a WireGuard message type", i+1)
+		}
+	}
+	if string(rec.sent[5]) != string(initiation) {
+		t.Fatal("modified WireGuard handshake")
+	}
+}
+
 func TestObfuscationProfilesEmitMimicJunkThenInitiation(t *testing.T) {
 	if p := WARPObfuscationProfiles[0]; p.Mimic != MimicNone || p.Junk != 4 {
 		t.Fatalf("first profile must keep the previous behaviour (4 junk, no mimic), got %+v", p)

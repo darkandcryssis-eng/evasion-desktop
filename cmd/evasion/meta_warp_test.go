@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/fitting-1c/evasion/internal/tunnel"
 )
 
 func TestSiteReserveStartsWhenDiscordPortIsBusy(t *testing.T) {
@@ -125,6 +127,13 @@ func newTestMeta(t *testing.T, pac *fakePAC, tn *fakeMetaTunnel) (*metaReserve, 
 	now := time.Unix(1_700_000_000, 0)
 	r.now = func() time.Time { return now }
 	r.open = func(context.Context) (metaDialer, error) { return tn, nil }
+	r.probeHealth = func(ctx context.Context, tn tunnel.TunnelDialer) error {
+		conn, err := tn.DialContext(ctx, "tcp", "1.1.1.1:443")
+		if err == nil {
+			_ = conn.Close()
+		}
+		return err
+	}
 	t.Cleanup(func() { r.Close(); youtubeFlakyQuiet.Store(0) })
 	return r, &now
 }
@@ -456,6 +465,14 @@ func TestMetaReserveCheckReplacesDeadTunnel(t *testing.T) {
 
 func TestMetaReserveCheckKeepsLiveTunnel(t *testing.T) {
 	r, now := newTestMeta(t, &fakePAC{}, &fakeMetaTunnel{})
+	probe := r.probeHealth
+	r.probeHealth = func(ctx context.Context, tn tunnel.TunnelDialer) error {
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) < 6*time.Second {
+			return context.DeadlineExceeded
+		}
+		return probe(ctx, tn)
+	}
 	live := &fakeMetaTunnel{}
 	routeMetaGroup(r, *now, live)
 	r.check()

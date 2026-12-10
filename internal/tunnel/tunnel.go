@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/netip"
@@ -109,7 +110,10 @@ type Options struct {
 	// двусторонний UDP-обмен внутри туннеля (DNS-запрос на 1.1.1.1:53), чтобы
 	// отсеивать endpoint-ы, на которых провайдер пропускает рукопожатие, но
 	// режет транспортные пакеты WireGuard.
-	VerifyUDP bool
+	VerifyUDP  bool
+	Service    ServiceProbe
+	Supervisor Supervisor
+	PublicWARP bool
 }
 
 // Open поднимает туннель.
@@ -177,6 +181,12 @@ func Open(opts Options) (*Tunnel, error) {
 	}
 
 	bind := conn.NewDefaultBind()
+	if opts.PublicWARP {
+		if !opts.Obfuscation.enabled() {
+			opts.Obfuscation.Junk = opts.HandshakeJunk
+		}
+		opts.Obfuscation.CPS = publicWARPPreamble()
+	}
 	if opts.Obfuscation.enabled() {
 		bind = newObfuscatedBind(bind, opts.Obfuscation)
 	} else if opts.HandshakeJunk > 0 {
@@ -197,7 +207,11 @@ func Open(opts Options) (*Tunnel, error) {
 
 	// UAPI-конфиг: WireGuard принимает текстовое описание пира с ключами в
 	// HEX-формате. Base64 из wg-quick конфига сюда не подходит; конвертируем.
-	uapi, err := buildUAPI(opts.Account, endpoint)
+	keepalive := 25
+	if opts.PublicWARP {
+		keepalive = warpKeepalive()
+	}
+	uapi, err := buildUAPIWithKeepalive(opts.Account, endpoint, keepalive)
 	if err != nil {
 		dev.Close()
 		return nil, err
@@ -210,6 +224,9 @@ func Open(opts Options) (*Tunnel, error) {
 		dev.Close()
 		return nil, fmt.Errorf("tunnel: Up: %w", err)
 	}
+	if opts.PublicWARP {
+		go jitterWARPKeepalive(dev, opts.Account.PeerPublicKey)
+	}
 
 	return opened(&Tunnel{
 		device:   dev,
@@ -219,6 +236,27 @@ func Open(opts Options) (*Tunnel, error) {
 		ipv4:     opts.Account.IPv4,
 		ipv6:     opts.Account.IPv6,
 	}), nil
+}
+
+func warpKeepalive() int { return 21 + rand.IntN(9) }
+
+func jitterWARPKeepalive(dev *device.Device, peerKey string) {
+	key, err := b64ToHex(peerKey)
+	if err != nil {
+		return
+	}
+	tick := time.NewTicker(11 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-dev.Wait():
+			return
+		case <-tick.C:
+			if err := dev.IpcSet(fmt.Sprintf("public_key=%s\nupdate_only=true\npersistent_keepalive_interval=%d\n", key, warpKeepalive())); err != nil {
+				return
+			}
+		}
+	}
 }
 
 // ListenUDP открывает несвязанный UDP-сокет внутри туннеля для IPv4 или IPv6.
@@ -274,6 +312,10 @@ func buildDNSProbeQuery(txid uint16, padBytes int) []byte {
 // шлёт два DNS-запроса на 8.8.8.8:53 (обычный и ~128-байтный с EDNS0-padding,
 // сопоставимый со STUN/TURN) и ждёт оба ответа в пределах ctx.
 func (t *Tunnel) ProbeUDP(ctx context.Context) error {
+	return t.probeUDP(ctx, nil)
+}
+
+func (t *Tunnel) probeUDP(ctx context.Context, received func(int)) error {
 	pc, err := t.ListenUDP(false)
 	if err != nil {
 		return err
@@ -311,14 +353,18 @@ func (t *Tunnel) ProbeUDP(ctx context.Context) error {
 			return fmt.Errorf("tunnel: UDP probe write: %w", err)
 		}
 		for {
-			n, _, err := pc.ReadFrom(buf[:])
+			n, from, err := pc.ReadFrom(buf[:])
 			if err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
 				return fmt.Errorf("tunnel: UDP probe read: %w", err)
 			}
-			if n >= 12 && buf[0] == byte(p.txid>>8) && buf[1] == byte(p.txid) {
+			if n >= 12 && from.String() == target.String() && buf[2]&0x80 != 0 &&
+				buf[0] == byte(p.txid>>8) && buf[1] == byte(p.txid) {
+				if received != nil {
+					received(n)
+				}
 				break
 			}
 		}
@@ -484,65 +530,7 @@ func OpenWithFallback(opts Options, ports []int, perPortTimeout time.Duration) (
 // OpenWithFallbackContext — как OpenWithFallback, но немедленно прерывает
 // перебор портов при отмене ctx.
 func OpenWithFallbackContext(ctx context.Context, opts Options, ports []int, perPortTimeout time.Duration) (*Tunnel, error) {
-	if opts.Account == nil {
-		return nil, fmt.Errorf("tunnel: не задан account")
-	}
-	if len(ports) == 0 {
-		return nil, fmt.Errorf("tunnel: пустой список портов для перебора")
-	}
-	origEndpoint := opts.Account.PeerEndpoint
-	host, _, err := net.SplitHostPort(origEndpoint)
-	if err != nil {
-		return nil, fmt.Errorf("tunnel: endpoint %q не разбирается: %w", origEndpoint, err)
-	}
-	// Для перебора нужен IP (не DNS-имя): WARPFallbackPorts применяются к
-	// anycast-IP, а имя мы и так подменяем через fallback в resolveEndpoint.
-	if _, err := netip.ParseAddr(host); err != nil {
-		resolved, rerr := resolveEndpoint(origEndpoint)
-		if rerr != nil {
-			return nil, rerr
-		}
-		host, _, _ = net.SplitHostPort(resolved)
-	}
-
-	logger := opts.Logger
-	if logger == nil {
-		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
-	}
-
-	var lastErr error
-	for i, port := range ports {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		candidateAcc := *opts.Account
-		candidateAcc.PeerEndpoint = fmt.Sprintf("%s:%d", host, port)
-		candidateOpts := opts
-		candidateOpts.Account = &candidateAcc
-
-		logger.Info("tunnel: пробую порт", "port", port, "попытка", i+1, "всего", len(ports))
-		tn, err := Open(candidateOpts)
-		if err != nil {
-			lastErr = err
-			logger.Warn("tunnel: Open не прошёл", "port", port, "ошибка", err)
-			continue
-		}
-
-		pctx, cancel := context.WithTimeout(ctx, perPortTimeout)
-		err = tn.WaitHandshake(pctx)
-		cancel()
-		if err == nil {
-			logger.Info("tunnel: рукопожатие прошло", "port", port, "попыток", i+1)
-			return tn, nil
-		}
-		tn.Close()
-		lastErr = err
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		logger.Debug("tunnel: порт не ответил", "port", port, "ошибка", err)
-	}
-	return nil, fmt.Errorf("tunnel: ни один из %d портов не ответил рукопожатием: %w", len(ports), lastErr)
+	return OpenWithFallbackParallel(ctx, opts, ports, perPortTimeout, 1)
 }
 
 // OpenWithFallbackParallel перебирает порты endpoint-а батчами по batchSize
@@ -550,9 +538,6 @@ func OpenWithFallbackContext(ctx context.Context, opts Options, ports []int, per
 // остальные в батче немедленно закрываются. Укладывает перебор всех 41 портов
 // WARP в несколько секунд вместо минуты.
 func OpenWithFallbackParallel(ctx context.Context, opts Options, ports []int, perPortTimeout time.Duration, batchSize int) (*Tunnel, error) {
-	if batchSize <= 1 {
-		return OpenWithFallbackContext(ctx, opts, ports, perPortTimeout)
-	}
 	if opts.Account == nil {
 		return nil, fmt.Errorf("tunnel: не задан account")
 	}
@@ -572,14 +557,9 @@ func OpenWithFallbackParallel(ctx context.Context, opts Options, ports []int, pe
 		host, _, _ = net.SplitHostPort(resolved)
 	}
 
-	logger := opts.Logger
-	if logger == nil {
-		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
-	}
-
 	endpoints := make([]string, 0, len(ports))
 	for _, port := range ports {
-		endpoints = append(endpoints, fmt.Sprintf("%s:%d", host, port))
+		endpoints = append(endpoints, net.JoinHostPort(host, strconv.Itoa(port)))
 	}
 	return OpenWithFallbackEndpoints(ctx, opts, endpoints, perPortTimeout, batchSize)
 }
@@ -614,7 +594,8 @@ func OpenWithFallbackEndpoints(ctx context.Context, opts Options, endpoints []st
 		}
 		batch := endpoints[start:end]
 
-		bctx, bcancel := context.WithTimeout(ctx, perPortTimeout)
+		batchCtx, cancelBatch := context.WithCancel(ctx)
+		bctx, bcancel := context.WithTimeout(batchCtx, perPortTimeout)
 		var (
 			mu       sync.Mutex
 			winner   *Tunnel
@@ -642,17 +623,14 @@ func OpenWithFallbackEndpoints(ctx context.Context, opts Options, endpoints []st
 					mu.Unlock()
 					return
 				}
-				werr := tn.WaitHandshake(bctx)
-				if werr == nil && opts.VerifyUDP {
-					werr = tn.ProbeUDP(bctx)
-				}
+				werr := opts.Supervisor.verify(bctx, batchCtx, tn, opts.Service, opts.VerifyUDP)
 				if werr == nil {
 					mu.Lock()
 					if winner == nil {
 						winner = tn
-						bcancel()
+						cancelBatch()
 						mu.Unlock()
-						logger.Info("tunnel: рукопожатие прошло", "endpoint", endpoint)
+						logger.Info("tunnel: адрес подтверждён", "endpoint", endpoint)
 						return
 					}
 					mu.Unlock()
@@ -669,6 +647,7 @@ func OpenWithFallbackEndpoints(ctx context.Context, opts Options, endpoints []st
 		}
 		wg.Wait()
 		bcancel()
+		cancelBatch()
 
 		if winner != nil {
 			return winner, nil
@@ -680,7 +659,7 @@ func OpenWithFallbackEndpoints(ctx context.Context, opts Options, endpoints []st
 			lastErr = batchErr
 		}
 	}
-	return nil, fmt.Errorf("tunnel: ни один из %d адресов не ответил рукопожатием: %w", len(endpoints), lastErr)
+	return nil, fmt.Errorf("tunnel: ни один из %d адресов не прошёл проверку: %w", len(endpoints), lastErr)
 }
 
 // WARPFallbackHosts — запасные anycast-IP Cloudflare WARP из разных подсетей
@@ -718,6 +697,12 @@ var WARPFallbackPorts = []int{
 }
 
 var warpPoolMu sync.RWMutex
+
+func WARPPools() (hosts []string, ports, telegramPorts []int) {
+	warpPoolMu.RLock()
+	defer warpPoolMu.RUnlock()
+	return WARPFallbackHosts, WARPFallbackPorts, WARPTelegramPorts
+}
 
 // SetWARPPools updates the WARP fallback hosts, ports, and Telegram ports from
 // a signed rules bundle. Empty slices leave the corresponding built-in defaults
@@ -792,6 +777,10 @@ func resolveEndpoint(endpoint string) (string, error) {
 // endpoint передаётся УЖЕ резолвленным в IP:port — wireguard-go внутри
 // делает ResolveUDPAddr, который у владельца с подменённым DNS падает.
 func buildUAPI(a *warp.Account, endpoint string) (string, error) {
+	return buildUAPIWithKeepalive(a, endpoint, 25)
+}
+
+func buildUAPIWithKeepalive(a *warp.Account, endpoint string, keepalive int) (string, error) {
 	privHex, err := b64ToHex(a.Keypair.Private)
 	if err != nil {
 		return "", fmt.Errorf("tunnel: приватный ключ в hex: %w", err)
@@ -809,7 +798,7 @@ func buildUAPI(a *warp.Account, endpoint string) (string, error) {
 	// PersistentKeepalive против NAT: держит UDP-сессию до peer-а живой,
 	// иначе роутер пользователя через минуту обрезает «неиспользуемую»
 	// сессию, и туннель молча умирает.
-	fmt.Fprintf(&b, "persistent_keepalive_interval=25\n")
+	fmt.Fprintf(&b, "persistent_keepalive_interval=%d\n", keepalive)
 	// AllowedIPs — пара строк для v4 и v6 (так требует UAPI).
 	fmt.Fprintln(&b, "allowed_ip=0.0.0.0/0")
 	fmt.Fprintln(&b, "allowed_ip=::/0")

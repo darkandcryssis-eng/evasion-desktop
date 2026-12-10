@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +17,8 @@ import (
 	"github.com/fitting-1c/evasion/internal/tunnel"
 	"github.com/fitting-1c/evasion/internal/warp"
 )
+
+var masqueProbeRoots *x509.CertPool
 
 // MASQUE — запасной транспорт WARP: тот же Cloudflare, но пакеты идут внутри
 // HTTP/3 на порт 443, как у официального клиента. Пробуется, когда WireGuard
@@ -78,10 +82,35 @@ func withWARPAPI[T any](ctx context.Context, tries int, call func(context.Contex
 		out T
 		err error
 	)
+	// Fallback IPs for api.cloudflareclient.com. Keep the request URL intact
+	// so TLS still verifies the public hostname, also when DNS is blocked.
+	edges := []string{"", "172.66.3.170", "162.159.143.174"}
 	for attempt := 0; attempt < tries; attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer((100 * time.Millisecond) << min(attempt-1, 3))
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return out, ctx.Err()
+			case <-timer.C:
+			}
+		}
+		if ctx.Err() != nil {
+			return out, ctx.Err()
+		}
 		rctx, cancel := context.WithTimeout(ctx, warpRegisterWait)
 		transport := &http.Transport{TLSHandshakeTimeout: warpRegisterWait / 2, DisableKeepAlives: true}
-		out, err = call(rctx, &http.Client{Timeout: warpRegisterWait, Transport: transport})
+		if ip := edges[attempt%len(edges)]; ip != "" {
+			transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if addr == net.JoinHostPort(warpRegisterHost, "443") {
+					addr = net.JoinHostPort(ip, "443")
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, addr)
+			}
+		}
+		client := &http.Client{Timeout: warpRegisterWait, Transport: transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		out, err = call(rctx, client)
 		cancel()
 		transport.CloseIdleConnections()
 		if err == nil || ctx.Err() != nil {
@@ -134,14 +163,7 @@ func openMasqueWARP(ctx context.Context, dir, stateFile string, logger *slog.Log
 	}
 	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	err = tn.ProbeUDP(pctx)
-	if err == nil {
-		conn, derr := tn.DialContext(pctx, "tcp", warpProbeAddr)
-		if derr == nil {
-			_ = conn.Close()
-		}
-		err = derr
-	}
+	err = (tunnel.Supervisor{Logger: logger, Roots: masqueProbeRoots}).Verify(pctx, tn, tunnel.ServiceHTTPS, true)
 	if err != nil {
 		_ = tn.Close()
 		setMasqueProven(dir, false)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"path/filepath"
@@ -25,7 +26,8 @@ func openTelegramWARPTunnel(ctx context.Context, dir string, portWait time.Durat
 		return nil, err
 	}
 	started := time.Now()
-	opts := tunnel.Options{Account: acc, Logger: slog.New(slog.DiscardHandler), Obfuscation: obfs, VerifyUDP: true}
+	opts := tunnel.Options{Account: acc, Logger: slog.New(slog.DiscardHandler), Obfuscation: obfs,
+		Service: tunnel.ServiceUDP, Supervisor: tunnel.Supervisor{Logger: logger}, PublicWARP: true}
 	endpoints := telegramWARPDiscoveryEndpoints(acc.PeerEndpoint, exclude, retryDiscovery)
 	logger.Info(warpOwner(stateFile)+": перебор адресов WARP", "адресов", len(endpoints), "параллельно", max(1, parallelBatch), "маскировка", obfuscationLabel(obfs), "мусор", obfs.Junk, "исключено", len(exclude))
 	tn, err := selectTelegramWARP(ctx, endpoints, parallelBatch, func(ctx context.Context, candidates []string, batch int) (*tunnel.Tunnel, error) {
@@ -92,12 +94,16 @@ func selectTelegramWARP[T warpCandidateSession](ctx context.Context, endpoints [
 	return open(ctx, []string{endpoint}, 1)
 }
 
-// addWARPRegistrationHost вносит узел регистрации WARP в радиус обхода: там,
-// где провайдер режет его по имени, без приёма резерв не поднять вовсе.
+var warpScanOffset = byte(2 + rand.IntN(253))
 
 func warpMultiHostEndpoints(savedEndpoint string, deprioritize map[string]struct{}) []string {
-	seen := make(map[string]struct{}, len(tunnel.WARPFallbackHosts)*len(tunnel.WARPTelegramPorts)+1)
-	all := make([]string, 0, len(tunnel.WARPFallbackHosts)*len(tunnel.WARPTelegramPorts)+1)
+	hosts, _, ports := tunnel.WARPPools()
+	return warpScanEndpoints(savedEndpoint, hosts, ports, deprioritize)
+}
+
+func warpScanEndpoints(savedEndpoint string, hosts []string, ports []int, deprioritize map[string]struct{}) []string {
+	seen := make(map[string]struct{})
+	var all []string
 	add := func(ep string) {
 		if ep == "" {
 			return
@@ -113,9 +119,16 @@ func warpMultiHostEndpoints(savedEndpoint string, deprioritize map[string]struct
 			add(savedEndpoint)
 		}
 	}
-	for _, port := range tunnel.WARPTelegramPorts {
-		for _, host := range tunnel.WARPFallbackHosts {
+	for i, port := range ports {
+		for _, host := range hosts {
 			add(net.JoinHostPort(host, strconv.Itoa(port)))
+		}
+		if i == min(3, len(ports)-1) {
+			for j, samplePort := range ports[:min(2, len(ports))] {
+				for _, ip := range warpScannedIPs(byte(2 + (int(warpScanOffset)-2+j*127)%253)) {
+					add(netip.AddrPortFrom(ip, uint16(samplePort)).String())
+				}
+			}
 		}
 	}
 	if len(deprioritize) == 0 {
@@ -133,6 +146,22 @@ func warpMultiHostEndpoints(savedEndpoint string, deprioritize map[string]struct
 	return append(preferred, deferred...)
 }
 
+func warpScannedIPs(offset byte) []netip.Addr {
+	var ips []netip.Addr
+	for _, block := range []byte{192, 193, 194, 195} {
+		ip := [4]byte{162, 159, block, offset}
+		ips = append(ips, netip.AddrFrom4(ip))
+		ip6 := netip.MustParseAddr("2606:4700:d0::").As16()
+		ip6[5] += block % 2
+		copy(ip6[12:], ip[:])
+		ips = append(ips, netip.AddrFrom16(ip6))
+	}
+	for _, block := range []byte{96, 97, 98, 99} {
+		ips = append(ips, netip.AddrFrom4([4]byte{188, 114, block, offset}))
+	}
+	return ips
+}
+
 func telegramWARPDiscoveryEndpoints(savedEndpoint string, deprioritize map[string]struct{}, retry bool) []string {
 	endpoints := warpMultiHostEndpoints(savedEndpoint, deprioritize)
 	if retry {
@@ -147,5 +176,3 @@ func telegramWARPDiscoveryEndpoints(savedEndpoint string, deprioritize map[strin
 	}
 	return endpoints
 }
-
-// warpPorts ставит первым порт, на котором туннель поднимался в прошлый раз.

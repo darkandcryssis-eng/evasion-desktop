@@ -33,6 +33,7 @@ const (
 // появляется, когда у него есть потребитель (сейчас — режим прокси M3b).
 type Config struct {
 	YouTubeQUICMode *QUICMode
+	BYOGateway      BYOGateway
 	// Listen — адрес прослушивания SOCKS5-прокси (host:port).
 	Listen string
 	// Observe — режим наблюдения: стратегии не применяются (1.6).
@@ -310,6 +311,7 @@ func Default() *Config {
 // файле — недоверенный JSON, который проходит через strategy.Unmarshal, а не
 // через прямой разбор в доменный тип.
 type wire struct {
+	BYOGateway      BYOGateway                 `json:"byo_gateway"`
 	YouTubeQUICMode *string                    `json:"youtube_quic_mode"`
 	Listen          string                     `json:"listen"`
 	Observe         bool                       `json:"observe"`
@@ -415,6 +417,10 @@ func parse(data []byte) (*Config, error) {
 	// не должен обнулять остальные (10.1).
 	cfg := Default()
 	cfg.Observe = w.Observe
+	if err := w.BYOGateway.validate(); err != nil {
+		return nil, err
+	}
+	cfg.BYOGateway = w.BYOGateway
 	// Режим QUIC: канонично quic_mode; block_quic оставлен совместимым
 	// псевдонимом (true→block, false→off). Если задан quic_mode, он важнее.
 	switch {

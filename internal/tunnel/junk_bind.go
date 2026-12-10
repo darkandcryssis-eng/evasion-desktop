@@ -47,9 +47,31 @@ type Obfuscation struct {
 	Junk int
 	// JunkMin, JunkMax — границы длины мусорного пакета; 0 — 40..90 байт.
 	JunkMin, JunkMax int
+	// CPS contains I1–I5 datagrams, sent before the unmodified handshake.
+	CPS [5]string
 }
 
-func (o Obfuscation) enabled() bool { return o.Junk > 0 || o.Mimic != MimicNone }
+func (o Obfuscation) enabled() bool {
+	if o.Junk > 0 || o.Mimic != MimicNone {
+		return true
+	}
+	for _, packet := range o.CPS {
+		if len(packet) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func publicWARPPreamble() [5]string {
+	return [5]string{
+		string(buildWGJunkPacketSized(64, 96)),
+		string(buildWGJunkPacketSized(96, 128)),
+		string(buildWGJunkPacketSized(128, 192)),
+		string(buildWGJunkPacketSized(192, 256)),
+		string(buildWGJunkPacketSized(256, 384)),
+	}
+}
 
 // junkBind wraps a WireGuard conn.Bind and emits AmneziaWG-style packets from
 // the same bound socket right before each WireGuard Handshake Initiation: an
@@ -101,6 +123,13 @@ func (b *junkBind) sendPrelude(ep conn.Endpoint) {
 	if mimic := buildMimicPacket(b.obfs.Mimic, b.obfs.MimicSNI); mimic != nil {
 		if err := b.Bind.Send([][]byte{mimic}, ep); err != nil {
 			return
+		}
+	}
+	for _, packet := range b.obfs.CPS {
+		if len(packet) != 0 {
+			if err := b.Bind.Send([][]byte{[]byte(packet)}, ep); err != nil {
+				return
+			}
 		}
 	}
 	for range b.obfs.Junk {

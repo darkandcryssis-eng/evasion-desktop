@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
@@ -38,6 +39,11 @@ func keyHex(t testing.TB, b64 string) string {
 
 // StartWireGuard поднимает пир; он закрывается в t.Cleanup.
 func StartWireGuard(t testing.TB) *WireGuardServer {
+	t.Helper()
+	return StartWireGuardWithTraceDelay(t, 0)
+}
+
+func StartWireGuardWithTraceDelay(t testing.TB, delay time.Duration) *WireGuardServer {
 	t.Helper()
 	kp, err := warp.GenerateKeypair()
 	if err != nil {
@@ -71,7 +77,7 @@ func StartWireGuard(t testing.TB) *WireGuardServer {
 		t.Fatal("пир WireGuard без порта")
 	}
 	s.Addr = fmt.Sprintf("127.0.0.1:%d", s.Port)
-	serveServices(stack)
+	serveServicesWithTraceDelay(stack, delay)
 	return s
 }
 

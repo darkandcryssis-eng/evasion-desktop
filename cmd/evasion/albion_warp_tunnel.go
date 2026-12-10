@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,7 +21,6 @@ import (
 // WARP в движке нет: сайты, Discord, YouTube и Telegram идут только под обход.
 const (
 	warpPortWait      = 3 * time.Second
-	warpProbeAddr     = "1.1.1.1:443"
 	warpRegisterHost  = "api.cloudflareclient.com"
 	warpRegisterTries = 8
 	warpRegisterWait  = 12 * time.Second
@@ -73,18 +71,11 @@ func warpAccountFor(ctx context.Context, path, stateFile string, logger *slog.Lo
 		// Провайдер может резать сам узел регистрации по имени. Он входит в
 		// радиус обхода, и каждый срыв сдвигает ротацию стратегий, поэтому
 		// попыток несколько и каждая короткая.
-		for attempt := 1; attempt <= warpRegisterTries; attempt++ {
-			rctx, cancel := context.WithTimeout(ctx, warpRegisterWait)
-			transport := &http.Transport{TLSHandshakeTimeout: warpRegisterWait / 2, DisableKeepAlives: true}
-			acc, err = warpRegister(rctx, &http.Client{Timeout: warpRegisterWait, Transport: transport})
-			cancel()
-			transport.CloseIdleConnections()
-			if err == nil || ctx.Err() != nil {
-				break
-			}
-			logger.Info(warpOwner(stateFile)+": WARP регистрация не прошла, повтор на другой стратегии", "попытка", attempt, "err", err)
-		}
+		acc, err = withWARPAPI(ctx, warpRegisterTries, warpRegister)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			imported, ierr := takeWARPImport(filepath.Dir(path))
 			if ierr != nil {
 				return nil, fmt.Errorf("%w: %w", errWARPRegister, err)
@@ -107,7 +98,8 @@ func openWARPTunnelFile(ctx context.Context, dir, stateFile string, portWait tim
 	}
 	started := time.Now()
 	quiet := slog.New(slog.DiscardHandler)
-	opts := tunnel.Options{Account: acc, Logger: quiet, Obfuscation: obfs, VerifyUDP: verifyUDP}
+	opts := tunnel.Options{Account: acc, Logger: quiet, Obfuscation: obfs, VerifyUDP: verifyUDP,
+		Service: tunnel.ServiceHTTPS, Supervisor: tunnel.Supervisor{Logger: logger}, PublicWARP: true}
 	var tn *tunnel.Tunnel
 	if only != "" {
 		// Пара, с которой WARP уже поднялся у другого туннеля этой программы.
@@ -119,17 +111,13 @@ func openWARPTunnelFile(ctx context.Context, dir, stateFile string, portWait tim
 		ports := warpPorts(acc.PeerEndpoint)
 		logger.Info(warpOwner(stateFile)+": перебор портов WARP", "портов", len(ports), "параллельно", max(1, parallelBatch), "пир", acc.PeerEndpoint, "маскировка", obfuscationLabel(obfs))
 		if tn, err = tunnel.OpenWithFallbackParallel(ctx, opts, ports, portWait, parallelBatch); err != nil {
-			return nil, fmt.Errorf("провайдер не пропускает WARP ни на одном порту: %w", err)
+			hosts, _, scanPorts := tunnel.WARPPools()
+			endpoints := warpScanEndpoints("", hosts, scanPorts[:min(2, len(scanPorts))], nil)
+			if tn, err = tunnel.OpenWithFallbackEndpoints(ctx, opts, endpoints, portWait, parallelBatch); err != nil {
+				return nil, fmt.Errorf("провайдер не пропускает WARP ни на одном адресе: %w", err)
+			}
 		}
 	}
-	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	conn, err := tn.DialContext(pctx, "tcp", warpProbeAddr)
-	cancel()
-	if err != nil {
-		_ = tn.Close()
-		return nil, fmt.Errorf("туннель поднят, но соединение через него не проходит: %w", err)
-	}
-	_ = conn.Close()
 	// Рабочий порт запоминается: следующий подъём начнётся с него.
 	if endpoint := tn.Endpoint(); endpoint != "" && endpoint != acc.PeerEndpoint {
 		acc.PeerEndpoint = endpoint
@@ -172,7 +160,7 @@ func addWARPRegistrationHost(cfg *config.Config) {
 
 // warpPorts ставит первым порт, на котором туннель поднимался в прошлый раз.
 func warpPorts(endpoint string) []int {
-	ports := tunnel.WARPFallbackPorts
+	_, ports, _ := tunnel.WARPPools()
 	_, text, err := net.SplitHostPort(endpoint)
 	if err != nil {
 		return ports
