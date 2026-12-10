@@ -105,30 +105,50 @@ func healthCheckCandidatesForDC(dc int, media bool) []route {
 }
 
 func (r *router) checkRoutes(ctx context.Context) []RouteStatus {
-	var candidates []route
+	var groups [][]route
 	if r.tunnel != nil {
-		candidates = append(candidates, tunnelRoute(2, false), tunnelRoute(2, true))
+		groups = append(groups, []route{tunnelRoute(2, false), tunnelRoute(2, true)})
 	}
-	// Probe DC2 messages/media first (default DC), then DC1, DC3, DC4, DC5.
+	// Interleave per-DC candidates round-robin so every DC (messages & media)
+	// and community relays are probed even under tight timeouts.
 	order := []int{2, 1, 3, 4, 5}
 	for _, dc := range order {
-		candidates = append(candidates, healthCheckCandidatesForDC(dc, false)...)
-		candidates = append(candidates, healthCheckCandidatesForDC(dc, true)...)
+		groups = append(groups, healthCheckCandidatesForDC(dc, false))
+		groups = append(groups, healthCheckCandidatesForDC(dc, true))
 	}
 	if r.community {
 		domains := r.domains.forDC(2)
+		var comm []route
 		for _, domain := range domains[:min(4, len(domains))] {
-			candidates = append(candidates, communityRoutes(2, false, domain)...)
+			comm = append(comm, communityRoutes(2, false, domain)...)
+		}
+		if len(comm) > 0 {
+			groups = append(groups, comm)
 		}
 	}
+	var candidates []route
+	for round := 0; ; round++ {
+		added := false
+		for _, g := range groups {
+			if round < len(g) {
+				candidates = append(candidates, g[round])
+				added = true
+			}
+		}
+		if !added {
+			break
+		}
+	}
+	// 24 workers x 3s timeout completes all ~58 routes in <= 9s worst-case
+	// even if every route times out, fitting within the 16s service check budget.
 	var wg sync.WaitGroup
 	jobs := make(chan route)
-	for range 8 {
+	for range 24 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for candidate := range jobs {
-				r.probeRoute(ctx, candidate, 4*time.Second)
+				r.probeRoute(ctx, candidate, 3*time.Second)
 			}
 		}()
 	}
