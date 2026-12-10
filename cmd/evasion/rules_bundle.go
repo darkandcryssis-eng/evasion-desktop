@@ -116,36 +116,72 @@ func applyRulesBundle(cfg *config.Config, b *rulesbundle.Bundle, logger *slog.Lo
 }
 
 func mergeSafeIPs(tf *config.TransportFallback, entries []rulesbundle.SafeIPEntry) {
+	covered := make(map[string]struct{})
+	for _, existing := range tf.Entries {
+		for _, d := range existing.Domains {
+			if norm := strings.ToLower(strings.TrimSpace(d)); norm != "" {
+				covered[norm] = struct{}{}
+			}
+		}
+	}
+
 	for _, incoming := range entries {
 		matched := false
 		for i := range tf.Entries {
-			if hasDomainOverlap(tf.Entries[i].Domains, incoming.Domains) {
-				tf.Entries[i].Domains = appendUniqueStrings(tf.Entries[i].Domains, incoming.Domains)
+			if sameDomainSet(tf.Entries[i].Domains, incoming.Domains) {
 				tf.Entries[i].SafeIPs = appendUniqueStrings(tf.Entries[i].SafeIPs, incoming.SafeIPs)
 				matched = true
 				break
 			}
 		}
-		if !matched {
+		if matched {
+			continue
+		}
+		// Only append domains not already owned by an existing entry so we
+		// never create duplicate or cross-domain fallback mappings.
+		var fresh []string
+		for _, d := range incoming.Domains {
+			norm := strings.ToLower(strings.TrimSpace(d))
+			if norm == "" {
+				continue
+			}
+			if _, ok := covered[norm]; ok {
+				continue
+			}
+			fresh = append(fresh, norm)
+			covered[norm] = struct{}{}
+		}
+		if len(fresh) > 0 {
 			tf.Entries = append(tf.Entries, config.TransportFallbackEntry{
-				Domains: append([]string(nil), incoming.Domains...),
+				Domains: fresh,
 				SafeIPs: append([]string(nil), incoming.SafeIPs...),
 			})
 		}
 	}
 }
 
-func hasDomainOverlap(a, b []string) bool {
-	set := make(map[string]struct{}, len(a))
+func sameDomainSet(a, b []string) bool {
+	setA := make(map[string]struct{}, len(a))
 	for _, d := range a {
-		set[strings.ToLower(strings.TrimSpace(d))] = struct{}{}
-	}
-	for _, d := range b {
-		if _, ok := set[strings.ToLower(strings.TrimSpace(d))]; ok {
-			return true
+		if norm := strings.ToLower(strings.TrimSpace(d)); norm != "" {
+			setA[norm] = struct{}{}
 		}
 	}
-	return false
+	setB := make(map[string]struct{}, len(b))
+	for _, d := range b {
+		if norm := strings.ToLower(strings.TrimSpace(d)); norm != "" {
+			setB[norm] = struct{}{}
+		}
+	}
+	if len(setA) != len(setB) {
+		return false
+	}
+	for d := range setA {
+		if _, ok := setB[d]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func appendUniqueStrings(dst, src []string) []string {

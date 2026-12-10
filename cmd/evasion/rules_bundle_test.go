@@ -135,3 +135,30 @@ func TestApplyRulesBundleWiresAllSubsystems(t *testing.T) {
 		t.Fatal("FakePresetVariant failed with bundle SNI candidates")
 	}
 }
+
+func TestMergeSafeIPsDoesNotCrossDomainBoundaries(t *testing.T) {
+	tf := config.TransportFallback{
+		Enabled: true,
+		Entries: []config.TransportFallbackEntry{
+			{Domains: []string{"instagram.com", "fbcdn.net"}, SafeIPs: []string{"157.240.1.174"}},
+			{Domains: []string{"facebook.com", "fb.com"}, SafeIPs: []string{"157.240.2.35"}},
+		},
+	}
+	incoming := []rulesbundle.SafeIPEntry{
+		{Domains: []string{"instagram.com", "facebook.com", "fbcdn.net", "threads.net"}, SafeIPs: []string{"157.240.9.9"}},
+	}
+	mergeSafeIPs(&tf, incoming)
+
+	// Neither Instagram nor Facebook entries should be polluted with each other's domains or IPs.
+	for _, d := range tf.Entries[0].Domains {
+		if d == "facebook.com" {
+			t.Fatalf("facebook.com leaked into instagram entry: %+v", tf.Entries[0])
+		}
+	}
+	if len(tf.Entries) != 3 {
+		t.Fatalf("entries = %d, want 3 (only new threads.net appended)", len(tf.Entries))
+	}
+	if len(tf.Entries[2].Domains) != 1 || tf.Entries[2].Domains[0] != "threads.net" {
+		t.Fatalf("new entry domains = %v, want [threads.net]", tf.Entries[2].Domains)
+	}
+}
