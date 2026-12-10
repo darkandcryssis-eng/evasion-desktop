@@ -171,7 +171,7 @@ func TestYouTubeCanSwitchFromFailedWARPToProvenGateway(t *testing.T) {
 	}
 	working = true
 	a.round(t.Context())
-	if gatewayProbes != 2 || routeChanges != 1 || !a.fallback || !a.onGateway {
+	if gatewayProbes != 3 || routeChanges != 1 || !a.fallback || !a.onGateway {
 		t.Fatal("eligible direct failure and confirmed WARP failure did not select the working gateway")
 	}
 }

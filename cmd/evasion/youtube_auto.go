@@ -969,12 +969,18 @@ func (a *youtubeRecovery) setGatewayMeasure(gateway tunnel.TunnelDialer) {
 }
 
 func (a *youtubeRecovery) checkFallback(ctx context.Context, media string, short bool) []youtubeCheck {
+	if a.onGateway {
+		return a.checkGateway(ctx, media, short)
+	}
 	probeCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	if a.onGateway {
-		return a.gatewayMeasure(probeCtx, media, short)
-	}
 	return a.tunnelMeasure(probeCtx, media, short)
+}
+
+func (a *youtubeRecovery) checkGateway(ctx context.Context, media string, short bool) []youtubeCheck {
+	probeCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	return a.gatewayMeasure(probeCtx, media, short)
 }
 
 func (a *youtubeRecovery) enableFallback(ctx context.Context, id, media string, checkedShort, allowGateway bool) {
@@ -989,14 +995,13 @@ func (a *youtubeRecovery) enableFallback(ctx context.Context, id, media string, 
 	}
 	var checks []youtubeCheck
 	if allowGateway && a.gatewayMeasure != nil {
-		probeCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
-		checks = a.gatewayMeasure(probeCtx, media, short)
-		cancel()
+		checks = a.checkGateway(ctx, media, short)
+		proven := youtubeHealthy(checks) && ctx.Err() == nil && youtubeHealthy(a.checkGateway(ctx, media, !short))
 		latest, _ := a.p.mediaHost()
 		if ctx.Err() != nil || a.identity() != id || latest != media || a.allowlist != nil && a.allowlist() {
 			return
 		}
-		if youtubeHealthy(checks) {
+		if proven {
 			a.onGateway = true
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestYouTubeVPNModeProbesAndSelectsGateway(t *testing.T) {
@@ -63,22 +64,53 @@ func TestYouTubeVPNModeProbesAndSelectsGateway(t *testing.T) {
 	media, _ := a.p.mediaHost()
 	a.enableFallback(t.Context(), a.identity(), media, false, true)
 	a.emit()
-	if !a.onGateway || a.state.Route != "byo_gateway" || !youtubeHealthy(a.tunnelChecks) || gatewayDials.Load() != 3 {
+	if !a.onGateway || a.state.Route != "byo_gateway" || !youtubeHealthy(a.tunnelChecks) || gatewayDials.Load() != 6 {
 		t.Fatalf("gateway was not probed and published: route=%q, dials=%d, checks=%+v", a.state.Route, gatewayDials.Load(), a.tunnelChecks)
 	}
 	dial()
-	if gatewayDials.Load() != 4 || directDials != 1 || vpnDials != 0 {
+	if gatewayDials.Load() != 7 || directDials != 1 || vpnDials != 0 {
 		t.Fatal("selected gateway did not route the connection")
 	}
 	gatewayDown = true
 	dial()
-	if gatewayDials.Load() != 5 || directDials != 1 || vpnDials != 1 {
+	if gatewayDials.Load() != 8 || directDials != 1 || vpnDials != 1 {
 		t.Fatal("a failed gateway connection did not fall back to VPN")
 	}
 	a.setFallback(false)
 	dial()
-	if gatewayDials.Load() != 5 || directDials != 2 || vpnDials != 1 {
+	if gatewayDials.Load() != 8 || directDials != 2 || vpnDials != 1 {
 		t.Fatal("clearing the reserve did not restore the direct route")
+	}
+}
+
+func TestYouTubeVPNModeDoesNotReselectGatewayFailingOneTLSShape(t *testing.T) {
+	a, _ := recoveryFixture(t)
+	a.media, _ = a.p.mediaHost()
+	a.lastScan = time.Now()
+	b := newYouTubeBypass(a.p, nil, nil, nil)
+	b.bindRecovery(a, quietLog)
+	a.tunnelMeasure = func(context.Context, string, bool) []youtubeCheck { return goodYouTubeChecks(true) }
+	failLong := false
+	a.gatewayMeasure = func(_ context.Context, _ string, short bool) []youtubeCheck {
+		return goodYouTubeChecks(short || !failLong)
+	}
+	a.measure = func(context.Context, string, bool) []youtubeCheck {
+		checks := goodYouTubeChecks(false)
+		checks[0].Stage = "transfer"
+		checks[0].bytes = 16 << 10
+		return checks
+	}
+	a.enableFallback(t.Context(), a.identity(), a.media, false, true)
+	if !a.onGateway {
+		t.Fatal("working gateway must be selected initially")
+	}
+	failLong = true
+	a.consecutive = 2
+	for range 3 {
+		a.round(t.Context())
+		if !a.fallback || a.onGateway || !b.Router.UsingTunnel() {
+			t.Fatal("VPN should stay selected when the gateway fails the long handshake")
+		}
 	}
 }
 
