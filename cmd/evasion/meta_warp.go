@@ -41,7 +41,6 @@ const (
 	// Пока через туннель идут домены, он проверяется сам: умерший туннель
 	// заменяется, не дожидаясь, пока в него упрутся соединения браузера.
 	metaHealthEvery   = 20 * time.Second
-	metaHealthWait    = 5 * time.Second
 	metaBrokenDials   = 3
 	metaWARPStateFile = "warp-meta.json" // своё устройство: общий ключ с голосом или игрой рвал бы оба туннеля
 	metaWARPProfile   = "warp-meta-profile"
@@ -656,7 +655,7 @@ func (r *metaReserve) check() {
 // tunnelAlive — через туннель проходит HTTPS (две попытки).
 func (r *metaReserve) tunnelAlive(tn metaDialer) bool {
 	for range 2 {
-		pctx, cancel := context.WithTimeout(r.ctx, metaHealthWait)
+		pctx, cancel := context.WithTimeout(r.ctx, tunnel.HTTPSProbeTimeout)
 		err := r.probeHealth(pctx, tn)
 		cancel()
 		if err == nil {

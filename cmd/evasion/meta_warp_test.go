@@ -465,6 +465,14 @@ func TestMetaReserveCheckReplacesDeadTunnel(t *testing.T) {
 
 func TestMetaReserveCheckKeepsLiveTunnel(t *testing.T) {
 	r, now := newTestMeta(t, &fakePAC{}, &fakeMetaTunnel{})
+	probe := r.probeHealth
+	r.probeHealth = func(ctx context.Context, tn tunnel.TunnelDialer) error {
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) < 6*time.Second {
+			return context.DeadlineExceeded
+		}
+		return probe(ctx, tn)
+	}
 	live := &fakeMetaTunnel{}
 	routeMetaGroup(r, *now, live)
 	r.check()

@@ -31,6 +31,8 @@ type Supervisor struct {
 
 const traceURL = "https://1.1.1.1/cdn-cgi/trace"
 
+const HTTPSProbeTimeout = 10 * time.Second
+
 // Verify checks a session with a validated account and an opened device.
 // The caller owns closing any session that fails verification.
 func (s Supervisor) Verify(ctx context.Context, t *Tunnel, service ServiceProbe, requireUDP bool) error {
@@ -69,7 +71,7 @@ func (s Supervisor) verify(ctx, serviceParent context.Context, t *Tunnel, servic
 	if service == ServiceHTTPS {
 		if serviceParent != nil {
 			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(serviceParent, 10*time.Second)
+			ctx, cancel = context.WithTimeout(serviceParent, HTTPSProbeTimeout)
 			defer cancel()
 		}
 		n, err := probeHTTPS(ctx, t, traceURL, s.Roots, func() {
