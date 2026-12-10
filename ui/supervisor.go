@@ -47,16 +47,12 @@ func (a *App) superviseEngine(ctx context.Context) {
 		case <-ticker.C:
 		}
 		a.lifecycle.Lock()
-		probe := a.updateProbe
 		if !a.shuttingDown {
 			if cmd := a.engine.takeExpiredStartup(time.Now()); cmd != nil {
 				_ = cmd.Process.Kill()
 			}
 		}
 		a.lifecycle.Unlock()
-		if probe {
-			continue
-		}
 		crashedAt, _, ok := a.engine.crashInfo()
 		if !ok {
 			continue

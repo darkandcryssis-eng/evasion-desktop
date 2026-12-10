@@ -88,7 +88,7 @@ func (a *App) startup(ctx context.Context) {
 			return
 		}
 		if l, err := resolveLayout(); err == nil {
-			if a.engine.snapshot().Phase == phaseStopped {
+			if !a.updateProbe && a.engine.snapshot().Phase == phaseStopped {
 				killStrayEngine(l.Engine)
 			}
 			if a.games.snapshot().Phase == phaseStopped {

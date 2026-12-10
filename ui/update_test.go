@@ -277,21 +277,16 @@ func TestWaitForUpdateWindow(t *testing.T) {
 }
 
 func TestUpdateMarkerRequiresVerifiedEngineReadiness(t *testing.T) {
-	a := NewApp()
-	a.engine.phase = phaseStarting
-	a.engine.ready = make(chan struct{})
 	dir := t.TempDir()
-	a.engine.readStdout(strings.NewReader(`{"version":1,"type":"interception_ready","info":{"filter":"tcp"}}`))
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
-	defer cancel()
-	if a.waitForUpdateEngine(ctx, dir) {
+	started := `{"version":1,"type":"interception_ready","info":{"filter":"false"}}`
+	if confirmUpdateProbe(t.Context(), dir, []byte(started)) {
 		t.Fatal("confirmed without connectivity")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "ready")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("readiness marker exists before connectivity: %v", err)
 	}
-	a.engine.readStdout(strings.NewReader(`{"version":1,"type":"connectivity_ready"}`))
-	if !a.waitForUpdateEngine(t.Context(), dir) {
+	online := `{"version":1,"type":"connectivity_ready"}`
+	if !confirmUpdateProbe(t.Context(), dir, []byte(started+"\n"+online)) {
 		t.Fatal("did not confirm with both readiness signals")
 	}
 	if info, err := os.Stat(filepath.Join(dir, "ready")); err != nil || !info.IsDir() {

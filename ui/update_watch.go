@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -217,57 +218,46 @@ func removeUpdateBackupLater(exe string, every, limit time.Duration) {
 func (a *App) confirmUpdateEngine(ctx context.Context, exe, dir string, resume resumeState) {
 	verifyCtx, cancel := context.WithTimeout(ctx, updateVerificationTimeout)
 	defer cancel()
-	opts := resume.Options
-	if !resume.Engine {
-		a.settingsMu.Lock()
-		s, err := readLaunchSettings(launchSettingsPath())
-		a.settingsMu.Unlock()
-		if err != nil {
-			return
-		}
-		opts = s.Options
-	}
-	a.lifecycle.Lock()
-	if verifyCtx.Err() != nil {
-		a.lifecycle.Unlock()
-		return
-	}
-	err := a.startEngineLocked(opts, true)
-	a.updateProbe = err == nil && !resume.Engine
-	a.lifecycle.Unlock()
-	if err == nil && a.waitForUpdateEngine(verifyCtx, dir) {
+	if a.runUpdateProbe(verifyCtx, dir) {
 		go removeUpdateBackupLater(exe, time.Second, 3*time.Minute)
-		resume.Engine = false
 		a.resumeAfterUpdate(ctx, resume)
 	}
 }
 
-func (a *App) waitForUpdateEngine(ctx context.Context, dir string) bool {
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	for ctx.Err() == nil {
-		a.lifecycle.Lock()
-		ready := !a.shuttingDown && a.engine.isVerifiedReady()
-		if ready || (a.updateProbe && !a.engine.active()) {
-			if a.updateProbe {
-				ready = a.engine.stop() == nil && ready
-				a.updateProbe = false
-			}
-			confirmed := ready && ctx.Err() == nil && signalUpdateReady(dir) == nil
-			a.lifecycle.Unlock()
-			return confirmed
-		}
-		a.lifecycle.Unlock()
-		select {
-		case <-ctx.Done():
-		case <-ticker.C:
-		}
-	}
+func (a *App) runUpdateProbe(ctx context.Context, dir string) bool {
 	a.lifecycle.Lock()
-	if a.updateProbe {
-		_ = a.engine.stop()
-		a.updateProbe = false
+	if ctx.Err() != nil || a.shuttingDown || a.engine.active() {
+		a.lifecycle.Unlock()
+		return false
 	}
+	a.updateProbe = true
 	a.lifecycle.Unlock()
-	return false
+	defer func() {
+		a.lifecycle.Lock()
+		a.updateProbe = false
+		a.lifecycle.Unlock()
+	}()
+
+	l, err := resolveLayout()
+	if err != nil || installPayload(l) != nil || prepareEngine(l) != nil {
+		return false
+	}
+	cmd := exec.CommandContext(ctx, l.Engine, "run", "--update-probe", "--config", l.Config)
+	cmd.Dir = l.Base
+	hideConsole(cmd)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := cmd.Start(); err != nil {
+		return false
+	}
+	assignEngineJob(cmd)
+	return cmd.Wait() == nil && confirmUpdateProbe(ctx, dir, stdout.Bytes())
+}
+
+func confirmUpdateProbe(ctx context.Context, dir string, stdout []byte) bool {
+	probe := newEngineManager()
+	probe.phase = phaseStarting
+	probe.ready = make(chan struct{})
+	probe.readStdout(bytes.NewReader(stdout))
+	return probe.isVerifiedReady() && ctx.Err() == nil && signalUpdateReady(dir) == nil
 }

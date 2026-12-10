@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"time"
+
+	"github.com/fitting-1c/evasion/internal/windivert"
 )
 
 type engineMessageType string
@@ -37,25 +39,41 @@ func announceInterception(ctx context.Context, info interceptInfo, jsonOut bool,
 	if sendEngineMessage(os.Stdout, engineStarted, &info) != nil {
 		return
 	}
+	go reportEngineConnectivity(ctx, os.Stdout, 60*time.Second, 2*time.Second, tlsConnectivity(targets))
+}
+
+func tlsConnectivity(targets []string) func(context.Context) bool {
 	if len(targets) == 0 {
 		targets = []string{"example.com", "ya.ru"}
 	}
-	go reportEngineConnectivity(ctx, os.Stdout, 60*time.Second, 2*time.Second, func(ctx context.Context) bool {
+	return func(ctx context.Context) bool {
 		var d tls.Dialer
 		return checkControlTargets(ctx, d.DialContext, targets)
-	})
+	}
 }
 
-func reportEngineConnectivity(ctx context.Context, w io.Writer, limit, retry time.Duration, check func(context.Context) bool) {
+func runUpdateProbe(ctx context.Context, targets []string) error {
+	driver, err := windivert.Open("false")
+	if err != nil {
+		return err
+	}
+	defer driver.Close()
+	if err := sendEngineMessage(os.Stdout, engineStarted, &interceptInfo{Filter: "false"}); err != nil {
+		return err
+	}
+	return reportEngineConnectivity(ctx, os.Stdout, 60*time.Second, 2*time.Second, tlsConnectivity(targets))
+}
+
+func reportEngineConnectivity(ctx context.Context, w io.Writer, limit, retry time.Duration, check func(context.Context) bool) error {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	for ctx.Err() == nil {
 		if check(ctx) && ctx.Err() == nil {
-			_ = sendEngineMessage(w, engineOnline, nil)
-			return
+			return sendEngineMessage(w, engineOnline, nil)
 		}
 		if !sleepCtx(ctx, retry) {
-			return
+			break
 		}
 	}
+	return ctx.Err()
 }
