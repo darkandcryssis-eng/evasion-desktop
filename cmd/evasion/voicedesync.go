@@ -452,8 +452,6 @@ func buildVoiceDecoysFor(pkt capture.Packet, fool discordvoice.Fooling, ttl uint
 	//     не как «голос Discord». Усиление приёма: на DPI, которые решают
 	//     класс потока по форме первого пакета, QUIC-подобный decoy вернее
 	//     уводит классификацию.
-	fake := voiceFakePayload(len(payloadBytes), payload)
-
 	// Оба приёма подряд, выбранный первым. Какой из них сработает, зависит от
 	// сети, а не от пользователя: decoy с коротким TTL не доходит до DPI, если
 	// тот дальше voiceDecoyTTL переходов, а decoy с битой суммой отбрасывают
@@ -470,6 +468,7 @@ func buildVoiceDecoysFor(pkt capture.Packet, fool discordvoice.Fooling, ttl uint
 	out := make([]capture.Packet, 0, 2*repeats+1)
 	for _, step := range steps {
 		for range repeats {
+			fake := voiceFakePayload(len(payloadBytes), payload)
 			decoy, err := discordvoice.BuildDecoy(pkt.Data, step.fool, step.ttl, fake)
 			if err != nil {
 				// Собрать decoy не вышло — честно отказываемся от приёма и шлём

@@ -203,3 +203,43 @@ func TestYouTubeProfilesKeepStreamAndMTU(t *testing.T) {
 		}
 	}
 }
+
+func TestYouTubeFakeSplitStillSplitsShortFinalSegment(t *testing.T) {
+	const host = "www.youtube.com"
+	const start = uint32(100000)
+	full := streamHello(host, 1350, 0)
+	boundary := bytes.Index(full, []byte(host)) - 5
+	s, err := youtubetune.Profile("fake-split", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk := []capture.Packet{
+		streamPacket(t, full[:boundary], start),
+		streamPacket(t, full[boundary:], start+uint32(boundary)),
+	}
+	sink := &capture.SyntheticSink{}
+	e, err := intercept.New(intercept.Options{Source: capture.NewSyntheticSource(pk...), Sink: sink,
+		Flows: flow.NewTable(16, time.Minute, intercept.TLSHelloDetector), Provider: sel{proxy.Selection{Strategy: s}},
+		Exec: packetexec.New(), Parse: intercept.TLSHelloParser})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Run(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	sent := sink.Sent()
+	if len(sent) != 3 {
+		t.Fatalf("sent %d packets, want raw prefix and two split segments", len(sent))
+	}
+	got, maxPay, note := streamReceive(sent, start, len(full))
+	if !bytes.Equal(got, full) || maxPay > boundary {
+		t.Fatalf("ClientHello changed or exceeded original MSS: %s", note)
+	}
+	for _, p := range sent {
+		d, _ := packet.Dissect(p.Data)
+		pay, _ := d.Payload(p.Data)
+		if bytes.Contains(pay, []byte(host)) {
+			t.Fatal("packet contains the unsplit hostname")
+		}
+	}
+}

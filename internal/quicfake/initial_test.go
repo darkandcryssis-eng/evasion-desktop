@@ -33,14 +33,11 @@ func TestBenignInitial74Version(t *testing.T) {
 	}
 }
 
-// DCID — 8 байт заданного значения; SCID — 0 байт.
+// DCID — 8 случайных байт; SCID — 0 байт.
 func TestBenignInitial74CIDs(t *testing.T) {
 	p := BenignInitial74()
 	if p[5] != dcidLen {
 		t.Fatalf("DCID len %d, ожидали %d", p[5], dcidLen)
-	}
-	if !bytes.Equal(p[6:14], benignDCID[:]) {
-		t.Fatalf("DCID %x, ожидали %x", p[6:14], benignDCID)
 	}
 	if p[14] != scidLen {
 		t.Fatalf("SCID len %d, ожидали %d", p[14], scidLen)
@@ -79,13 +76,11 @@ func TestValidateRejectsWrongVersion(t *testing.T) {
 	}
 }
 
-// Детерминизм: два вызова дают идентичные байты. Нужно для золотых тестов и
-// воспроизведения записи (replay).
-func TestBenignInitial74Deterministic(t *testing.T) {
+func TestBenignInitial74RandomizesDCIDAndPayload(t *testing.T) {
 	a := BenignInitial74()
 	b := BenignInitial74()
-	if !bytes.Equal(a, b) {
-		t.Fatal("BenignInitial74 недетерминирован")
+	if bytes.Equal(a[6:14], b[6:14]) || bytes.Equal(a[18:], b[18:]) {
+		t.Fatal("BenignInitial74 reused a DCID or payload")
 	}
 }
 

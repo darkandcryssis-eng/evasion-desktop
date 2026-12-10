@@ -1,7 +1,5 @@
 package tlsfake
 
-import "crypto/rand"
-
 // Refresh перезаписывает на месте все «случайные» поля ClientHello в buf
 // свежими байтами из fill: random, session_id, тела key_share и нагрузку ECH.
 // Длина и структура записи не меняются, поэтому приём tcp_overlap, завязанный
@@ -156,13 +154,6 @@ func keyShareSpans(buf []byte, p, end int) ([]span, bool) {
 		p += n
 	}
 	return out, true
-}
-
-// FreshGoogleClientHello — GoogleClientHello со свежими случайными полями.
-func FreshGoogleClientHello() []byte {
-	b := GoogleClientHello()
-	Refresh(b, func(p []byte) { _, _ = rand.Read(p) })
-	return b
 }
 
 // EqualIgnoringRandom сообщает, совпадают ли два ClientHello во всём, кроме

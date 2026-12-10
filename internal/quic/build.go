@@ -23,12 +23,6 @@ func BuildClientInitial(sni string, dcid []byte) ([]byte, bool) {
 	if len(dcid) < 8 || len(dcid) > 20 {
 		return nil, false
 	}
-	record := tlsfake.BuildClientHello(sni)
-	if len(record) <= 5 {
-		return nil, false
-	}
-	hello := record[5:] // без заголовка TLS-записи: в QUIC идёт само сообщение
-
 	const pnLen = 4
 	header := []byte{0xc0 | (pnLen - 1), 0x00, 0x00, 0x00, 0x01, byte(len(dcid))}
 	header = append(header, dcid...)
@@ -36,6 +30,10 @@ func BuildClientInitial(sni string, dcid []byte) ([]byte, bool) {
 	header = append(header, 0x00) // токена нет
 	// Поле длины — двухбайтовый varint: номер пакета + тело + метка AEAD.
 	bodyLen := initialDatagramSize - len(header) - 2 - pnLen - 16
+	hello, ok := tlsfake.FreshQUICClientHello(sni, bodyLen-4)
+	if !ok {
+		return nil, false
+	}
 	crypto := []byte{frameCrypto, 0x00}
 	crypto = binary.BigEndian.AppendUint16(crypto, 0x4000|uint16(len(hello)))
 	if len(hello) >= 0x4000 || len(crypto)+len(hello) > bodyLen {

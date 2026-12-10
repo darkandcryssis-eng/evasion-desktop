@@ -2,6 +2,7 @@ package packetexec
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 
@@ -137,15 +138,6 @@ func (c *Conn) SendFake(ctx context.Context, op desync.Op) error {
 	return c.emit(op.Payload, op.StreamOffset, op.Edits, op.InsertMD5Sig, op.InsertIPv6HopByHop)
 }
 
-// bogusMD5Digest — заведомо неверная подпись для приёма md5sig. Приём намеренно
-// шлёт невалидную MD5: сервер отбросит сегмент (RFC 2385), DPI обычно подпись
-// не проверяет. Значение фиксировано, не случайно: детерминизм обязателен
-// золотым тестам и воспроизведению записи — тот же довод, что у synthFakePayload.
-var bogusMD5Digest = [16]byte{
-	0xde, 0xad, 0xbe, 0xef, 0xde, 0xad, 0xbe, 0xef,
-	0xde, 0xad, 0xbe, 0xef, 0xde, 0xad, 0xbe, 0xef,
-}
-
 // emit собирает пакет, применяет правки и отправляет его.
 //
 // Порядок правок принципиален: правки полей заголовка — ДО пересчёта сумм,
@@ -185,7 +177,9 @@ func (c *Conn) emitSegment(payload []byte, streamOffset int, edits []strategy.Ta
 	// чем сумма его покроет. Каждая пересобирает буфер и разбор, дальше правки
 	// идут уже по новой раскладке.
 	if insertMD5 {
-		out, d, err = d.InsertTCPOption(out, packet.MD5SignatureOption(bogusMD5Digest))
+		var digest [16]byte
+		_, _ = rand.Read(digest[:])
+		out, d, err = d.InsertTCPOption(out, packet.MD5SignatureOption(digest))
 		if err != nil {
 			return fmt.Errorf("packetexec: вставка MD5-опции: %w", err)
 		}

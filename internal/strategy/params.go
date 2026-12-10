@@ -150,12 +150,12 @@ func (p *TamperParams) validate(limits Limits) error {
 			return fmt.Errorf("подмена тела: заданы и preset %q, и length %d — нужно ровно одно", p.Preset, p.Length)
 		}
 		if hasPreset {
-			b, ok := FakePreset(p.Preset)
+			preset, ok := fakePresets[p.Preset]
 			if !ok {
 				return fmt.Errorf("неизвестный пресет фейка %q", p.Preset)
 			}
-			if len(b) > limits.MaxFakePayload {
-				return fmt.Errorf("пресет фейка %q длиной %d превышает предел %d", p.Preset, len(b), limits.MaxFakePayload)
+			if size := preset.maxSize(); size > limits.MaxFakePayload {
+				return fmt.Errorf("пресет фейка %q длиной до %d превышает предел %d", p.Preset, size, limits.MaxFakePayload)
 			}
 			return nil
 		}

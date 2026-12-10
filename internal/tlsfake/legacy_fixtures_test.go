@@ -18,19 +18,6 @@
 // подозрительно — и наоборот. Выбор под провайдера — работа конфига.
 package tlsfake
 
-// fakeCipherSuites — список шифронаборов фейкового ClientHello. Набор в духе
-// современных браузеров (TLS 1.3 + распространённые ECDHE): фейк должен выглядеть
-// обычным клиентским приветствием, иначе придирчивый разбор DPI его отбросит и
-// приём не сработает.
-var fakeCipherSuites = []uint16{
-	0x1301, 0x1302, 0x1303, // TLS_AES_128_GCM_SHA256 и соседи (TLS 1.3)
-	0xc02b, 0xc02f, 0xc02c, 0xc030, // ECDHE-ECDSA/RSA с AES-GCM
-	0xcca9, 0xcca8, // ECDHE с ChaCha20-Poly1305
-	0xc013, 0xc014, // ECDHE-RSA с AES-CBC
-	0x009c, 0x009d, // RSA с AES-GCM
-	0x002f, 0x0035, // RSA с AES-CBC
-}
-
 // BuildClientHello собирает безобидный TLS ClientHello с заданным SNI как
 // полную TLS-запись рукопожатия (тип 0x16).
 //
@@ -83,20 +70,6 @@ func copyBytes(src []byte) []byte {
 	out := make([]byte, len(src))
 	copy(out, src)
 	return out
-}
-
-// u16 кодирует число как два байта (big-endian) — ширина большинства длин в TLS.
-func u16(v int) []byte { return []byte{byte(v >> 8), byte(v)} }
-
-// u24 кодирует число как три байта (big-endian) — ширина длины рукопожатия.
-func u24(v int) []byte { return []byte{byte(v >> 16), byte(v >> 8), byte(v)} }
-
-// tlsExtension обрамляет данные расширения его типом и длиной (RFC 8446 §4.2).
-func tlsExtension(typ int, data []byte) []byte {
-	out := make([]byte, 0, 4+len(data))
-	out = append(out, u16(typ)...)
-	out = append(out, u16(len(data))...)
-	return append(out, data...)
 }
 
 // buildClientHello собирает ClientHello по RFC 8446 §4.1.2: тело приветствия,
@@ -199,15 +172,6 @@ const (
 	greaseA = 0x0a0a
 	greaseB = 0x1a1a
 )
-
-// concatU16 собирает последовательность 16-битных значений в байты (big-endian).
-func concatU16(vs ...int) []byte {
-	out := make([]byte, 0, 2*len(vs))
-	for _, v := range vs {
-		out = append(out, u16(v)...)
-	}
-	return out
-}
 
 // fixedBytes возвращает n байт одного значения — детерминированная заглушка для
 // полей, где содержимое не важно (random, session_id фейка).
