@@ -40,28 +40,31 @@ type cached struct {
 
 var Default = New(nil, DialReserve)
 
-// New tries direct DoH and DoT (first with the ClientHello split, then
-// plain) before encrypted DNS over an optional tunnel.
-// Both dialers receive only preconfigured resolver IP addresses.
+// New orders attempts so a silently dropping network reaches the tunnel
+// within a few attempt timeouts: desynced DoH, tunneled DoH, plain DoH,
+// IPv6 DoH (DNS64/IPv6-only networks), then the same order for DoT.
+// All dialers receive only preconfigured resolver IP addresses.
 func New(direct, tunnel DialFunc) *Resolver {
 	if direct == nil {
 		direct = (&net.Dialer{}).DialContext
 	}
-	endpoints := []struct{ ip, name string }{
-		{"1.1.1.1", "cloudflare-dns.com"},
-		{"8.8.8.8", "dns.google"},
-	}
+	type endpoint struct{ ip, name string }
+	v4 := []endpoint{{"1.1.1.1", "cloudflare-dns.com"}, {"8.8.8.8", "dns.google"}}
+	v6 := []endpoint{{"2606:4700:4700::1111", "cloudflare-dns.com"}, {"2001:4860:4860::8888", "dns.google"}}
+	split := SplitDial(direct)
 	r := &Resolver{cache: make(map[dnsmessage.Question]cached)}
-	// Desynced direct dials first, then plain direct, then the tunnel.
-	for _, dial := range []DialFunc{SplitDial(direct), direct, tunnel} {
-		if dial == nil {
-			continue
-		}
-		for _, e := range endpoints {
-			r.exchanges = append(r.exchanges, doh(e.ip, e.name, dial))
-		}
-		for _, e := range endpoints {
-			r.exchanges = append(r.exchanges, dot(e.ip, e.name, dial))
+	for _, proto := range []func(string, string, DialFunc) exchangeFunc{doh, dot} {
+		stages := []struct {
+			dial DialFunc
+			eps  []endpoint
+		}{{split, v4}, {tunnel, v4}, {direct, v4}, {split, v6}}
+		for _, st := range stages {
+			if st.dial == nil {
+				continue
+			}
+			for _, e := range st.eps {
+				r.exchanges = append(r.exchanges, proto(e.ip, e.name, st.dial))
+			}
 		}
 	}
 	return r

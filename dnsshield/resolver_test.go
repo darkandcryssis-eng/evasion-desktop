@@ -27,10 +27,12 @@ func TestTransportOrderAndBootstrap(t *testing.T) {
 	if _, err := r.LookupNetIP(t.Context(), "ip4", "example.com"); err == nil {
 		t.Fatal("lookup succeeded without a transport")
 	}
-	want := []string{
-		"direct 1.1.1.1:443", "direct 8.8.8.8:443", "direct 1.1.1.1:853", "direct 8.8.8.8:853",
-		"direct 1.1.1.1:443", "direct 8.8.8.8:443", "direct 1.1.1.1:853", "direct 8.8.8.8:853",
-		"tunnel 1.1.1.1:443", "tunnel 8.8.8.8:443", "tunnel 1.1.1.1:853", "tunnel 8.8.8.8:853",
+	var want []string
+	for _, port := range []string{"443", "853"} {
+		for _, stage := range []string{"direct 1.1.1.1:", "direct 8.8.8.8:", "tunnel 1.1.1.1:", "tunnel 8.8.8.8:",
+			"direct 1.1.1.1:", "direct 8.8.8.8:", "direct [2606:4700:4700::1111]:", "direct [2001:4860:4860::8888]:"} {
+			want = append(want, stage+port)
+		}
 	}
 	mu.Lock()
 	defer mu.Unlock()
