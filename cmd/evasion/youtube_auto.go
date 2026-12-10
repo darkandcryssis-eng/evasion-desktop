@@ -969,7 +969,9 @@ func (a *youtubeRecovery) checkFallback(ctx context.Context, media string, short
 }
 
 func (a *youtubeRecovery) enableFallback(ctx context.Context, id, media string, short, allowGateway bool) {
-	if a.fallback || a.route == nil {
+	switching := a.fallback
+	if a.route == nil || switching && (a.onGateway || !allowGateway || a.gatewayMeasure == nil ||
+		a.tunnelCheckedAt.IsZero() || youtubeHealthy(a.tunnelChecks)) {
 		return
 	}
 	var checks []youtubeCheck
@@ -986,13 +988,21 @@ func (a *youtubeRecovery) enableFallback(ctx context.Context, id, media string, 
 		}
 	}
 	if !a.onGateway && a.tunnelMeasure != nil {
+		if switching {
+			return
+		}
 		checks = a.checkFallback(ctx, media, short)
 		latest, _ := a.p.mediaHost()
 		if ctx.Err() != nil || a.identity() != id || latest != media || !youtubeHealthy(checks) {
 			return
 		}
 	}
-	a.setFallback(true)
+	if switching {
+		a.directGood = 0
+		a.route(true)
+	} else {
+		a.setFallback(true)
+	}
 	a.tunnelChecks = checks
 	a.tunnelCheckedAt = time.Now().UTC()
 }

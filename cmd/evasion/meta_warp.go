@@ -232,12 +232,13 @@ func (r *metaReserve) SetYouTube(enabled bool) {
 
 func (r *metaReserve) setYouTube(enabled, gateway bool) {
 	r.mu.Lock()
-	if r.closed || len(r.youtube) == 0 || r.youtubeOn == enabled {
+	gateway = enabled && gateway && r.gateway != nil
+	if r.closed || len(r.youtube) == 0 || (r.youtubeOn == enabled && r.youtubeGateway == gateway) {
 		r.mu.Unlock()
 		return
 	}
 	r.youtubeOn = enabled
-	r.youtubeGateway = enabled && gateway && r.gateway != nil
+	r.youtubeGateway = gateway
 	if !enabled {
 		r.youtubePublished = false
 	}

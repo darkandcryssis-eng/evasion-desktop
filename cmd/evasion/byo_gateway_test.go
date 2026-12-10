@@ -69,6 +69,48 @@ func TestGatewayPublishesWhileMetaWARPIsUnavailable(t *testing.T) {
 	}
 }
 
+func TestYouTubeCanSwitchFromFailedWARPToProvenGateway(t *testing.T) {
+	a, _ := recoveryFixture(t)
+	a.fallback, a.routeName = true, "warp"
+	a.consecutive = 2
+	a.lastScan = time.Now()
+	eligible, working := false, false
+	var gatewayProbes, routeChanges int
+	a.measure = func(context.Context, string, bool) []youtubeCheck {
+		checks := goodYouTubeChecks(false)
+		checks[0].Stage = "transfer"
+		if eligible {
+			checks[0].bytes = 16 << 10
+		}
+		return checks
+	}
+	a.tunnelMeasure = func(context.Context, string, bool) []youtubeCheck { return goodYouTubeChecks(false) }
+	a.gatewayMeasure = func(context.Context, string, bool) []youtubeCheck {
+		gatewayProbes++
+		return goodYouTubeChecks(working)
+	}
+	a.route = func(enabled bool) {
+		if !enabled || !a.onGateway {
+			t.Fatal("switch must select the gateway without disabling the reserve")
+		}
+		routeChanges++
+	}
+	a.round(t.Context())
+	if gatewayProbes != 0 {
+		t.Fatal("ordinary direct failure must not probe the gateway")
+	}
+	eligible = true
+	a.round(t.Context())
+	if gatewayProbes != 1 || routeChanges != 0 || !a.fallback || a.onGateway {
+		t.Fatal("an unproven gateway replaced WARP")
+	}
+	working = true
+	a.round(t.Context())
+	if gatewayProbes != 2 || routeChanges != 1 || !a.fallback || !a.onGateway {
+		t.Fatal("eligible direct failure and confirmed WARP failure did not select the working gateway")
+	}
+}
+
 type gatewayTestDialer func(context.Context, string, string) (net.Conn, error)
 
 func (d gatewayTestDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
