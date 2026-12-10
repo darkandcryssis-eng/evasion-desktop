@@ -116,40 +116,70 @@ func applyRulesBundle(cfg *config.Config, b *rulesbundle.Bundle, logger *slog.Lo
 }
 
 func mergeSafeIPs(tf *config.TransportFallback, entries []rulesbundle.SafeIPEntry) {
-	covered := make(map[string]struct{})
-	for _, existing := range tf.Entries {
-		for _, d := range existing.Domains {
-			if norm := strings.ToLower(strings.TrimSpace(d)); norm != "" {
-				covered[norm] = struct{}{}
-			}
-		}
-	}
-
 	for _, incoming := range entries {
-		matched := false
-		for i := range tf.Entries {
-			if sameDomainSet(tf.Entries[i].Domains, incoming.Domains) {
-				tf.Entries[i].SafeIPs = appendUniqueStrings(tf.Entries[i].SafeIPs, incoming.SafeIPs)
-				matched = true
-				break
+		inSet := make(map[string]struct{}, len(incoming.Domains))
+		for _, d := range incoming.Domains {
+			if norm := strings.ToLower(strings.TrimSpace(d)); norm != "" {
+				inSet[norm] = struct{}{}
 			}
 		}
-		if matched {
+		if len(inSet) == 0 {
 			continue
 		}
-		// Only append domains not already owned by an existing entry so we
-		// never create duplicate or cross-domain fallback mappings.
+
+		matched := make(map[string]struct{}, len(inSet))
+		var split []config.TransportFallbackEntry
+		for i := range tf.Entries {
+			var kept, shared []string
+			for _, d := range tf.Entries[i].Domains {
+				norm := strings.ToLower(strings.TrimSpace(d))
+				if norm == "" {
+					continue
+				}
+				if _, ok := inSet[norm]; ok {
+					shared = append(shared, d)
+					matched[norm] = struct{}{}
+				} else {
+					kept = append(kept, d)
+				}
+			}
+			if len(shared) == 0 {
+				continue
+			}
+			if len(kept) == 0 {
+				// Existing entry's domains are all covered by incoming (exact
+				// match or expanded group): append new fallback IPs in place.
+				tf.Entries[i].SafeIPs = appendUniqueStrings(tf.Entries[i].SafeIPs, incoming.SafeIPs)
+				continue
+			}
+			// Partial overlap: keep non-overlapping domains on their original
+			// IPs and split the overlapping subset so only explicitly named
+			// domains receive the incoming fallback IPs.
+			tf.Entries[i].Domains = kept
+			mergedIPs := appendUniqueStrings(append([]string(nil), tf.Entries[i].SafeIPs...), incoming.SafeIPs)
+			split = append(split, config.TransportFallbackEntry{
+				SafeIP:  tf.Entries[i].SafeIP,
+				SafeIPs: mergedIPs,
+				Domains: shared,
+			})
+		}
+		tf.Entries = append(tf.Entries, split...)
+
 		var fresh []string
+		seenFresh := make(map[string]struct{}, len(inSet))
 		for _, d := range incoming.Domains {
 			norm := strings.ToLower(strings.TrimSpace(d))
 			if norm == "" {
 				continue
 			}
-			if _, ok := covered[norm]; ok {
+			if _, ok := matched[norm]; ok {
 				continue
 			}
+			if _, dup := seenFresh[norm]; dup {
+				continue
+			}
+			seenFresh[norm] = struct{}{}
 			fresh = append(fresh, norm)
-			covered[norm] = struct{}{}
 		}
 		if len(fresh) > 0 {
 			tf.Entries = append(tf.Entries, config.TransportFallbackEntry{
@@ -158,30 +188,6 @@ func mergeSafeIPs(tf *config.TransportFallback, entries []rulesbundle.SafeIPEntr
 			})
 		}
 	}
-}
-
-func sameDomainSet(a, b []string) bool {
-	setA := make(map[string]struct{}, len(a))
-	for _, d := range a {
-		if norm := strings.ToLower(strings.TrimSpace(d)); norm != "" {
-			setA[norm] = struct{}{}
-		}
-	}
-	setB := make(map[string]struct{}, len(b))
-	for _, d := range b {
-		if norm := strings.ToLower(strings.TrimSpace(d)); norm != "" {
-			setB[norm] = struct{}{}
-		}
-	}
-	if len(setA) != len(setB) {
-		return false
-	}
-	for d := range setA {
-		if _, ok := setB[d]; !ok {
-			return false
-		}
-	}
-	return true
 }
 
 func appendUniqueStrings(dst, src []string) []string {

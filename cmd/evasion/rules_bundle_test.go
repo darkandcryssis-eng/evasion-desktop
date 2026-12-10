@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/netip"
+	"slices"
 	"testing"
 
 	"github.com/fitting-1c/evasion/internal/config"
@@ -136,7 +137,40 @@ func TestApplyRulesBundleWiresAllSubsystems(t *testing.T) {
 	}
 }
 
-func TestMergeSafeIPsDoesNotCrossDomainBoundaries(t *testing.T) {
+func TestMergeSafeIPsExpandedGroupAndPartialOverlap(t *testing.T) {
+	// 1. Expanded group: existing hosts must receive the new IP too, alongside the added host.
+	expanded := config.TransportFallback{
+		Enabled: true,
+		Entries: []config.TransportFallbackEntry{
+			{Domains: []string{"discord.com", "discordapp.com"}, SafeIPs: []string{"162.159.135.232"}},
+		},
+	}
+	mergeSafeIPs(&expanded, []rulesbundle.SafeIPEntry{
+		{Domains: []string{"discord.com", "discordapp.com", "discord.gg"}, SafeIPs: []string{"162.159.136.232"}},
+	})
+	ipsByDomain := func(tf config.TransportFallback) map[string][]string {
+		out := make(map[string][]string)
+		for _, e := range tf.Entries {
+			for _, d := range e.Domains {
+				if _, dup := out[d]; dup {
+					t.Fatalf("duplicate domain %q across TransportFallback entries: %+v", d, tf.Entries)
+				}
+				out[d] = append([]string(nil), e.SafeIPs...)
+			}
+		}
+		return out
+	}
+	gotExp := ipsByDomain(expanded)
+	for _, d := range []string{"discord.com", "discordapp.com"} {
+		if !slices.Contains(gotExp[d], "162.159.135.232") || !slices.Contains(gotExp[d], "162.159.136.232") {
+			t.Fatalf("%s IPs = %v, want both old and new IPs", d, gotExp[d])
+		}
+	}
+	if !slices.Contains(gotExp["discord.gg"], "162.159.136.232") {
+		t.Fatalf("discord.gg IPs = %v, want new IP", gotExp["discord.gg"])
+	}
+
+	// 2. Partial overlap: non-overlapping siblings must not be polluted with unrelated IPs.
 	tf := config.TransportFallback{
 		Enabled: true,
 		Entries: []config.TransportFallbackEntry{
@@ -144,22 +178,24 @@ func TestMergeSafeIPsDoesNotCrossDomainBoundaries(t *testing.T) {
 			{Domains: []string{"facebook.com", "fb.com"}, SafeIPs: []string{"157.240.2.35"}},
 		},
 	}
-	incoming := []rulesbundle.SafeIPEntry{
-		{Domains: []string{"instagram.com", "facebook.com", "fbcdn.net", "threads.net"}, SafeIPs: []string{"157.240.9.9"}},
+	mergeSafeIPs(&tf, []rulesbundle.SafeIPEntry{
+		{Domains: []string{"instagram.com", "facebook.com", "threads.net"}, SafeIPs: []string{"157.240.9.9"}},
+	})
+	got := ipsByDomain(tf)
+	if slices.Contains(got["fbcdn.net"], "157.240.9.9") || slices.Contains(got["fbcdn.net"], "157.240.2.35") {
+		t.Fatalf("fbcdn.net polluted with unrelated IPs: %v", got["fbcdn.net"])
 	}
-	mergeSafeIPs(&tf, incoming)
-
-	// Neither Instagram nor Facebook entries should be polluted with each other's domains or IPs.
-	for _, d := range tf.Entries[0].Domains {
-		if d == "facebook.com" {
-			t.Fatalf("facebook.com leaked into instagram entry: %+v", tf.Entries[0])
-		}
+	if slices.Contains(got["fb.com"], "157.240.9.9") || slices.Contains(got["fb.com"], "157.240.1.174") {
+		t.Fatalf("fb.com polluted with unrelated IPs: %v", got["fb.com"])
 	}
-	if len(tf.Entries) != 3 {
-		t.Fatalf("entries = %d, want 3 (only new threads.net appended)", len(tf.Entries))
+	if !slices.Contains(got["instagram.com"], "157.240.1.174") || !slices.Contains(got["instagram.com"], "157.240.9.9") || slices.Contains(got["instagram.com"], "157.240.2.35") {
+		t.Fatalf("instagram.com IPs = %v, want [157.240.1.174, 157.240.9.9]", got["instagram.com"])
 	}
-	if len(tf.Entries[2].Domains) != 1 || tf.Entries[2].Domains[0] != "threads.net" {
-		t.Fatalf("new entry domains = %v, want [threads.net]", tf.Entries[2].Domains)
+	if !slices.Contains(got["facebook.com"], "157.240.2.35") || !slices.Contains(got["facebook.com"], "157.240.9.9") || slices.Contains(got["facebook.com"], "157.240.1.174") {
+		t.Fatalf("facebook.com IPs = %v, want [157.240.2.35, 157.240.9.9]", got["facebook.com"])
+	}
+	if len(got["threads.net"]) != 1 || got["threads.net"][0] != "157.240.9.9" {
+		t.Fatalf("threads.net IPs = %v, want [157.240.9.9]", got["threads.net"])
 	}
 }
 
