@@ -51,6 +51,48 @@ func TestVoiceVerdict(t *testing.T) {
 	if s, _ := voiceVerdict(false, false, nil); s != "unknown" {
 		t.Error("без обхода голос не оценивается")
 	}
+
+	// Silence followed by unchanged cumulative summary stays fail.
+	silenceThenStaleSummary := []LogLine{
+		{Msg: "поток звука Discord: наблюдение запущено", Attrs: "адрес=1.2.3.4:50001"},
+		{Msg: "поток звука Discord: звук от сервера идёт, способ закреплён", Attrs: "адрес=1.2.3.4:50001"},
+		{Msg: "поток звука Discord: клиент шлёт звук, а сервер молчит", Attrs: "адрес=1.2.3.4:50001 пакетов_клиента=150 пакетов_сервера=50"},
+		{Msg: "поток звука Discord: сводка", Attrs: "адрес=1.2.3.4:50001 пакетов_клиента=200 пакетов_сервера=50"},
+	}
+	if s, _ := voiceVerdict(true, true, silenceThenStaleSummary); s != "fail" {
+		t.Fatalf("silence with unchanged summary = %q, want fail", s)
+	}
+
+	// Silence followed by summary with growing inbound packets -> recovered ok.
+	silenceThenRecovered := []LogLine{
+		{Msg: "поток звука Discord: наблюдение запущено", Attrs: "адрес=1.2.3.4:50001"},
+		{Msg: "поток звука Discord: клиент шлёт звук, а сервер молчит", Attrs: "адрес=1.2.3.4:50001 пакетов_клиента=150 пакетов_сервера=50"},
+		{Msg: "поток звука Discord: сводка", Attrs: "адрес=1.2.3.4:50001 пакетов_клиента=220 пакетов_сервера=95"},
+	}
+	if s, _ := voiceVerdict(true, true, silenceThenRecovered); s != "ok" {
+		t.Fatalf("silence then growing inbound summary = %q, want ok", s)
+	}
+
+	// Switching servers: delayed stop of old server A must not hide active server B.
+	serverSwitch := []LogLine{
+		{Msg: "поток звука Discord: наблюдение запущено", Attrs: "адрес=1.2.3.4:50001"},
+		{Msg: "поток звука Discord: звук от сервера идёт, способ закреплён", Attrs: "адрес=1.2.3.4:50001"},
+		{Msg: "поток звука Discord: наблюдение запущено", Attrs: "адрес=5.6.7.8:50002"},
+		{Msg: "поток звука Discord: звук от сервера идёт, способ закреплён", Attrs: "адрес=5.6.7.8:50002"},
+		{Msg: "поток звука Discord: наблюдение снято", Attrs: "адрес=1.2.3.4:50001 пакетов_клиента=100 пакетов_сервера=90"},
+	}
+	if s, _ := voiceVerdict(true, true, serverSwitch); s != "ok" {
+		t.Fatalf("delayed stop of old server hid active server = %q, want ok", s)
+	}
+
+	// Single ended flow with WARP off -> unknown.
+	endedSingle := []LogLine{
+		{Msg: "поток звука Discord: звук от сервера идёт, способ закреплён", Attrs: "адрес=1.2.3.4:50001"},
+		{Msg: "поток звука Discord: наблюдение снято", Attrs: "адрес=1.2.3.4:50001 пакетов_клиента=100 пакетов_сервера=90"},
+	}
+	if s, _ := voiceVerdict(true, true, endedSingle); s != "unknown" {
+		t.Fatalf("ended single flow = %q, want unknown", s)
+	}
 }
 
 func TestProblemReportHasVerdictsAndJournal(t *testing.T) {

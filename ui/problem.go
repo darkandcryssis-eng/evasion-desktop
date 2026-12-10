@@ -269,37 +269,50 @@ func voiceVerdict(running, warpOff bool, logs []LogLine) (string, string) {
 		warpPrefix = "голос Discord: "
 		flowPrefix = "поток звука Discord: "
 	)
-	flowEnded := false
-	summaryOK := false
+	closedAddrs := map[string]bool{}
+	latestSummaryIn := map[string]int{}
+	hasOpenSummaryOK := func() bool {
+		for _, inPkts := range latestSummaryIn {
+			if inPkts >= 3 {
+				return true
+			}
+		}
+		return false
+	}
 	for i := len(logs) - 1; i >= 0; i-- {
 		if msg, ok := strings.CutPrefix(logs[i].Msg, flowPrefix); ok {
-			if flowEnded {
+			addr := voiceFlowAddr(logs[i].Attrs)
+			if closedAddrs[addr] {
 				continue
 			}
 			switch {
 			case strings.Contains(msg, "наблюдение снято"):
-				// Звонок завершён: более ранние записи потока к текущему состоянию не относятся.
-				flowEnded = true
-				summaryOK = false
+				// Звонок на этом сервере завершён: более ранние записи этого же
+				// адреса не относятся к активному состоянию, но другой активный
+				// сервер (при переключении канала) остаётся видимым.
+				closedAddrs[addr] = true
+				delete(latestSummaryIn, addr)
 			case strings.Contains(msg, "наблюдение запущено"):
-				if summaryOK {
+				if inPkts, ok := latestSummaryIn[addr]; ok && inPkts >= 3 {
 					return "ok", "Двусторонний голосовой поток идёт"
 				}
-				flowEnded = true
+				closedAddrs[addr] = true
 			case strings.Contains(msg, "сервер молчит"):
+				_, silenceIn := voiceFlowPacketCounts(logs[i].Attrs)
+				if inPkts, ok := latestSummaryIn[addr]; ok && inPkts > silenceIn {
+					// После сбоя пришли новые входящие пакеты — поток восстановился.
+					return "ok", "Двусторонний голосовой поток идёт"
+				}
 				return "fail", "Клиент шлёт голос, но сервер не отвечает (нет двустороннего UDP)"
 			case strings.Contains(msg, "звук от сервера идёт"):
 				return "ok", "Двусторонний голосовой поток подтверждён"
 			case strings.Contains(msg, "сводка"):
 				outPkts, inPkts := voiceFlowPacketCounts(logs[i].Attrs)
-				if outPkts >= 20 && inPkts == 0 {
-					return "fail", "Клиент шлёт голос, но сервер не отвечает (нет двустороннего UDP)"
-				}
-				// Сводка накопительная за весь звонок: запоминаем её как слабый ok
-				// и продолжаем проверять более ранние записи этого же звонка, чтобы
-				// не перекрыть «сервер молчит».
-				if inPkts >= 3 {
-					summaryOK = true
+				if _, seen := latestSummaryIn[addr]; !seen {
+					if outPkts >= 20 && inPkts == 0 {
+						return "fail", "Клиент шлёт голос, но сервер не отвечает (нет двустороннего UDP)"
+					}
+					latestSummaryIn[addr] = inPkts
 				}
 			}
 			continue
@@ -311,7 +324,7 @@ func voiceVerdict(running, warpOff bool, logs []LogLine) (string, string) {
 		if !ok {
 			continue
 		}
-		if summaryOK {
+		if hasOpenSummaryOK() {
 			return "ok", "Двусторонний голосовой поток идёт"
 		}
 		has := func(s string) bool { return strings.Contains(msg, s) }
@@ -327,13 +340,22 @@ func voiceVerdict(running, warpOff bool, logs []LogLine) (string, string) {
 		}
 		return "ok", "Звук идёт через туннель WARP"
 	}
-	if summaryOK {
+	if hasOpenSummaryOK() {
 		return "ok", "Двусторонний голосовой поток идёт"
 	}
 	if warpOff {
 		return "unknown", "WARP для голоса выключен, активного голосового потока нет"
 	}
 	return "unknown", "В журнале нет записей о голосе"
+}
+
+func voiceFlowAddr(attrs string) string {
+	_, rest, ok := strings.Cut(attrs, "адрес=")
+	if !ok {
+		return ""
+	}
+	addr, _, _ := strings.Cut(rest, " ")
+	return addr
 }
 
 func voiceFlowPacketCounts(attrs string) (outPkts, inPkts int) {
