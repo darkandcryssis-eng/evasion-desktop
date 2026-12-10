@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/fitting-1c/evasion/dnsshield"
 )
 
 // Public relay snapshot from Flowseal/tg-ws-proxy (MIT; see LICENSE).
@@ -164,13 +166,23 @@ func normalizeDomains(values []string) []string {
 
 func communityHTTPClient() *http.Client {
 	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
+	shielded := dnsshield.Default.Dial(dialer.DialContext)
 	transport := &http.Transport{Proxy: http.ProxyFromEnvironment}
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
-		if err == nil && strings.EqualFold(host, "raw.githubusercontent.com") {
-			address = net.JoinHostPort("185.199.109.133", port)
+		pinned := err == nil && strings.EqualFold(host, "raw.githubusercontent.com")
+		shieldCtx := ctx
+		if pinned {
+			// Leave time for the pinned address within the refresh deadline.
+			var cancel context.CancelFunc
+			shieldCtx, cancel = context.WithTimeout(ctx, 2500*time.Millisecond)
+			defer cancel()
 		}
-		return dialer.DialContext(ctx, network, address)
+		conn, dialErr := shielded(shieldCtx, network, address)
+		if dialErr != nil && pinned && ctx.Err() == nil {
+			return dialer.DialContext(ctx, network, net.JoinHostPort("185.199.109.133", port))
+		}
+		return conn, dialErr
 	}
 	return &http.Client{Timeout: 10 * time.Second, Transport: transport}
 }

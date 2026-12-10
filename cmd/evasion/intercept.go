@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fitting-1c/evasion/dnsshield"
 	"github.com/fitting-1c/evasion/internal/capture"
 	"github.com/fitting-1c/evasion/internal/config"
 	"github.com/fitting-1c/evasion/internal/control"
@@ -676,10 +677,14 @@ func runIntercept(opts interceptOptions) error {
 		defer dnsFix.close()
 		monitor.onDNSBlocked = dnsFix.enable
 		monitor.resetDNS = dnsFix.close
+		if runtime.GOOS != "windows" {
+			youtube.dial = dnsshield.Default.Dial((&net.Dialer{Timeout: 3 * time.Second}).DialContext)
+		}
 		if route.Tunnel {
 			// Сторонний VPN: проверки и сам YouTube идут мимо туннеля, под
 			// обход; VPN остаётся запасным путём.
-			youtube.dial = netbind.Dialer(route.Physical.Index)
+			physical := dnsshield.DialFunc(netbind.Dialer(route.Physical.Index))
+			youtube.dial = dnsshield.New(physical, dnsshield.DialReserve).Dial(physical)
 			yb, err := startYouTubeBypass(ctx, route, youtube, defaultYouTubeTunnelListen, defaultStateDir, logger)
 			if err != nil {
 				logger.Error("YouTube мимо VPN недоступен, он останется в VPN", "err", err)

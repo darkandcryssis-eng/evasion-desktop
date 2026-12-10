@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/fitting-1c/evasion-ui/internal/updatesign"
+	"github.com/fitting-1c/evasion/dnsshield"
 )
 
 // appVersion задаёт сборка релиза: -ldflags "-X main.appVersion=0.1.7".
@@ -89,7 +90,7 @@ func newUpdater() *updater {
 		releases:  updateReleases,
 		mirrors:   splitMirrorList(updateMirrors),
 		publicKey: updatePublicKey,
-		client:    &http.Client{CheckRedirect: checkUpdateRedirect},
+		client:    &http.Client{CheckRedirect: checkUpdateRedirect, Transport: dnsshield.Default.HTTPTransport()},
 		exePath:   currentExecutable,
 		launch:    launchUpdatedCopy,
 	}

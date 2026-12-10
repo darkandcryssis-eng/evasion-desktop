@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fitting-1c/evasion/dnsshield"
 	"github.com/fitting-1c/evasion/internal/netbind"
 	"github.com/fitting-1c/evasion/internal/youtubeproxy"
 )
@@ -46,8 +47,9 @@ func startYouTubeBypass(parent context.Context, route netbind.Route, mux *youtub
 		}
 		return mux.lease(conn, youtubeTunnelLease), nil
 	}
+	physical := dnsshield.DialFunc(netbind.Dialer(route.Physical.Index))
 	b.Router = &youtubeproxy.Router{
-		Direct: youtubeproxy.DialContextFunc(netbind.Dialer(route.Physical.Index)),
+		Direct: youtubeproxy.DialContextFunc(dnsshield.New(physical, dnsshield.DialReserve).Dial(physical)),
 		Tunnel: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			conn, err := b.tunnel(ctx, network, addr)
 			if err == nil {

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fitting-1c/evasion/dnsshield"
 	"github.com/gorilla/websocket"
 	utls "github.com/refraction-networking/utls"
 )
@@ -684,8 +685,9 @@ func newNetworkDialer(config *tls.Config) dialFunc {
 	return func(ctx context.Context, candidate route) (peer, error) {
 		operationCtx := ctx
 		d := net.Dialer{Timeout: 6 * time.Second, KeepAlive: 30 * time.Second}
+		dial := dnsshield.Default.Dial(d.DialContext)
 		if candidate.tcp {
-			c, err := d.DialContext(ctx, "tcp", candidate.address)
+			c, err := dial(ctx, "tcp", candidate.address)
 			if err == nil {
 				tuneSocket(c)
 				return &tcpPeer{c}, nil
@@ -713,7 +715,7 @@ func newNetworkDialer(config *tls.Config) dialFunc {
 				if candidate.address != "" {
 					address = candidate.address
 				}
-				c, err := d.DialContext(ctx, network, address)
+				c, err := dial(ctx, network, address)
 				if err == nil {
 					tuneSocket(c)
 					// Gorilla cancels its inner handshake context after a successful dial.

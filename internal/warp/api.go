@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"strings"
 	"time"
+
+	"github.com/fitting-1c/evasion/dnsshield"
 )
 
 // APIBase — базовый URL API Cloudflare WARP для клиентов.
@@ -58,7 +61,15 @@ func RegisterTeam(ctx context.Context, httpc *http.Client, token string) (*Accou
 
 func register(ctx context.Context, httpc *http.Client, teamToken string) (*Account, error) {
 	if httpc == nil {
-		httpc = &http.Client{Timeout: 30 * time.Second}
+		httpc = &http.Client{Timeout: 30 * time.Second, Transport: dnsshield.Default.HTTPTransport()}
+		defer httpc.CloseIdleConnections()
+	} else if transport, ok := httpc.Transport.(*http.Transport); ok && transport.DialContext == nil && transport.DialTLSContext == nil && transport.Dial == nil && transport.DialTLS == nil {
+		shielded := transport.Clone()
+		shielded.DialContext = dnsshield.Default.Dial((&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext)
+		client := *httpc
+		client.Transport = shielded
+		httpc = &client
+		defer httpc.CloseIdleConnections()
 	}
 
 	kp, err := GenerateKeypair()

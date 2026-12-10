@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/fitting-1c/evasion/dnsshield"
 	"github.com/fitting-1c/evasion/internal/discordproxy"
 )
 
@@ -26,7 +28,7 @@ import (
 // В сценарии и в туннеле бывают только домены группы; всё остальное идёт
 // прежним путём.
 const (
-	defaultSiteReserveListen = "127.0.0.1:17659"
+	defaultSiteReserveListen = dnsshield.ReserveProxyAddress
 	metaStallWindow          = 5 * time.Minute
 	metaStallLimit           = 3 // срывов одного домена за окно
 	// Срок долгий намеренно: каждая смена сценария прокси заставляет браузер
@@ -57,9 +59,12 @@ func startSiteReserve(parent context.Context, listen, dir string, metaDomains, y
 	}
 	ctx, cancel := context.WithCancel(parent)
 	direct := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
-	reserve := newMetaReserve(ctx, dir, metaDomains, direct, settings, ln.Addr().String(), logger)
+	reserve := newMetaReserve(ctx, dir, metaDomains, dnsshield.Default.Dial(direct), settings, ln.Addr().String(), logger)
 	reserve.allowYouTube(youtubeDomains)
 	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if dnsshield.IsReserveTarget(addr) {
+			return reserve.dialDNS(ctx, network, addr)
+		}
 		host, _, err := net.SplitHostPort(addr)
 		if err != nil || (reserve.domain(host) == "" && !reserve.youtubeDomain(host)) {
 			return nil, fmt.Errorf("узел вне резерва сайтов: %q", addr)
@@ -74,6 +79,18 @@ func startSiteReserve(parent context.Context, listen, dir string, metaDomains, y
 		reserve.Close()
 	}()
 	return reserve, func() { cancel(); <-done }, nil
+}
+
+func (r *metaReserve) dialDNS(ctx context.Context, network, addr string) (net.Conn, error) {
+	r.mu.Lock()
+	tn := r.tunnel
+	r.mu.Unlock()
+	if tn == nil {
+		return nil, errors.New("резерв DNS: туннель ещё не поднят")
+	}
+	dctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return tn.DialContext(dctx, network, addr)
 }
 
 func clearSiteReservePAC(settings pacSettings) bool {

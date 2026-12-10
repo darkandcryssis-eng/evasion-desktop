@@ -5,12 +5,15 @@ go 1.27.4
 require (
 	git.sr.ht/~jackmordaunt/go-toast/v2 v2.0.3
 	github.com/energye/systray v1.0.3
+	github.com/fitting-1c/evasion v0.0.0
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 	github.com/refraction-networking/utls v1.8.2
 	github.com/wailsapp/wails/v2 v2.17.0
 	golang.org/x/net v0.62.0
 	golang.org/x/sys v0.49.0
 )
+
+replace github.com/fitting-1c/evasion => ..
 
 require (
 	github.com/andybalholm/brotli v1.0.6 // indirect
@@ -28,7 +31,7 @@ require (
 	github.com/leaanthony/slicer v1.6.0 // indirect
 	github.com/leaanthony/u v1.1.1 // indirect
 	github.com/mattn/go-colorable v0.1.14 // indirect
-	github.com/mattn/go-isatty v0.0.22 // indirect
+	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
