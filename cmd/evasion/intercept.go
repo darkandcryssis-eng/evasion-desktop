@@ -668,6 +668,8 @@ func runIntercept(opts interceptOptions) error {
 
 	youtubeListen := ""
 	if youtube != nil {
+		stopMediaObserver := startYouTubeMediaObserver(ctx, youtube, logger)
+		defer stopMediaObserver()
 		autoCtx, autoCancel := context.WithCancel(ctx)
 		autoDone := make(chan struct{})
 		monitor := newYouTubeRecovery(youtube, cfg, defaultStateDir)
@@ -685,7 +687,6 @@ func runIntercept(opts interceptOptions) error {
 			// Сторонний VPN: проверки и сам YouTube идут мимо туннеля, под
 			// обход; VPN остаётся запасным путём.
 			youtube.dial = netbind.Dialer(route.Physical.Index)
-			youtube.deep = true
 			yb, err := startYouTubeBypass(ctx, route, youtube, defaultYouTubeTunnelListen, defaultStateDir, logger)
 			if err != nil {
 				logger.Error("YouTube мимо VPN недоступен, он останется в VPN", "err", err)

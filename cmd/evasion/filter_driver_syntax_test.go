@@ -20,6 +20,7 @@ func TestFiltersUseOnlyDriverSyntax(t *testing.T) {
 		"interceptFilter":           interceptFilter,
 		"interceptFilterRedirect":   interceptFilterRedirect,
 		"inboundObserveFilter":      inboundObserveFilter,
+		"youtubeMediaFilter":        youtubeMediaFilter,
 		"youtubeDNSFilter":          youtubeDNSFilter,
 		"quicFilter":                quicFilter,
 		"voiceFilter":               voiceFilter,
