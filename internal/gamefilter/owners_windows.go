@@ -24,6 +24,8 @@ type Owners struct {
 	active    bool
 	kept      map[uint32]keptProcess
 	changed   chan struct{}
+	// refreshing — идёт фоновое обновление снимка.
+	refreshing bool
 }
 
 // A PID alone can be reused by another program, so a kept helper is recognised
@@ -33,16 +35,24 @@ type keptProcess struct {
 	created int64
 }
 
+const ownersCacheTTL = 100 * time.Millisecond
+
 var ipHelper = windows.NewLazySystemDLL("iphlpapi.dll")
 
 func NewOwners(o Options) *Owners {
 	return &Owners{options: o, ports: map[string]owner{}, changed: make(chan struct{}, 1)}
 }
+
+// Owns вызывается на каждом пакете перехвата. Синхронно снимок читается
+// только в первый раз, дальше он обновляется в фоне: обход процессов стоит
+// миллисекунды, и раньше голос Discord и игры ждали его раз в 100 мс.
 func (o *Owners) Owns(protocol string, port uint16) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if time.Since(o.last) > 100*time.Millisecond {
+	if o.last.IsZero() {
 		o.refresh()
+	} else {
+		o.kickLocked(ownersCacheTTL)
 	}
 	v := o.ports[ownerKey(protocol, port)]
 	return v.selected && !v.ambiguous
@@ -135,26 +145,67 @@ func processIdentity(pid uint32) (string, int64) {
 }
 func (o *Owners) refresh() {
 	o.last = time.Now()
-	o.lastError = ""
-	o.processes = []ProcessState{}
-	o.active = false
+	o.apply(computeOwners(o.options, o.kept))
+}
+
+// refreshAsync перечитывает процессы и сокеты без o.mu: пакеты, которые
+// ждут Owns, не стоят, пока идёт обход процессов.
+func (o *Owners) refreshAsync() {
+	o.mu.Lock()
+	options, kept := o.options, o.kept
+	o.mu.Unlock()
+	started := time.Now()
+	s := computeOwners(options, kept)
+	o.mu.Lock()
+	if started.After(o.last) {
+		o.last = started
+		o.apply(s)
+	}
+	o.refreshing = false
+	o.mu.Unlock()
+}
+
+// kickLocked запускает фоновое обновление, если снимок старше age.
+func (o *Owners) kickLocked(age time.Duration) {
+	if !o.refreshing && time.Since(o.last) > age {
+		o.refreshing = true
+		go o.refreshAsync()
+	}
+}
+
+type ownersState struct {
+	ports     map[string]owner
+	targets   []string
+	lastError string
+	processes []ProcessState
+	active    bool
+	kept      map[uint32]keptProcess
+}
+
+func (o *Owners) apply(s ownersState) {
+	o.ports, o.targets, o.lastError, o.processes, o.active, o.kept = s.ports, s.targets, s.lastError, s.processes, s.active, s.kept
+}
+
+// computeOwners читает только options и kept, поэтому работает без o.mu.
+func computeOwners(options Options, kept map[uint32]keptProcess) ownersState {
+	o := ownersState{processes: []ProcessState{}, kept: kept}
 	processes, err := processList()
 	if err != nil {
 		o.ports = map[string]owner{}
 		o.targets = nil
 		o.lastError = "не удалось определить игровые процессы"
-		return
+		return o
 	}
 	selected := map[uint32]string{}
 	images := map[uint32]string{}
 	direct := map[uint32]bool{}
 	identities := map[uint32]keptProcess{}
 	for _, p := range processes {
-		if p.pid <= 4 || o.options.protected(p.name) {
+		if p.pid <= 4 || options.protected(p.name) {
 			continue
 		}
 		candidate := false
-		for _, path := range o.options.Executables {
+		for _, path := range options.Executables {
 			if strings.EqualFold(filepath.Base(path), p.name) {
 				candidate = true
 			}
@@ -167,16 +218,16 @@ func (o *Owners) refresh() {
 			continue
 		}
 		images[p.pid] = image
-		if target := o.options.Match(image); target != "" {
+		if target := options.Match(image); target != "" {
 			selected[p.pid] = target
 			direct[p.pid] = true
 		}
 	}
 	// A game stays covered after the launcher that started it has exited.
 	for _, p := range processes {
-		k, ok := o.kept[p.pid]
+		k, ok := kept[p.pid]
 		// A system set covers only the processes it names.
-		if o.options.System || !ok || selected[p.pid] != "" || o.options.protected(p.name) {
+		if options.System || !ok || selected[p.pid] != "" || options.protected(p.name) {
 			continue
 		}
 		if image, created := processIdentity(p.pid); created != 0 && created == k.created && strings.EqualFold(image, k.image) {
@@ -190,7 +241,7 @@ func (o *Owners) refresh() {
 	for range 8 {
 		changed := false
 		for _, p := range processes {
-			if o.options.System || selected[p.pid] != "" || p.parent == p.pid || selected[p.parent] == "" || o.options.protected(p.name) {
+			if options.System || selected[p.pid] != "" || p.parent == p.pid || selected[p.parent] == "" || options.protected(p.name) {
 				continue
 			}
 			image := images[p.pid]
@@ -226,7 +277,7 @@ func (o *Owners) refresh() {
 	if len(selected) == 0 {
 		o.ports = map[string]owner{}
 		o.targets = []string{}
-		return
+		return o
 	}
 	var rows []socketRow
 	for _, protocol := range []string{"tcp", "udp"} {
@@ -236,7 +287,7 @@ func (o *Owners) refresh() {
 				o.lastError = "не удалось прочитать игровые подключения"
 				o.ports = map[string]owner{}
 				o.targets = nil
-				return
+				return o
 			}
 			rows = append(rows, r...)
 		}
@@ -250,6 +301,7 @@ func (o *Owners) refresh() {
 			o.targets = append(o.targets, label)
 		}
 	}
+	return o
 }
 
 // Capture is the WinDivert filter for the sockets of the selected applications.
@@ -294,15 +346,17 @@ func (o *Owners) Processes() []ProcessState {
 }
 
 // A just-created socket can be newer than the periodic table snapshot, so a
-// port the snapshot does not know is looked up again. A port it attributes to
-// another process is trusted for a short time: other applications' traffic
-// must not cost a table read per packet.
+// port the snapshot does not know is looked up again. A known port is answered
+// from the snapshot, which is refreshed in the background: other applications'
+// traffic must not wait for a table read.
 func (o *Owners) OwnsCurrent(protocol string, port uint16) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	key := ownerKey(protocol, port)
 	v, known := o.ports[key]
-	if !known || time.Since(o.last) > 100*time.Millisecond {
+	if known {
+		o.kickLocked(ownersCacheTTL)
+	} else {
 		o.refresh()
 		v = o.ports[key]
 		if v.selected && !v.ambiguous && !known {

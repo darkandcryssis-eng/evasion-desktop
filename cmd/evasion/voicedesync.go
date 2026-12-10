@@ -187,6 +187,9 @@ type voiceMode struct {
 	enabled bool
 	fool    discordvoice.Fooling
 	payload voicePayload
+	// telegramOnly — Discord выключен: перехват ведёт только звонки Telegram,
+	// пакеты Discord проходят без изменений.
+	telegramOnly bool
 	// probe — режим сканера: ничего не десинкуем, только смотрим, на какие
 	// порты и какого размера идёт исходящий UDP. Нужен, чтобы НАЙТИ, где у
 	// конкретного провайдера живёт голосовой UDP Discord, прежде чем его
@@ -558,7 +561,7 @@ func startVoiceDesync(ctx context.Context, mode voiceMode, observe bool, logger 
 		return nil, false, err
 	}
 	stop = startPacketCapture(ctx, handle, func(ctx context.Context) {
-		runVoiceDesync(ctx, handle, mode.fool, mode.payload, logger)
+		runVoiceDesync(ctx, handle, mode.fool, mode.payload, mode.telegramOnly, logger)
 	})
 	return stop, true, nil
 }
@@ -567,7 +570,7 @@ func startVoiceDesync(ctx context.Context, mode voiceMode, observe bool, logger 
 //
 // На пакете начала голоса (IP discovery) шлёт decoy'и, затем настоящий пакет;
 // прочий UDP диапазона пропускает как есть. Переиспользует quicConn (Recv/Send).
-func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Fooling, payload voicePayload, logger *slog.Logger) {
+func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Fooling, payload voicePayload, telegramOnly bool, logger *slog.Logger) {
 	// Счётчики наблюдаемости (принадлежат циклу, без синхронизации): всего
 	// исходящих UDP-датаграмм на фильтре и сколько из них — пакеты начала
 	// голоса, к которым приём применён. По ним на живом прогоне видно, ловит ли
@@ -618,7 +621,9 @@ func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Foolin
 			if tgEngine.ObserveInbound(pkt) {
 				tgTunnel.notifyDirectReply()
 			}
-			if _, dstPort, ok := voiceUDPPorts(pkt); ok && flows.probes.owns(dstPort) {
+			if telegramOnly {
+				// Discord выключен: его ответы не разбираются.
+			} else if _, dstPort, ok := voiceUDPPorts(pkt); ok && flows.probes.owns(dstPort) {
 				// Ответ на проверочный запрос: его читает сама проверка.
 			} else if isDiscordVoiceReply(pkt) {
 				tuner.reply()
@@ -656,6 +661,16 @@ func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Foolin
 			continue
 		}
 
+		if telegramOnly {
+			if err := conn.Send(pkt); err != nil {
+				logger.Warn("десинк голоса: не удалось пропустить пакет", "ошибка", err)
+			}
+			if ctx.Err() != nil {
+				logStop()
+				return
+			}
+			continue
+		}
 		ttl := hops.Default.FakeTTL(voicePacketDestination(pkt), 1, voiceDecoyTTL)
 		if srcPort, _, ok := voiceUDPPorts(pkt); ok {
 			if recipe, first, probe := flows.probes.outbound(srcPort); probe {

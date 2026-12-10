@@ -30,11 +30,18 @@ import (
 const (
 	discordAddrStartDelay = time.Second
 	discordAddrRescan     = 10 * time.Minute
-	discordAddrRetry      = 45 * time.Second
-	discordAddrMinGap     = 10 * time.Second
-	discordAddrParallel   = 12
-	discordAddrVerify     = 4 * time.Second
-	discordAddrRefusal    = 20 * time.Second
+	// discordAddrFullRescan — как часто перебираются все адреса, пока адреса
+	// в работе проходят проверку. Перебор качает страницу с десятков адресов,
+	// а замороженные из них виснут: незачем делать это каждые 10 минут.
+	discordAddrFullRescan = time.Hour
+	// discordAddrConfirm — сколько адресов в работе перепроверяется между
+	// полными переборами.
+	discordAddrConfirm  = 3
+	discordAddrRetry    = 45 * time.Second
+	discordAddrMinGap   = 10 * time.Second
+	discordAddrParallel = 12
+	discordAddrVerify   = 4 * time.Second
+	discordAddrRefusal  = 20 * time.Second
 	// Общий срок на CONNECT: проверка нескольких адресов не должна
 	// исчерпать тайм-аут клиента. Оставляем время на обычный маршрут.
 	discordAddrConnect         = 10 * time.Second
@@ -143,7 +150,7 @@ func newDiscordAddrPicker(base netbind.DialContextFunc, logger *slog.Logger) *di
 		return out, err
 	}
 	p.probe = func(ctx context.Context, ip string) (string, bool) {
-		return discordDownloadCheck(ctx, pinnedDial(base, ip))
+		return discordDownloadCheck(ctx, selfProbeDial(pinnedDial(base, ip)))
 	}
 	p.serves = func(ctx context.Context, ip, host string) bool {
 		ctx, cancel := context.WithTimeout(ctx, discordAddrVerify)
@@ -253,11 +260,18 @@ func (p *discordAddrPicker) adopt(ctx context.Context, good []string, save bool)
 	prev := p.good
 	changed := strings.Join(prev, ",") != strings.Join(good, ",")
 	repin := p.restored
-	// Соединения на адресах, оставшихся рабочими, обрывать незачем.
-	drop := changed && (len(prev) == 0 || repin || !discordAddrSubset(prev, good))
+	// Соединения на адресах, оставшихся рабочими, обрывать незачем: рвутся
+	// только те, чей адрес выпал из набора.
+	drop := changed && (len(prev) == 0 || repin || discordAddrLost(p.served, prev, good))
 	p.good, p.restored = good, false
 	if changed {
-		p.served = make(map[string]bool)
+		kept := make(map[string]bool, len(p.served))
+		for key, ok := range p.served {
+			if ip, _, _ := strings.Cut(key, "|"); slices.Contains(good, ip) {
+				kept[key] = ok
+			}
+		}
+		p.served = kept
 	}
 	p.mu.Unlock()
 	if len(good) > 0 {
@@ -300,11 +314,52 @@ func (p *discordAddrPicker) adopt(ctx context.Context, good []string, save bool)
 	return changed
 }
 
-func discordAddrSubset(part, whole []string) bool {
-	for _, ip := range part {
-		if !slices.Contains(whole, ip) {
-			return false
+// discordAddrLost сообщает, что из набора выпал адрес, на котором сидят
+// соединения клиента. Пока клиент ни разу не подключался, судить не по чему:
+// выпадение любого прежнего адреса считается потерей.
+func discordAddrLost(served map[string]bool, prev, good []string) bool {
+	used := false
+	for key, ok := range served {
+		if !ok {
+			continue
 		}
+		used = true
+		if ip, _, _ := strings.Cut(key, "|"); !slices.Contains(good, ip) {
+			return true
+		}
+	}
+	if used {
+		return false
+	}
+	for _, ip := range prev {
+		if !slices.Contains(good, ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// confirm перепроверяет только адреса в работе. Пока они отдают загрузку,
+// полный перебор не нужен; выпавшие убираются из набора. false — ни один не
+// прошёл (или подтверждать нечего), нужен полный перебор.
+func (p *discordAddrPicker) confirm(ctx context.Context) bool {
+	p.mu.Lock()
+	good := append([]string(nil), p.good...)
+	restored := p.restored
+	p.mu.Unlock()
+	if len(good) == 0 || restored {
+		return false
+	}
+	check := good[:min(len(good), discordAddrConfirm)]
+	passed, report := p.test(ctx, check, nil)
+	if ctx.Err() != nil || len(passed) == 0 {
+		return false
+	}
+	if len(passed) < len(check) {
+		p.adopt(ctx, passed, true)
+	}
+	if p.log != nil {
+		p.log.Info("подбор адреса Discord: адреса в работе подтверждены, полный перебор не нужен", "адреса", strings.Join(report, ", "))
 	}
 	return true
 }
@@ -497,10 +552,16 @@ func (p *discordAddrPicker) run(ctx context.Context) {
 	if !sleepContext(ctx, discordAddrStartDelay) {
 		return
 	}
+	var fullAt time.Time
 	for {
 		started := time.Now()
 		pause := discordAddrRetry
-		if p.scan(ctx) {
+		ok := !fullAt.IsZero() && time.Since(fullAt) < discordAddrFullRescan && p.confirm(ctx)
+		if !ok && ctx.Err() == nil {
+			ok = p.scan(ctx)
+			fullAt = time.Now()
+		}
+		if ok {
 			pause = discordAddrRescan
 		}
 		timer := time.NewTimer(pause)

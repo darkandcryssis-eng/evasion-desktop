@@ -180,3 +180,46 @@ func TestRegisterTimeoutCancels(t *testing.T) {
 		t.Fatal("ожидалась ошибка по контексту")
 	}
 }
+
+func TestRegisterTeamSendsToken(t *testing.T) {
+	var got string
+	srv := fakeWARPServer(t)
+	inner := srv.Config.Handler
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("CF-Access-Jwt-Assertion")
+		inner.ServeHTTP(w, r)
+	})
+	defer srv.Close()
+
+	acc, err := RegisterTeam(context.Background(), clientFor(srv), "  team.jwt.token\n")
+	if err != nil {
+		t.Fatalf("RegisterTeam: %v", err)
+	}
+	if got != "team.jwt.token" {
+		t.Fatalf("token header: %q", got)
+	}
+	if err := acc.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+}
+
+func TestRegisterTeamRejectsEmptyToken(t *testing.T) {
+	if _, err := RegisterTeam(context.Background(), nil, " \n"); err == nil {
+		t.Fatal("empty token accepted")
+	}
+}
+
+func TestRegisterOmitsTeamToken(t *testing.T) {
+	srv := fakeWARPServer(t)
+	inner := srv.Config.Handler
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if v := r.Header.Get("CF-Access-Jwt-Assertion"); v != "" {
+			t.Errorf("unexpected team token %q", v)
+		}
+		inner.ServeHTTP(w, r)
+	})
+	defer srv.Close()
+	if _, err := Register(context.Background(), clientFor(srv)); err != nil {
+		t.Fatal(err)
+	}
+}

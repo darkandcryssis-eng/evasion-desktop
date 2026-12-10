@@ -584,7 +584,21 @@ func selectHealthyTransportFallbackFrom(ctx context.Context, f config.TransportF
 	return selected, unavailable
 }
 
+// transportFallbackWarned — группы из последнего предупреждения. Перепроверка
+// с тем же итогом не повторяет его: иначе журнал забивался одними и теми же
+// строками каждые несколько секунд.
+var transportFallbackWarned atomic.Pointer[string]
+
 func warnUnavailableTransportFallback(entries []config.TransportFallbackEntry, logger *slog.Logger) {
+	var key strings.Builder
+	for _, entry := range entries {
+		key.WriteString(strings.Join(entry.Domains, ","))
+		key.WriteByte(';')
+	}
+	k := key.String()
+	if last := transportFallbackWarned.Swap(&k); last != nil && *last == k {
+		return
+	}
 	for _, entry := range entries {
 		logger.Warn("transport_fallback: ни один кандидат не прошёл TCP/TLS-проверку, оставлен первый адрес",
 			"домены", entry.Domains)

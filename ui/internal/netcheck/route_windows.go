@@ -50,7 +50,7 @@ func browserRoute(ctx context.Context, target string) (string, error) {
 			return "", err
 		}
 		if manual != "" {
-			return "", errUnknownRoute
+			return "", errForeignProxy
 		}
 	}
 	if pacURL == "" {
@@ -63,7 +63,7 @@ func browserRoute(ctx context.Context, target string) (string, error) {
 	pac, err := url.Parse(pacURL)
 	if err != nil || pac.Scheme != "http" || pac.User != nil || pac.Path != "/proxy.pac" ||
 		(pac.Host != warpProxy && pac.Host != "127.0.0.1:17658") {
-		return "", errUnknownRoute
+		return "", errForeignProxy
 	}
 	return resolvePAC(ctx, pacURL, target)
 }

@@ -56,6 +56,21 @@ func (o *windowsTelegramUDPOwner) OwnsUDP(localIP netip.Addr, localPort uint16) 
 	return owned
 }
 
+// TelegramUDPPorts — локальные UDP-порты Telegram для фильтра перехвата
+// звонка. Устаревший снимок обновляется в фоне, чтобы не держать o.mu.
+func (o *windowsTelegramUDPOwner) TelegramUDPPorts() []uint16 {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	switch {
+	case o.last.IsZero():
+		o.refresh()
+	case time.Since(o.last) > tgOwnerCacheTTL && !o.refreshing:
+		o.refreshing = true
+		go o.refreshAsync()
+	}
+	return o.snap.Ports()
+}
+
 // refresh перечитывает снимок синхронно; вызывается под o.mu.
 func (o *windowsTelegramUDPOwner) refresh() {
 	o.last = time.Now()

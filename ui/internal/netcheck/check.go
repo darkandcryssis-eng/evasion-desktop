@@ -50,6 +50,14 @@ var TelegramWeb = Endpoint{ID: "telegram-web", Name: "Telegram · веб-дос�
 var InstagramWeb = Endpoint{ID: "instagram-web", Name: "Instagram · веб", Host: "www.instagram.com", Path: "/"}
 var ThreadsWeb = Endpoint{ID: "threads-web", Name: "Threads · веб", Host: "www.threads.com", Path: "/"}
 
+// errForeignProxy — системным прокси Windows владеет другая программа.
+var errForeignProxy = errors.New("foreign system proxy")
+
+const (
+	foreignProxyText   = "В Windows включён чужой прокси (VPN-клиент): браузер идёт через него, а не через Evasion"
+	foreignProxyAdvice = "Выключите прокси во VPN-клиенте (например, Happ) или в «Параметры → Сеть и Интернет → Прокси-сервер» и повторите."
+)
+
 func UsesBrowserRoute(id string) bool {
 	return id == InstagramWeb.ID || id == ThreadsWeb.ID
 }
@@ -62,6 +70,8 @@ func Failure(stage string, err error) (string, string, string) {
 	var host x509.HostnameError
 	var timeout net.Error
 	switch {
+	case stage == "route" && errors.Is(err, errForeignProxy):
+		return "route_foreign_proxy", foreignProxyText, foreignProxyAdvice
 	case stage == "route" && errors.Is(err, ErrDiscordNotRunning):
 		return "discord_not_running", "Discord.exe не запущен", ""
 	case stage == "route" && errors.Is(err, ErrDiscordUnsupported):
@@ -133,10 +143,10 @@ type probeNetwork struct {
 	requireProxy bool
 }
 
-func check(parent context.Context, endpoint Endpoint, network probeNetwork) Result {
+func check(parent context.Context, endpoint Endpoint, network probeNetwork) (result Result) {
 	ctx, cancel := context.WithTimeout(parent, 12*time.Second)
 	defer cancel()
-	result := Result{ID: endpoint.ID, Name: endpoint.Name, Status: "ok", Summary: "Сервис отвечает", CheckedAt: time.Now().Format(time.RFC3339Nano), Steps: []Step{}}
+	result = Result{ID: endpoint.ID, Name: endpoint.Name, Status: "ok", Summary: "Сервис отвечает", CheckedAt: time.Now().Format(time.RFC3339Nano), Steps: []Step{}}
 	run := func(id string, operation func() error) bool {
 		start := time.Now()
 		err := operation()
@@ -154,14 +164,33 @@ func check(parent context.Context, endpoint Endpoint, network probeNetwork) Resu
 	if network.route != nil {
 		var route ProxyRoute
 		result.Route = RouteUnknown
+		var foreign bool
 		if !run("route", func() error {
 			var err error
 			route, err = network.route(ctx, "https://"+endpoint.Host+endpoint.Path)
+			if errors.Is(err, errForeignProxy) {
+				// Браузер идёт через чужой прокси, но путь Evasion (прямой под
+				// обходом) всё равно проверяется: иначе сервис значился бы
+				// сбойным, даже когда Evasion его открывает.
+				foreign = true
+				return nil
+			}
 			return err
 		}) {
 			return result
 		}
 		result.Route = RouteDirect
+		if foreign {
+			step := &result.Steps[len(result.Steps)-1]
+			step.Code, step.Detail = "route_foreign_proxy", foreignProxyText
+			result.Route = RouteSystemProxy
+			defer func() {
+				if result.Status == "ok" {
+					result.Summary = "Через Evasion отвечает, но браузер идёт через чужой прокси (VPN-клиент), а не через Evasion"
+					result.Advice = foreignProxyAdvice
+				}
+			}()
+		}
 		if route.Address != "" {
 			result.Route = route.Kind
 			var proxyConn net.Conn

@@ -2,6 +2,10 @@ package strategy
 
 import (
 	"crypto/rand"
+	mrand "math/rand/v2"
+	"sort"
+	"sync"
+	"sync/atomic"
 
 	"github.com/fitting-1c/evasion/internal/tlsfake"
 )
@@ -88,7 +92,30 @@ func FakePresetNames() []string {
 		PresetTLSCover681Yandex,
 		PresetTLSCover568VK,
 	}
+	if extra := fakeExtra.Load(); extra != nil {
+		more := make([]string, 0, len(*extra))
+		for name := range *extra {
+			more = append(more, name)
+		}
+		sort.Strings(more)
+		names = append(names, more...)
+	}
 	return names
+}
+
+// fakeExtra — пресеты, загруженные из файла (LoadFakePresetFile). Заменяются
+// целиком одной записью, читаются без блокировок.
+var fakeExtra atomic.Pointer[map[string][]byte]
+
+func lookupFake(name string) ([]byte, bool) {
+	if b, ok := fakePresets[name]; ok {
+		return b, true
+	}
+	if extra := fakeExtra.Load(); extra != nil {
+		b, ok := (*extra)[name]
+		return b, ok
+	}
+	return nil, false
 }
 
 // coverPresetNames — cover-пресеты фиксированного размера (681 байт),
@@ -117,7 +144,7 @@ func CoverPresetNames() []string {
 // FakePreset возвращает нагрузку пресета по имени и признак, что имя известно.
 // Срез — копия: реестр неизменяем, а план (desync) волен владеть своей копией.
 func FakePreset(name string) ([]byte, bool) {
-	b, ok := fakePresets[name]
+	b, ok := lookupFake(name)
 	if !ok {
 		return nil, false
 	}
@@ -150,7 +177,112 @@ func CoverPresetSized(name string, size int) ([]byte, bool) {
 	if !ok {
 		return nil, false
 	}
+	if host := variantHost(name); host != "" {
+		if b, ok := tlsfake.BuildCoverSized(host, size); ok {
+			return b, true
+		}
+	}
 	return tlsfake.BuildCoverSized(sni, size)
+}
+
+// fakeVary — включено ли разнообразие фейков по соединениям. Включает движок
+// при запуске; по умолчанию выключено, чтобы сборка плана в тестах и при
+// воспроизведении записи давала канонические пресеты.
+var fakeVary atomic.Bool
+
+// SetFakeVariation включает или выключает разнообразие фейков (FakePresetVariant).
+func SetFakeVariation(on bool) { fakeVary.Store(on) }
+
+// fakeFamilies — имена той же «личности», что SNI встроенного пресета: фейк
+// на каждом соединении берёт одно из них, оставаясь безобидным для DPI.
+var fakeFamilies = func() map[string][]string {
+	google := []string{"www.google.com", "mail.google.com", "maps.google.com", "www.gstatic.com", "fonts.gstatic.com"}
+	cloudflare := []string{"www.cloudflare.com", "cdnjs.cloudflare.com", "dash.cloudflare.com"}
+	apple := []string{"www.apple.com", "support.apple.com", "developer.apple.com"}
+	microsoft := []string{"www.microsoft.com", "learn.microsoft.com", "support.microsoft.com"}
+	yandex := []string{"ya.ru", "yandex.ru", "mail.yandex.ru"}
+	vk := []string{"vk.com", "m.vk.com", "vk.ru"}
+	return map[string][]string{
+		PresetTLSGoogle: google, PresetTLSCloudflare: cloudflare, PresetTLSApple: apple,
+		PresetTLSMicrosoft: microsoft, PresetTLSYandex: yandex, PresetTLSVK: vk,
+		PresetTLSCover681: google, PresetTLSCover681Apple: apple,
+		PresetTLSCover681Microsoft: microsoft, PresetTLSCover681Yandex: yandex,
+		PresetTLSCover568VK: vk,
+	}
+}()
+
+// fakePadMax — наибольшая добавка padding к фейку переменного размера.
+const fakePadMax = 96
+
+func variantHost(name string) string {
+	hosts := fakeFamilies[name]
+	if !fakeVary.Load() || len(hosts) == 0 {
+		return ""
+	}
+	return hosts[mrand.IntN(len(hosts))]
+}
+
+// fixedSizePreset — пресеты, длина которых входит в механику приёма
+// (tcp_overlap считает смещение по ней): у них меняется только имя.
+func fixedSizePreset(name string) bool {
+	_, cover := coverSNI[name]
+	return cover || name == PresetTLSCover568VK
+}
+
+// FakePresetVariant — нагрузка пресета для одного соединения. С включённым
+// разнообразием встроенный пресет получает своё имя из той же «личности» и,
+// если размер не фиксирован, свою длину (padding); у пресетов фиксированного
+// размера длина сохраняется байт в байт. Пресеты из файла и выключенное
+// разнообразие — как FakePreset.
+func FakePresetVariant(name string) ([]byte, bool) {
+	base, ok := FakePreset(name)
+	host := variantHost(name)
+	if !ok || host == "" {
+		return base, ok
+	}
+	if fixedSizePreset(name) {
+		if b, ok := tlsfake.BuildCoverSized(host, len(base)); ok {
+			noteFakeVariant(host, len(b))
+			return b, true
+		}
+		return base, true
+	}
+	b := tlsfake.ClientHelloPadded(host, mrand.IntN(fakePadMax+1))
+	noteFakeVariant(host, len(b))
+	return b, true
+}
+
+// fakeStats — сводка разнообразия фейков для журнала.
+var fakeStats struct {
+	sync.Mutex
+	conns          int
+	hosts          map[string]struct{}
+	minLen, maxLen int
+}
+
+func noteFakeVariant(host string, size int) {
+	fakeStats.Lock()
+	defer fakeStats.Unlock()
+	if fakeStats.hosts == nil {
+		fakeStats.hosts = map[string]struct{}{}
+	}
+	if fakeStats.conns == 0 || size < fakeStats.minLen {
+		fakeStats.minLen = size
+	}
+	fakeStats.maxLen = max(fakeStats.maxLen, size)
+	fakeStats.conns++
+	fakeStats.hosts[host] = struct{}{}
+}
+
+// TakeFakeVariationStats возвращает сводку фейков, собранных с прошлого
+// вызова: сколько соединений получили свой фейк, сколько разных имён и
+// разброс длины, — и обнуляет её.
+func TakeFakeVariationStats() (conns, hosts, minLen, maxLen int) {
+	fakeStats.Lock()
+	defer fakeStats.Unlock()
+	conns, hosts, minLen, maxLen = fakeStats.conns, len(fakeStats.hosts), fakeStats.minLen, fakeStats.maxLen
+	fakeStats.conns, fakeStats.hosts, fakeStats.minLen, fakeStats.maxLen = 0, nil, 0, 0
+	return conns, hosts, minLen, maxLen
 }
 
 // MinOverlapPayload — наименьшая длина ClientHello, к которой применим

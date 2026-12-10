@@ -348,3 +348,81 @@ func TestDiscordAddrRestoredAddressIsConfirmedFirst(t *testing.T) {
 		t.Fatalf("соединения оборваны %d раз при работающем адресе", drops)
 	}
 }
+
+func TestDiscordAddrConfirmChecksOnlyAddressesInUse(t *testing.T) {
+	f := newAddrFixture(
+		map[string][]string{"discord.com": {"162.159.128.233", "162.159.135.232", "162.159.137.232"}},
+		map[string]bool{"162.159.128.233": true, "162.159.135.232": true},
+		map[string]bool{"162.159.128.233|discord.com": true},
+	)
+	var mu sync.Mutex
+	probed := map[string]int{}
+	probe := f.p.probe
+	f.p.probe = func(ctx context.Context, ip string) (string, bool) {
+		mu.Lock()
+		probed[ip]++
+		mu.Unlock()
+		return probe(ctx, ip)
+	}
+	if !f.p.scan(context.Background()) {
+		t.Fatal("подбор не нашёл рабочий адрес")
+	}
+	mu.Lock()
+	clear(probed)
+	mu.Unlock()
+	if !f.p.confirm(context.Background()) {
+		t.Fatal("адреса в работе не подтверждены")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if probed["162.159.137.232"] != 0 {
+		t.Fatalf("подтверждение проверило замороженный адрес вне набора: %v", probed)
+	}
+	if probed["162.159.128.233"] != 1 || probed["162.159.135.232"] != 1 {
+		t.Fatalf("адреса в работе не проверены: %v", probed)
+	}
+}
+
+func TestDiscordAddrConfirmFailsWhenNoAddressInUsePasses(t *testing.T) {
+	working := map[string]bool{"162.159.128.233": true}
+	f := newAddrFixture(
+		map[string][]string{"discord.com": {"162.159.128.233"}},
+		working,
+		map[string]bool{"162.159.128.233|discord.com": true},
+	)
+	if !f.p.scan(context.Background()) {
+		t.Fatal("подбор не нашёл рабочий адрес")
+	}
+	working["162.159.128.233"] = false
+	if f.p.confirm(context.Background()) {
+		t.Fatal("подтверждение прошло без единого рабочего адреса: нужен полный перебор")
+	}
+}
+
+func TestDiscordAddrDropsOnlyWhenAddressInUseIsLost(t *testing.T) {
+	a, b := "162.159.128.233", "162.159.135.232"
+	f := newAddrFixture(
+		map[string][]string{"discord.com": {a, b}},
+		map[string]bool{a: true, b: true},
+		// Набор в тесте не дозванивается, поэтому сертификат подтверждает
+		// только a: иначе dial отметил бы оба адреса как занятые.
+		map[string]bool{a + "|discord.com": true},
+	)
+	drops := 0
+	f.p.onPick = func() { drops++ }
+	if !f.p.scan(context.Background()) {
+		t.Fatal("подбор не нашёл рабочий адрес")
+	}
+	if got := f.dial("discord.com:443"); got != a+":443" {
+		t.Fatalf("соединение ушло на %s", got)
+	}
+	drops = 0
+	f.p.adopt(context.Background(), []string{a}, false)
+	if drops != 0 {
+		t.Fatalf("соединения оборваны, хотя их адрес остался рабочим")
+	}
+	f.p.adopt(context.Background(), []string{b}, false)
+	if drops != 1 {
+		t.Fatalf("соединения на выпавшем адресе не оборваны: %d", drops)
+	}
+}
