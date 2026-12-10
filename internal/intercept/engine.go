@@ -222,6 +222,7 @@ type desyncKey struct {
 }
 
 type desyncRecord struct {
+	selectedID core.StrategyID
 	sni        string
 	strategyID core.StrategyID
 	at         time.Time
@@ -806,7 +807,7 @@ func (e *Engine) observePassive(hello []byte, flowID uint64, pkt capture.Packet)
 	}
 	record, hasApplied := e.takeRecentDesyncForPacket(pkt)
 	if reportsFailures && hasApplied && record.strategyID != "" {
-		reporter.ReportFailure(sni, record.strategyID)
+		reporter.ReportFailure(sni, record.selectedID)
 	}
 	sel := e.prov.Select(proxy.ConnMeta{SNI: sni, IsClientHello: true})
 	if hasApplied && record.strategyID != "" {
@@ -1140,7 +1141,7 @@ func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []
 			probeID = ""
 		}
 		if !e.recordProbeApplication(tmpl, localPort, probeID) {
-			e.rememberDesync(tmpl, sni, appliedID, localPort)
+			e.rememberDesync(tmpl, sni, sel.ID, appliedID, localPort)
 		}
 		e.log.Debug("стратегия применена", "sni", sni, "strategy", appliedID)
 		return false
@@ -1161,13 +1162,13 @@ func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []
 	return finish(err, sent, appliedID)
 }
 
-func (e *Engine) rememberDesync(tmpl capture.Packet, sni string, strategyID core.StrategyID, localPort uint16) {
+func (e *Engine) rememberDesync(tmpl capture.Packet, sni string, selectedID, appliedID core.StrategyID, localPort uint16) {
 	key, ok := desyncKeyForPacket(tmpl)
 	if !ok {
 		return
 	}
 	key.localPort = localPort
-	e.rememberDesyncAt(key, sni, strategyID, e.now())
+	e.rememberDesyncAt(key, sni, selectedID, appliedID, e.now())
 }
 
 func desyncKeyForPacket(tmpl capture.Packet) (desyncKey, bool) {
@@ -1209,8 +1210,8 @@ func desyncKeyForPacket(tmpl capture.Packet) (desyncKey, bool) {
 	}, true
 }
 
-func (e *Engine) rememberDesyncAt(key desyncKey, sni string, strategyID core.StrategyID, now time.Time) {
-	if !key.remote.IsValid() || strategyID == "" {
+func (e *Engine) rememberDesyncAt(key desyncKey, sni string, selectedID, appliedID core.StrategyID, now time.Time) {
+	if !key.remote.IsValid() || selectedID == "" || appliedID == "" {
 		return
 	}
 	e.failureMu.Lock()
@@ -1230,7 +1231,7 @@ func (e *Engine) rememberDesyncAt(key desyncKey, sni string, strategyID core.Str
 		}
 		delete(e.recentDesync, oldestKey)
 	}
-	e.recentDesync[key] = desyncRecord{sni: sni, strategyID: strategyID, at: now}
+	e.recentDesync[key] = desyncRecord{sni: sni, selectedID: selectedID, strategyID: appliedID, at: now}
 }
 
 func (e *Engine) takeRecentDesyncForPacket(pkt capture.Packet) (desyncRecord, bool) {
@@ -1322,7 +1323,7 @@ func (e *Engine) observeStall(pkt capture.Packet) {
 	if e.onStall != nil {
 		e.onStall(record.sni, true)
 	}
-	reporter.ReportFailure(record.sni, record.strategyID)
+	reporter.ReportFailure(record.sni, record.selectedID)
 	if e.log != nil {
 		e.log.Info("соединение зависло после рукопожатия, приём засчитан как сорванный", "sni", record.sni, "strategy", record.strategyID)
 	}
@@ -1357,7 +1358,7 @@ func (e *Engine) OnInboundRST(remote netip.AddrPort, localPort uint16) {
 		return
 	}
 	if reporter, ok := e.prov.(FailureReporter); ok {
-		reporter.ReportFailure(record.sni, record.strategyID)
+		reporter.ReportFailure(record.sni, record.selectedID)
 	}
 	if e.log != nil {
 		e.log.Debug("RST после десинка, ротация стратегии", "sni", record.sni, "strategy", record.strategyID)

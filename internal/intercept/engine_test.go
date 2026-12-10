@@ -1311,13 +1311,15 @@ func TestShortHelloUnderOverlapIsSplitNotRaw(t *testing.T) {
 		t.Fatalf("контроль: hello %d байт, нужен короче cover'а", len(hello))
 	}
 	const seq = uint32(9000)
-	src := capture.NewSyntheticSource(packetV4Seq(t, hello, core.DirectionOutbound, 50000, seq))
+	pkt := packetV4Seq(t, hello, core.DirectionOutbound, 50000, seq)
+	src := capture.NewSyntheticSource(pkt)
 	sink := &capture.SyntheticSink{}
+	provider := &failureRecordingProvider{StrategyProvider: fakeProvider{matchSNI: name, sel: proxy.Selection{Strategy: overlapStrategy(), ID: "overlap"}}}
 	e, err := New(Options{
 		Source:   src,
 		Sink:     sink,
 		Flows:    flow.NewTable(16, time.Minute, TLSHelloDetector),
-		Provider: fakeProvider{matchSNI: name, sel: proxy.Selection{Strategy: overlapStrategy(), ID: core.StrategyID("overlap")}},
+		Provider: provider,
 		Exec:     packetexec.New(),
 		Parse:    TLSHelloParser,
 
@@ -1347,6 +1349,14 @@ func TestShortHelloUnderOverlapIsSplitNotRaw(t *testing.T) {
 	}
 	if covered != len(hello) || !bytes.Equal(stream, hello) {
 		t.Fatal("части не складываются в исходный hello")
+	}
+	key, _ := desyncKeyForPacket(pkt)
+	if got := e.recentDesync[key].strategyID; got != shortHelloFallbackID {
+		t.Fatalf("applied strategy = %q, want %q", got, shortHelloFallbackID)
+	}
+	e.OnInboundRST(key.remote, key.localPort)
+	if len(provider.failures) != 1 || provider.failures[0] != (reportedFailure{name, "overlap"}) {
+		t.Fatalf("failures = %+v, want a failure for the selected profile", provider.failures)
 	}
 }
 
