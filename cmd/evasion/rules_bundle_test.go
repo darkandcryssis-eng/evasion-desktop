@@ -162,3 +162,30 @@ func TestMergeSafeIPsDoesNotCrossDomainBoundaries(t *testing.T) {
 		t.Fatalf("new entry domains = %v, want [threads.net]", tf.Entries[2].Domains)
 	}
 }
+
+func TestRuGuardProtectsSubdomainOfGroupedParent(t *testing.T) {
+	t.Cleanup(func() { ruguard.ApplyRules(nil, nil) })
+
+	cfg := &config.Config{
+		Groups: map[string][]string{
+			"video": {"example.org"},
+		},
+	}
+	b := &rulesbundle.Bundle{
+		RuGuard: rulesbundle.RuGuardRules{
+			Services: []string{"ru-protected.example.org"},
+		},
+	}
+	applyRulesBundle(cfg, b, nil)
+
+	ds, err := cfg.DomainSet([]string{"video"})
+	if err != nil {
+		t.Fatalf("DomainSet: %v", err)
+	}
+	if !ds.Matches("app.example.org", "app.example.org") {
+		t.Fatal("expected non-protected sibling subdomain to match")
+	}
+	if ds.Matches("ru-protected.example.org", "ru-protected.example.org") {
+		t.Fatal("ruguard-protected subdomain matched grouped parent domain")
+	}
+}
