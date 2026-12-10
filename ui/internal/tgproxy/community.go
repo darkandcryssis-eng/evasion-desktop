@@ -170,8 +170,16 @@ func communityHTTPClient() *http.Client {
 	transport := &http.Transport{Proxy: http.ProxyFromEnvironment}
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
-		conn, dialErr := shielded(ctx, network, address)
-		if dialErr != nil && err == nil && ctx.Err() == nil && strings.EqualFold(host, "raw.githubusercontent.com") {
+		pinned := err == nil && strings.EqualFold(host, "raw.githubusercontent.com")
+		shieldCtx := ctx
+		if pinned {
+			// Leave time for the pinned address within the refresh deadline.
+			var cancel context.CancelFunc
+			shieldCtx, cancel = context.WithTimeout(ctx, 2500*time.Millisecond)
+			defer cancel()
+		}
+		conn, dialErr := shielded(shieldCtx, network, address)
+		if dialErr != nil && pinned && ctx.Err() == nil {
 			return dialer.DialContext(ctx, network, net.JoinHostPort("185.199.109.133", port))
 		}
 		return conn, dialErr
