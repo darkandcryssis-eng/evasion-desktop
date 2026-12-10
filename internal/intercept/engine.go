@@ -946,13 +946,17 @@ func (e *Engine) applyAssembled(ctx context.Context, pkt capture.Packet, act flo
 	// Десинкуем кусок от начала этого сегмента. Смещения разрезов абсолютны в
 	// склейке — переводим в координаты куска.
 	span := act.Hello[segKoff:]
+	limit := 0
+	for _, n := range act.SegLens[segK:] {
+		limit = max(limit, n)
+	}
 	shiftCuts(cuts, segKoff)
 	fallback := func() {
 		// Десинк не отправлен — досылаем кусок сырьём по исходным границам
 		// сегментов (не одним пакетом сверх MTU).
 		e.emitHeldRange(ctx, pkt, act.Hello, act.BaseSeq, act.SegLens, segK, len(act.SegLens))
 	}
-	if e.execDesync(ctx, pkt, span, cuts, act.BaseSeq+uint32(segKoff), sni, localPort, flowID, true, 0, fallback) {
+	if e.execDesync(ctx, pkt, span, cuts, act.BaseSeq+uint32(segKoff), sni, localPort, flowID, true, min(limit, safeSegment), fallback) {
 		fallback()
 	}
 }

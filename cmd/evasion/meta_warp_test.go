@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -247,12 +248,23 @@ func TestMetaReserveYouTubeOnlyOnRequest(t *testing.T) {
 	if _, err := r.Dial(context.Background(), "tcp", "www.youtube.com:443"); !errors.Is(err, errMetaDirect) {
 		t.Fatalf("YouTube ушёл не прямым путём до решения автоподбора: %v", err)
 	}
-	if checks := r.MeasureYouTube(context.Background(), true); checks != nil {
+	if checks := r.MeasureYouTube(context.Background(), "", true); checks != nil {
 		t.Fatalf("проверка прошла без туннеля: %v", checks)
 	}
 	var seen []string
 	r.ObserveYouTube(func(host string) { seen = append(seen, host) })
 	waitMeta(t, func() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.tunnel != nil })
+	const media = "rr1---sn-probe.googlevideo.com"
+	if checks := r.MeasureYouTube(t.Context(), media, true); len(checks) != 3 {
+		t.Fatalf("missing WARP probes: %v", checks)
+	}
+	tn.mu.Lock()
+	dials := append([]string(nil), tn.dials...)
+	tn.dials = nil
+	tn.mu.Unlock()
+	if !slices.Contains(dials, media+":443") || slices.Contains(dials, "redirector.googlevideo.com:443") {
+		t.Fatalf("WARP probed a different video server: %v", dials)
+	}
 	r.SetYouTube(true)
 	waitMeta(t, func() bool { s, _ := pac.Snapshot(); return strings.HasPrefix(s.AutoConfigURL, r.prefix) })
 	script := r.PAC()

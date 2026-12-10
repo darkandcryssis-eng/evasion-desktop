@@ -24,22 +24,38 @@ const defaultYouTubeTunnelListen = "127.0.0.1:17658"
 type youtubeBypass struct {
 	Listen  string
 	Router  *youtubeproxy.Router
+	tunnel  youtubeproxy.DialContextFunc
 	cancel  context.CancelFunc
 	done    chan struct{}
 	once    sync.Once
 	restore func()
 }
 
-func startYouTubeBypass(parent context.Context, route netbind.Route, listen, stateDir string, logger *slog.Logger) (*youtubeBypass, error) {
+func startYouTubeBypass(parent context.Context, route netbind.Route, mux *youtubeMux, listen, stateDir string, logger *slog.Logger) (*youtubeBypass, error) {
 	ln, err := net.Listen("tcp4", listen)
 	if err != nil {
 		return nil, fmt.Errorf("не удалось открыть локальный прокси YouTube: %w", err)
 	}
 	ctx, cancel := context.WithCancel(parent)
 	b := &youtubeBypass{Listen: ln.Addr().String(), cancel: cancel, done: make(chan struct{})}
+	dialTunnel := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	b.tunnel = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dialTunnel(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return mux.lease(conn, youtubeTunnelLease), nil
+	}
 	b.Router = &youtubeproxy.Router{
 		Direct: youtubeproxy.DialContextFunc(netbind.Dialer(route.Physical.Index)),
-		Tunnel: (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		Tunnel: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := b.tunnel(ctx, network, addr)
+			if err == nil {
+				host, _, _ := net.SplitHostPort(addr)
+				mux.NoteTunneledMedia(host)
+			}
+			return conn, err
+		},
 	}
 	b.restore, err = installYouTubePAC(windowsPACSettings{}, filepath.Join(stateDir, "youtube-pac-backup.json"), "http://"+b.Listen+"/proxy.pac")
 	if err != nil {
@@ -56,9 +72,8 @@ func startYouTubeBypass(parent context.Context, route netbind.Route, listen, sta
 }
 
 // Measure проверяет запасной путь (через VPN): сайт, превью и видеосеть.
-func (b *youtubeBypass) Measure(ctx context.Context, short bool) []youtubeCheck {
-	p := &youtubeMux{dial: b.Router.Tunnel, media: "redirector.googlevideo.com", leases: map[youtubeLease]string{}, deep: true}
-	return p.measure(ctx, "active", short)
+func (b *youtubeBypass) Measure(ctx context.Context, media string, short bool) []youtubeCheck {
+	return measureYouTubeReserve(ctx, b.tunnel, media, short)
 }
 
 func (b *youtubeBypass) Close() {

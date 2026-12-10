@@ -196,7 +196,7 @@ func (r *metaReserve) SetYouTube(enabled bool) {
 // MeasureYouTube проверяет сайт, превью и видеосеть YouTube через туннель.
 // Пока туннель не поднят, он поднимается в фоне, а проверка не проходит:
 // автоподбор повторит её следующим кругом.
-func (r *metaReserve) MeasureYouTube(ctx context.Context, short bool) []youtubeCheck {
+func (r *metaReserve) MeasureYouTube(ctx context.Context, media string, short bool) []youtubeCheck {
 	r.ensure()
 	r.mu.Lock()
 	tn := r.tunnel
@@ -204,8 +204,7 @@ func (r *metaReserve) MeasureYouTube(ctx context.Context, short bool) []youtubeC
 	if tn == nil {
 		return nil
 	}
-	p := &youtubeMux{dial: tn.DialContext, media: "redirector.googlevideo.com", leases: map[youtubeLease]string{}, deep: true}
-	return p.measure(ctx, "active", short)
+	return measureYouTubeReserve(ctx, tn.DialContext, media, short)
 }
 
 // restore возвращает в туннель домены прошлого запуска, срок которых не истёк:

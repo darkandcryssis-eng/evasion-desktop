@@ -653,18 +653,12 @@ func runIntercept(opts interceptOptions) error {
 			// обход; VPN остаётся запасным путём.
 			youtube.dial = netbind.Dialer(route.Physical.Index)
 			youtube.deep = true
-			yb, err := startYouTubeBypass(ctx, route, defaultYouTubeTunnelListen, defaultStateDir, logger)
+			yb, err := startYouTubeBypass(ctx, route, youtube, defaultYouTubeTunnelListen, defaultStateDir, logger)
 			if err != nil {
 				logger.Error("YouTube мимо VPN недоступен, он останется в VPN", "err", err)
 			} else {
 				youtubeListen = yb.Listen
-				monitor.tunnelMeasure = func(ctx context.Context, short bool) []youtubeCheck {
-					checks := yb.Measure(ctx, short)
-					if !youtubeHealthy(checks) {
-						logger.Warn("YouTube: путь через VPN не прошёл проверку сайта, превью и видеосети; переключение отменено", "checks", checks)
-					}
-					return checks
-				}
+				monitor.tunnelMeasure = yb.Measure
 				monitor.route = func(enabled bool) {
 					yb.Router.SetTunnel(enabled)
 					if enabled {
@@ -679,13 +673,7 @@ func runIntercept(opts interceptOptions) error {
 		} else if warpReserve != nil {
 			monitor.routeName = "warp"
 			warpReserve.ObserveYouTube(youtube.NoteTunneledMedia)
-			monitor.tunnelMeasure = func(ctx context.Context, short bool) []youtubeCheck {
-				checks := warpReserve.MeasureYouTube(ctx, short)
-				if !youtubeHealthy(checks) {
-					logger.Warn("YouTube: путь через WARP не прошёл проверку сайта, превью и видеосети; переключение отложено", "checks", checks)
-				}
-				return checks
-			}
+			monitor.tunnelMeasure = warpReserve.MeasureYouTube
 			monitor.route = func(enabled bool) {
 				warpReserve.SetYouTube(enabled)
 				if enabled {
