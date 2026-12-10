@@ -56,7 +56,7 @@ func classifyDiscordVoicePayload(dstPort uint16, payload []byte) string {
 	if !isVoiceMediaPort(dstPort) {
 		return ""
 	}
-	if discordvoice.IsSTUNBindingRequest(payload) {
+	if discordvoice.IsSTUNOrTURNRequest(payload) {
 		return "stun"
 	}
 	if isDiscordDTLSClientHello(payload) {
