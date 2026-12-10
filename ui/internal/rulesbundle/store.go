@@ -135,6 +135,37 @@ func (s *Store) Status() Status {
 	return s.statusLocked()
 }
 
+// ValidateCandidate verifies signature, schema, freshness, and rollback/downgrade
+// checks without mutating store state. Suitable as Fetcher.Validate so mirrors
+// serving invalid, expired, or rolled-back bundles fail over to healthy mirrors.
+func (s *Store) ValidateCandidate(raw, sig []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := Verify(raw, sig, s.publicKey); err != nil {
+		return err
+	}
+	b, err := ParseAndValidate(raw)
+	if err != nil {
+		return err
+	}
+	if err := b.ValidateFreshness(s.now()); err != nil {
+		return err
+	}
+	s.loadStateLocked()
+	digest := Digest(raw)
+	if s.state.RejectedVersion > 0 && b.Version <= s.state.RejectedVersion {
+		return fmt.Errorf("rulesbundle: version %d was rolled back (rejected <= %d)", b.Version, s.state.RejectedVersion)
+	}
+	if s.state.RejectedDigest != "" && s.state.RejectedDigest == digest {
+		return errors.New("rulesbundle: bundle digest was rolled back")
+	}
+	if s.active != nil && b.Version < s.active.Version {
+		return fmt.Errorf("rulesbundle: downgrade rejected (candidate v%d < active v%d)", b.Version, s.active.Version)
+	}
+	return nil
+}
+
 // ApplySigned verifies, validates, checks TTL and anti-downgrade, persists
 // the previous active bundle for rollback, and atomically activates raw+sig.
 func (s *Store) ApplySigned(raw, sig []byte) (*Bundle, bool, error) {

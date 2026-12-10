@@ -58,9 +58,12 @@ func newRulesManager(dir string) *rulesManager {
 	if len(mirrors) == 0 {
 		mirrors = rulesbundle.DefaultMirrorBases
 	}
+	store := rulesbundle.NewStore(dir, rulesPublicKey)
+	fetcher := rulesbundle.NewFetcher(mirrors)
+	fetcher.Validate = store.ValidateCandidate
 	m := &rulesManager{
-		store:   rulesbundle.NewStore(dir, rulesPublicKey),
-		fetcher: rulesbundle.NewFetcher(mirrors),
+		store:   store,
+		fetcher: fetcher,
 		onApply: applyBundleToUI,
 	}
 	m.loadInitial()

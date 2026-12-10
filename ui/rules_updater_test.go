@@ -46,9 +46,16 @@ func TestRulesManagerHotUpdateOfflineFallbackAndRollback(t *testing.T) {
 	}
 	sig2 := ed25519.Sign(priv, rulesbundle.Message(raw2))
 
-	// Mirror 1 fails; mirror 2 serves valid signed bundle.
+	// Mirror 1 serves a forged 64-byte signature; mirror 2 serves valid signed bundle.
 	badMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "down", http.StatusBadGateway)
+		switch r.URL.Path {
+		case "/rules-bundle.json":
+			_, _ = w.Write(raw2)
+		case "/rules-bundle.json.sig":
+			_, _ = w.Write(make([]byte, ed25519.SignatureSize))
+		default:
+			http.NotFound(w, r)
+		}
 	}))
 	defer badMirror.Close()
 
@@ -65,9 +72,12 @@ func TestRulesManagerHotUpdateOfflineFallbackAndRollback(t *testing.T) {
 	defer goodMirror.Close()
 
 	dir := t.TempDir()
+	store := rulesbundle.NewStore(dir, pubHex)
+	fetcher := rulesbundle.NewFetcher([]string{badMirror.URL, goodMirror.URL})
+	fetcher.Validate = store.ValidateCandidate
 	mgr := &rulesManager{
-		store:   rulesbundle.NewStore(dir, pubHex),
-		fetcher: rulesbundle.NewFetcher([]string{badMirror.URL, goodMirror.URL}),
+		store:   store,
+		fetcher: fetcher,
 		onApply: applyBundleToUI,
 	}
 	mgr.loadInitial()

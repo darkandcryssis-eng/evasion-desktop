@@ -24,11 +24,14 @@ var DefaultMirrorBases = []string{
 }
 
 // Fetcher downloads rules-bundle.json and rules-bundle.json.sig from a list of
-// mirror base URLs, with optional fallback HTTP client (e.g. local reserve).
+// mirror base URLs, with optional fallback HTTP client (e.g. local reserve) and
+// optional Validate hook so mirrors serving invalid, forged, or rejected
+// bundles are skipped in favor of healthy mirrors.
 type Fetcher struct {
 	Mirrors        []string
 	Client         *http.Client
 	FallbackClient func() *http.Client
+	Validate       func(raw, sig []byte) error
 	Timeout        time.Duration
 }
 
@@ -103,6 +106,12 @@ func (f *Fetcher) fetchWithClient(ctx context.Context, client *http.Client) ([]b
 		if len(sig) != ed25519.SignatureSize {
 			errs = append(errs, fmt.Sprintf("%s (sig): %v", base, ErrSignatureSize))
 			continue
+		}
+		if f.Validate != nil {
+			if verr := f.Validate(raw, sig); verr != nil {
+				errs = append(errs, fmt.Sprintf("%s (verify): %v", base, verr))
+				continue
+			}
 		}
 		return raw, sig, base, nil
 	}
