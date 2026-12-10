@@ -115,6 +115,19 @@ func (s udpOwnerSnapshot) Owns(localIP netip.Addr, localPort uint16) bool {
 	return s.tg[udpEndpoint{addr: netip.IPv6Unspecified(), port: localPort}]
 }
 
+// Ports — локальные UDP-порты Telegram в снимке.
+func (s udpOwnerSnapshot) Ports() []uint16 {
+	seen := make(map[uint16]bool, len(s.tg))
+	ports := make([]uint16, 0, len(s.tg))
+	for ep, ok := range s.tg {
+		if ok && ep.port != 0 && !seen[ep.port] {
+			seen[ep.port] = true
+			ports = append(ports, ep.port)
+		}
+	}
+	return ports
+}
+
 // Known сообщает, есть ли локальный адрес в снимке вообще — за Telegram или за
 // другим процессом. Порт, уже известный как чужой (игра, браузер), не требует
 // срочно перечитывать таблицу процессов на каждом пакете.

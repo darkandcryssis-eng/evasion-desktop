@@ -345,6 +345,7 @@ func warpUDPSession(ctx context.Context, r warpUDPRoute, logger *slog.Logger) er
 		spareAt     time.Time // не раньше этого поднимать запасной
 		spareProbed time.Time
 		healStep    int
+		healNoted   bool
 		healAt      time.Time
 	)
 	reopen := func() {
@@ -479,6 +480,10 @@ func warpUDPSession(ctx context.Context, r warpUDPRoute, logger *slog.Logger) er
 				}
 			}
 			if r.heal {
+				if healStep > 0 && !healNoted && link.repliedSince(healAt) {
+					healNoted = true
+					logger.Info(r.label + ": сервер снова отвечает, звук идёт через WARP")
+				}
 				if !healAt.IsZero() && time.Since(healAt) >= warpHealReset {
 					healStep, healAt = 0, time.Time{}
 				}
@@ -486,6 +491,7 @@ func warpUDPSession(ctx context.Context, r warpUDPRoute, logger *slog.Logger) er
 					probed = time.Now()
 					healStep++
 					healAt = time.Now()
+					healNoted = false
 					link.answered()
 					switch {
 					case healStep == 1 && r.carried != nil:

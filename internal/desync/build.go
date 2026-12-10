@@ -1,10 +1,8 @@
 package desync
 
 import (
-	"crypto/rand"
 	"errors"
 	"fmt"
-	"math/big"
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/core"
@@ -45,11 +43,7 @@ func BuildPlan(s *strategy.Strategy, in Input) (Plan, error) {
 
 	var ops []Op
 	matched := false
-	variant := 0
-	if in.RotateFakeTemplates {
-		n, _ := rand.Int(rand.Reader, big.NewInt(int64(strategy.FakeVariantCount)))
-		variant = int(n.Int64())
-	}
+	b := builder{in: in}
 
 	for i := range s.Rules {
 		r := &s.Rules[i]
@@ -60,7 +54,6 @@ func BuildPlan(s *strategy.Strategy, in Input) (Plan, error) {
 			continue
 		}
 		matched = true
-		b := builder{in: in, fakeVariant: variant}
 		produced, err := b.walk(r.Action, rootUnit(in.Payload))
 		if err != nil {
 			return Plan{}, err
@@ -125,18 +118,22 @@ func rootUnit(payload []byte) unit {
 //
 // Нужен потому, что разрешение структурных точек требует доступа к Input, а
 // протаскивать его отдельным параметром через каждую функцию обхода значило бы
-// засорить все подписи. Состояния builder не имеет: обход остаётся
-// независимым от сокетов и пакетов.
+// засорить все подписи. Обход независим от сокетов и пакетов.
 type builder struct {
-	in          Input
-	fakeVariant int
+	in            Input
+	fakeChoice    uint64
+	hasFakeChoice bool
 }
 
 func (b *builder) fakePreset(name string, budget int) ([]byte, bool) {
 	if b.in.FakePayloadLimit > 0 {
 		budget = min(budget, b.in.FakePayloadLimit)
 	}
-	return strategy.FakePresetVariant(name, budget, b.fakeVariant)
+	if !b.hasFakeChoice {
+		b.fakeChoice = strategy.NewFakePresetChoice()
+		b.hasFakeChoice = true
+	}
+	return strategy.FakePresetBounded(name, budget, b.fakeChoice, b.in.RotateFakeTemplates)
 }
 
 // clone возвращает копию единицы с независимым срезом правок.
@@ -412,8 +409,8 @@ func (b *builder) walkFragment(a *strategy.Action, u unit, p *strategy.FragmentP
 //     структурная точка указала offset < 5, это разрез в середине TLS-headerа,
 //     семантически бессмысленный — отвергаем.
 //  3. Собираем две новых записи:
-//        rec1 = header + payload[:cutInContent]
-//        rec2 = header + payload[cutInContent:]
+//     rec1 = header + payload[:cutInContent]
+//     rec2 = header + payload[cutInContent:]
 //     У каждой — свой заголовок с пересчитанной длиной.
 //  4. Обе ветви получают по unit с полной записью как нагрузкой и своим
 //     start-offset'ом. Структурные точки у подменённого payload'а не

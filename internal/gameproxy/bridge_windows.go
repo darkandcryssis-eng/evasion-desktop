@@ -16,6 +16,7 @@ import (
 	"github.com/fitting-1c/evasion/internal/core"
 	"github.com/fitting-1c/evasion/internal/gamefilter"
 	"github.com/fitting-1c/evasion/internal/packet"
+	"github.com/fitting-1c/evasion/internal/passstat"
 	"github.com/fitting-1c/evasion/internal/windivert"
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -197,6 +198,7 @@ func (b *Bridge) receive() {
 			}
 			return
 		}
+		got := time.Now()
 		d, err := packet.Dissect(p.Data)
 		if err != nil || d.Fragment || d.Truncated || (d.Protocol != packet.ProtoTCP && d.Protocol != packet.ProtoUDP) {
 			b.send(p)
@@ -251,6 +253,7 @@ func (b *Bridge) receive() {
 		}
 		if !eligible {
 			b.send(p)
+			passstat.Record(time.Since(got))
 			continue
 		}
 		if b.ctx.Err() != nil {

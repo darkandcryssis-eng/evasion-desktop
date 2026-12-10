@@ -11,12 +11,17 @@ import (
 
 const telegramCallTunnelSupported = true
 
-func openTelegramCallTunnelHandle(peer string) (tgTunnelConn, error) {
+func openTelegramCallTunnelHandle(peer string, owner telegramUDPOwner) (tgTunnelConn, error) {
 	filter, err := telegramCallTunnelFilterForPeer(peer)
 	if err != nil {
 		return nil, err
 	}
-	return windivert.OpenPriority(filter, telegramCallTunnelPriority)
+	open := func(f string) (tgTunnelConn, error) { return windivert.OpenPriority(f, telegramCallTunnelPriority) }
+	lister, ok := owner.(telegramUDPPortLister)
+	if !ok {
+		return open(filter)
+	}
+	return newTelegramPortCapture(filter, lister.TelegramUDPPorts, open, telegramCallCaptureEvery)
 }
 
 func telegramCallTunnelFilterForPeer(peer string) (string, error) {

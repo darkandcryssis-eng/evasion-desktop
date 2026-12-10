@@ -171,7 +171,7 @@ export function ServicesScreen({ state, onOpen }: { state: AppState | null; onOp
         const waitingMedia = c.target === "media_transport" && !h.mediaObserved;
         return { label: ytTargets[c.target], value: waitingMedia ? "ждём видео" : c.ok ? `${c.ms} мс` : ytDNS[c.dns ?? ""] ?? ytStages[c.stage] ?? "сбой", tone: waitingMedia ? "idle" : c.ok ? "ok" : "fail" };
       }) : [];
-      if (h?.fresh && h.profile) rows.push({ label: "Способ", value: ytProfiles[h.profile] ?? h.profile });
+      if (h?.fresh && h.profile) rows.push({ label: "Способ", value: ytProfileName(h.profile) ?? h.profile });
       return <ServiceLive status={ytPhases[phase] ?? "Проверка недоступна"} tone={tone} rows={rows} compact={compact} />;
     }
     const rows: LiveRow[] = [{ label: "Доменов", value: String(domains) }];
@@ -535,6 +535,7 @@ export function DiagnosticsScreen({ state }: { state: AppState | null }) {
 
 /* ═════════════ Настройки ═════════════ */
 const ytProfiles: Record<string, string> = { current: "Базовый способ", "media-sld": "Защита видеоподключений", "split-sld": "Разделение домена", "badsum-split": "Ложная контрольная сумма", "fake-sld": "Защита домена", split: "Разделение соединения", "split-forward": "Совместимый способ", overlap: "Альтернативный способ", "fake-forward": "Совместимая защита", "fake-split": "Дополнительная защита", "fake-overlap": "Альтернативная защита" };
+const ytProfileName = (name: string): string | undefined => ytProfiles[name] ?? (name.startsWith("evo-") ? "Выведенный способ" : undefined);
 const ytPhases: Record<string, string> = { waiting: "Готовимся к проверке", awaiting_media: "Откройте видео для проверки", stopped: "Включите обход", disabled: "YouTube исключён из обхода", checking: "Проверяем соединение", healthy: "Проверенные адреса доступны", degraded: "Перепроверяем сбой", recovering: "Подбираем подключение", recovered: "Подключение восстановлено", network_down: "Проверьте интернет", dns_error: "Адрес не найден — проверим снова", unavailable: "Нет подключения — попробуем снова" };
 const ytTargets: Record<string, string> = { site: "Сайт", image: "Превью", media_transport: "Видео" };
 const ytStages: Record<string, string> = { dns: "ошибка DNS", tcp: "нет соединения", tls: "не отвечает HTTPS", http: "нет ответа" };
@@ -596,6 +597,8 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, 
   const [reports, setReports] = useState<ErrorReportsState | null>(null);
   const [removing, setRemoving] = useState(false);
   const [presence, setPresence] = useState<DiscordPresenceState | null>(null);
+  const [relearning, setRelearning] = useState(false);
+  const [notice, setNotice] = useState("");
   useEffect(() => { void api.getErrorReports().then(setReports).catch(() => {}); }, []);
   useEffect(() => { void api.getDiscordPresence().then(setPresence).catch(() => {}); }, []);
   useEffect(() => { let alive = true; void api.getAutoStart().then((v) => { if (alive) setAuto(v); }).catch((e) => { if (alive) setError(String(e)); }).finally(() => { if (alive) setBusy(false); }); return () => { alive = false; }; }, []);
@@ -629,11 +632,12 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, 
         <section className="settile settile--wide" aria-label="Связь">
           <header className="settile__head"><span className="settile__kicker">YouTube</span><Badge tone={tone} pulse={phase === "checking" || phase === "recovering"}>Автоматически</Badge></header>
           <strong className="settile__lead">{ytPhases[phase] ?? "Проверка недоступна"}</strong>
-          {health?.fresh && <div className="meta" tabIndex={0} data-tip={`${ytProfiles[health.profile] ?? "Способ проверяется"} · замен: ${health.switches} · откатов: ${health.rollbacks}`}><span>{health.checkedAt ? `Проверено в ${new Date(health.checkedAt).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}` : "Проверяем…"}</span></div>}
+          {health?.fresh && <div className="meta" tabIndex={0} data-tip={`${ytProfileName(health.profile) ?? "Способ проверяется"} · замен: ${health.switches} · откатов: ${health.rollbacks}`}><span>{health.checkedAt ? `Проверено в ${new Date(health.checkedAt).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}` : "Проверяем…"}</span></div>}
           {health?.fresh && health.checks.length > 0 && <div className="checks">{health.checks.map((c) => {
             const waitingMedia = c.target === "media_transport" && !health.mediaObserved;
             return <span key={c.target} className={`check check--${waitingMedia ? "idle" : c.ok ? "ok" : "fail"}`}><strong><i />{ytTargets[c.target] ?? "Проверка"}</strong><small>{waitingMedia ? "ждём видео" : c.ok ? `${c.ms} мс` : ytDNS[c.dns ?? ""] ?? ytStages[c.stage] ?? "сбой"}</small></span>;
           })}</div>}
+          <button type="button" className="settile__folder" disabled={busy} data-tip="Стереть способы обхода, выученные в этой сети, и подобрать их заново. Настройки, WARP и другие сети не затрагиваются" onClick={() => { setNotice(""); setRelearning(true); }}><Icon name="refresh" size={15} />Подобрать заново для этой сети</button>
           <div className="settile__foot" data-tip="Сохранять проверенные подключения для следующего запуска Telegram">
             <span className="settile__label">Помнить подключения Telegram</span>
             <Toggle label="Помнить подключения Telegram" checked={tuning.value?.telegram ?? true} disabled={!tuning.value || busy} onChange={(v) => void change(async () => { await api.setNetworkTuningSettings(true, v); await tuning.refresh(); })} />
@@ -650,6 +654,8 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, 
         </section>
       </div>
       {(error || tuning.error) && <Note tone="warn" icon="alert">{error || tuning.error}</Note>}
+      {notice && !error && <Note icon="refresh">{notice}</Note>}
+      <Dialog open={relearning} onClose={() => setRelearning(false)} icon="refresh" title="Подобрать заново?" text="Способы обхода, выученные в этой сети для Discord, YouTube, Telegram и Instagram, будут стёрты. Если обход включён, он перезапустится и подберёт их заново; первые минуты возможны срывы."><Button kind="ghost" data-autofocus onClick={() => setRelearning(false)}>Отмена</Button><Button kind="solid" onClick={() => { setRelearning(false); void change(async () => { setNotice(await api.relearnNetwork()); await tuning.refresh(); }); }}>Подобрать</Button></Dialog>
       <Dialog open={removing} onClose={() => setRemoving(false)} icon="power" title="Удалить Evasion?" text="Обход остановится, правки hosts и автозапуск будут сняты, папка данных, драйвер и сам Evasion.exe удалятся. Настройки не сохранятся."><Button kind="ghost" data-autofocus onClick={() => setRemoving(false)}>Отмена</Button><Button kind="solid" onClick={() => { setRemoving(false); void change(() => api.uninstall()); }}>Удалить</Button></Dialog>
     </div>
   );

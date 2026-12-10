@@ -17,16 +17,17 @@ func TestFiltersUseOnlyDriverSyntax(t *testing.T) {
 	}
 	negatedGroup := regexp.MustCompile(`(?i)(\bnot|!)\s*\(`)
 	for name, filter := range map[string]string{
-		"interceptFilter":          interceptFilter,
-		"interceptFilterRedirect":  interceptFilterRedirect,
-		"inboundObserveFilter":     inboundObserveFilter,
-		"youtubeMediaFilter":       youtubeMediaFilter,
-		"youtubeDNSFilter":         youtubeDNSFilter,
-		"quicFilter":               quicFilter,
-		"voiceFilter":              voiceFilter,
-		"discordVoiceWARPFilter":   discordVoiceWARPFilter,
-		"telegramCallTunnelFilter": telegramCallTunnelFilter,
-		"ipListDesyncFilter":       ipListDesyncFilter(set),
+		"interceptFilter":           interceptFilter,
+		"interceptFilterRedirect":   interceptFilterRedirect,
+		"inboundObserveFilter":      inboundObserveFilter,
+		"youtubeMediaFilter":        youtubeMediaFilter,
+		"youtubeDNSFilter":          youtubeDNSFilter,
+		"quicFilter":                quicFilter,
+		"voiceFilter":               voiceFilter,
+		"discordVoiceWARPFilter":    discordVoiceWARPFilter,
+		"telegramCallTunnelFilter":  telegramCallTunnelFilter,
+		"ipListDesyncFilter":        ipListDesyncFilter(set),
+		"telegramCallCaptureFilter": telegramCallCaptureFilter(telegramCallTunnelFilter, []uint16{50000, 1234}),
 	} {
 		if negatedGroup.MatchString(filter) {
 			t.Errorf("%s: отрицание выражения в скобках: %s", name, filter)
