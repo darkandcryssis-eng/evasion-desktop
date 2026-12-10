@@ -216,9 +216,10 @@ func TestCommunityWSSPreferredOverPlainWSOnColdConnect(t *testing.T) {
 }
 
 func TestFrontingSNIRotation(t *testing.T) {
+	rot := &frontingSNIRotator{snis: frontingSNIs}
 	seen := map[string]bool{}
 	for range len(frontingSNIs) {
-		sni := nextFrontingSNI()
+		sni := rot.pick("")
 		if sni == "" || strings.Contains(sni, "telegram") {
 			t.Fatalf("invalid fronting SNI: %q", sni)
 		}
@@ -226,6 +227,77 @@ func TestFrontingSNIRotation(t *testing.T) {
 	}
 	if len(seen) < 4 {
 		t.Fatalf("expected SNI rotation across multiple domains, got %v", seen)
+	}
+}
+
+func TestFrontingFallsBackToWorkingSNIWhenOneSNIBlocked(t *testing.T) {
+	frontingRotator.mu.Lock()
+	prevPreferred, prevIdx := frontingRotator.preferred, frontingRotator.nextIdx
+	frontingRotator.preferred = ""
+	frontingRotator.nextIdx = 0
+	frontingRotator.mu.Unlock()
+	t.Cleanup(func() {
+		frontingRotator.mu.Lock()
+		frontingRotator.preferred, frontingRotator.nextIdx = prevPreferred, prevIdx
+		frontingRotator.mu.Unlock()
+	})
+
+	blockedSNI := frontingSNIs[0]
+	roots, validCert := generateTestCAAndCert(t, []string{"*.web.telegram.org"})
+	var mu sync.Mutex
+	var attempted []string
+	upgrader := websocket.Upgrader{
+		Subprotocols: []string{"binary"},
+		CheckOrigin:  func(*http.Request) bool { return true },
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _, _ = c.ReadMessage()
+	}))
+	srv.TLS = &tls.Config{
+		Certificates: []tls.Certificate{validCert},
+		NextProtos:   []string{"http/1.1"},
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			mu.Lock()
+			attempted = append(attempted, hello.ServerName)
+			mu.Unlock()
+			if hello.ServerName == blockedSNI {
+				return nil, errors.New("sni blocked by dpi")
+			}
+			return nil, nil
+		},
+	}
+	srv.StartTLS()
+	defer srv.Close()
+
+	dial := newNetworkDialer(&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots})
+	candidate := route{
+		id:       "front:kws2.web.telegram.org@fallback",
+		host:     "kws2.web.telegram.org",
+		address:  srv.Listener.Addr().String(),
+		fronting: true,
+		dc:       2,
+	}
+	p1, err := dial(context.Background(), candidate)
+	if err != nil {
+		t.Fatalf("expected fallback to second SNI to succeed, got %v", err)
+	}
+	_ = p1.Close()
+	p2, err := dial(context.Background(), candidate)
+	if err != nil {
+		t.Fatalf("expected subsequent dial to reuse working SNI, got %v", err)
+	}
+	_ = p2.Close()
+
+	mu.Lock()
+	got := append([]string(nil), attempted...)
+	mu.Unlock()
+	if len(got) != 3 || got[0] != blockedSNI || got[1] == blockedSNI || got[2] != got[1] {
+		t.Fatalf("expected [blocked, working, working], got %v", got)
 	}
 }
 

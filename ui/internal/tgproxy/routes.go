@@ -11,7 +11,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -527,11 +526,47 @@ var frontingSNIs = []string{
 	"ozon.ru",
 }
 
-var frontingSNICounter atomic.Uint64
+type frontingSNIRotator struct {
+	mu        sync.Mutex
+	snis      []string
+	nextIdx   int
+	preferred string
+}
+
+var frontingRotator = &frontingSNIRotator{snis: frontingSNIs}
+
+func (f *frontingSNIRotator) pick(exclude string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.preferred != "" && f.preferred != exclude {
+		return f.preferred
+	}
+	for range len(f.snis) {
+		sni := f.snis[f.nextIdx%len(f.snis)]
+		f.nextIdx++
+		if sni != exclude {
+			return sni
+		}
+	}
+	return f.snis[0]
+}
+
+func (f *frontingSNIRotator) markSuccess(sni string) {
+	f.mu.Lock()
+	f.preferred = sni
+	f.mu.Unlock()
+}
+
+func (f *frontingSNIRotator) markFailure(sni string) {
+	f.mu.Lock()
+	if f.preferred == sni {
+		f.preferred = ""
+	}
+	f.mu.Unlock()
+}
 
 func nextFrontingSNI() string {
-	idx := frontingSNICounter.Add(1) - 1
-	return frontingSNIs[idx%uint64(len(frontingSNIs))]
+	return frontingRotator.pick("")
 }
 
 const browserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
@@ -640,59 +675,78 @@ func newNetworkDialer(config *tls.Config) dialFunc {
 		if candidate.plain {
 			scheme = "ws"
 		}
-		ws := websocket.Dialer{
-			HandshakeTimeout: 6 * time.Second,
-			ReadBufferSize:   256 << 10,
-			WriteBufferSize:  256 << 10,
-			Subprotocols:     []string{"binary"},
-		}
-		var stopCancel func() bool
-		defer func() {
-			if stopCancel != nil {
-				stopCancel()
+		dialOnce := func(serverName string) (peer, error) {
+			ws := websocket.Dialer{
+				HandshakeTimeout: 6 * time.Second,
+				ReadBufferSize:   256 << 10,
+				WriteBufferSize:  256 << 10,
+				Subprotocols:     []string{"binary"},
 			}
-		}()
-		dialRaw := func(ctx context.Context, network, address string) (net.Conn, error) {
-			if candidate.address != "" {
-				address = candidate.address
-			}
-			c, err := d.DialContext(ctx, network, address)
-			if err == nil {
-				tuneSocket(c)
-				// Gorilla cancels its inner handshake context after a successful dial.
-				// Only watch our outer operation, or the winning socket is closed.
-				stopCancel = context.AfterFunc(operationCtx, func() { _ = c.Close() })
-			}
-			return c, err
-		}
-		if candidate.plain {
-			ws.NetDialContext = dialRaw
-		} else {
-			ws.NetDialTLSContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-				rawConn, err := dialRaw(ctx, network, address)
-				if err != nil {
-					return nil, err
+			var stopCancel func() bool
+			defer func() {
+				if stopCancel != nil {
+					stopCancel()
 				}
-				serverName := candidate.host
-				if candidate.fronting {
-					serverName = nextFrontingSNI()
+			}()
+			dialRaw := func(ctx context.Context, network, address string) (net.Conn, error) {
+				if candidate.address != "" {
+					address = candidate.address
 				}
-				tlsConn, err := dialUTLS(ctx, rawConn, serverName, candidate, config)
-				if err != nil {
-					_ = rawConn.Close()
-					return nil, err
+				c, err := d.DialContext(ctx, network, address)
+				if err == nil {
+					tuneSocket(c)
+					// Gorilla cancels its inner handshake context after a successful dial.
+					// Only watch our outer operation, or the winning socket is closed.
+					stopCancel = context.AfterFunc(operationCtx, func() { _ = c.Close() })
 				}
-				return tlsConn, nil
+				return c, err
 			}
+			if candidate.plain {
+				ws.NetDialContext = dialRaw
+			} else {
+				ws.NetDialTLSContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+					rawConn, err := dialRaw(ctx, network, address)
+					if err != nil {
+						return nil, err
+					}
+					tlsConn, err := dialUTLS(ctx, rawConn, serverName, candidate, config)
+					if err != nil {
+						_ = rawConn.Close()
+						return nil, err
+					}
+					return tlsConn, nil
+				}
+			}
+			c, response, err := ws.DialContext(ctx, scheme+"://"+candidate.host+"/apiws", browserWSHeaders(candidate))
+			if err != nil {
+				if response != nil && response.Body != nil {
+					_ = response.Body.Close()
+				}
+				return nil, err
+			}
+			return newWSPeer(c), nil
 		}
-		c, response, err := ws.DialContext(ctx, scheme+"://"+candidate.host+"/apiws", browserWSHeaders(candidate))
-		if err != nil {
-			if response != nil && response.Body != nil {
-				_ = response.Body.Close()
-			}
+		if !candidate.fronting {
+			return dialOnce(candidate.host)
+		}
+		firstSNI := frontingRotator.pick("")
+		p, err := dialOnce(firstSNI)
+		if err == nil {
+			frontingRotator.markSuccess(firstSNI)
+			return p, nil
+		}
+		frontingRotator.markFailure(firstSNI)
+		if ctx.Err() != nil {
 			return nil, err
 		}
-		return newWSPeer(c), nil
+		backupSNI := frontingRotator.pick(firstSNI)
+		p, backupErr := dialOnce(backupSNI)
+		if backupErr == nil {
+			frontingRotator.markSuccess(backupSNI)
+			return p, nil
+		}
+		frontingRotator.markFailure(backupSNI)
+		return nil, backupErr
 	}
 }
 
