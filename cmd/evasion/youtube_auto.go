@@ -968,11 +968,15 @@ func (a *youtubeRecovery) checkFallback(ctx context.Context, media string, short
 	return a.tunnelMeasure(probeCtx, media, short)
 }
 
-func (a *youtubeRecovery) enableFallback(ctx context.Context, id, media string, short, allowGateway bool) {
+func (a *youtubeRecovery) enableFallback(ctx context.Context, id, media string, checkedShort, allowGateway bool) {
 	switching := a.fallback
 	if a.route == nil || switching && (a.onGateway || !allowGateway || a.gatewayMeasure == nil ||
 		a.tunnelCheckedAt.IsZero() || youtubeHealthy(a.tunnelChecks)) {
 		return
+	}
+	short := checkedShort
+	if !switching {
+		short = !checkedShort
 	}
 	var checks []youtubeCheck
 	if allowGateway && a.gatewayMeasure != nil {
@@ -1128,7 +1132,7 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		if a.control != nil && !a.control(ctx) {
 			a.state.Phase = "network_down"
 		} else {
-			a.enableFallback(ctx, id, media, a.nextShort, addressFailed && a.control != nil)
+			a.enableFallback(ctx, id, media, short, addressFailed && a.control != nil)
 			if ctx.Err() != nil || a.identity() != id || a.allowlist != nil && a.allowlist() {
 				return 0
 			}
@@ -1231,7 +1235,7 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		a.emit()
 		return 30 * time.Second
 	}
-	a.enableFallback(ctx, id, media, a.nextShort, youtubeGatewayEligible(checks, mediaStalled, false))
+	a.enableFallback(ctx, id, media, short, youtubeGatewayEligible(checks, mediaStalled, false))
 	if ctx.Err() != nil || a.identity() != id {
 		return 0
 	}

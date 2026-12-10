@@ -111,6 +111,35 @@ func TestYouTubeCanSwitchFromFailedWARPToProvenGateway(t *testing.T) {
 	}
 }
 
+func TestYouTubeGatewaySwitchRequiresPassingFailedWARPShape(t *testing.T) {
+	a, _ := recoveryFixture(t)
+	a.media, _ = a.p.mediaHost()
+	a.fallback, a.routeName = true, "warp"
+	a.consecutive = 2
+	a.lastScan = time.Now()
+	a.measure = func(context.Context, string, bool) []youtubeCheck {
+		checks := goodYouTubeChecks(false)
+		checks[0].Stage = "transfer"
+		checks[0].bytes = 16 << 10
+		return checks
+	}
+	measure := func(_ context.Context, _ string, short bool) []youtubeCheck {
+		return goodYouTubeChecks(short)
+	}
+	a.tunnelMeasure = measure
+	probes := 0
+	a.gatewayMeasure = func(ctx context.Context, media string, short bool) []youtubeCheck {
+		probes++
+		return measure(ctx, media, short)
+	}
+	a.route = func(bool) { t.Fatal("gateway that fails the same handshake shape replaced WARP") }
+	a.round(t.Context())
+	a.round(t.Context())
+	if probes != 1 || !a.fallback || a.onGateway {
+		t.Fatalf("expected one gateway probe and WARP to stay selected; probes=%d, fallback=%v, gateway=%v", probes, a.fallback, a.onGateway)
+	}
+}
+
 type gatewayTestDialer func(context.Context, string, string) (net.Conn, error)
 
 func (d gatewayTestDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
