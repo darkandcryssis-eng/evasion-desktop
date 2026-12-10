@@ -176,6 +176,7 @@ func (s *Server) handle(ctx context.Context, client net.Conn) {
 		s.Logger.Info("YouTube CONNECT", "target", target, "vless", s.Router.UsingTunnel())
 	}
 	upstream, err := s.Router.DialContext(ctx, "tcp", target)
+	_ = client.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	if err != nil {
 		writeError(client, http.StatusBadGateway)
 		return
