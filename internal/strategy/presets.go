@@ -1,6 +1,11 @@
 package strategy
 
-import "github.com/fitting-1c/evasion/internal/tlsfake"
+import (
+	"strings"
+	"sync"
+
+	"github.com/fitting-1c/evasion/internal/tlsfake"
+)
 
 // Имена пресетов фейковой нагрузки. Каждый — полный безобидный TLS ClientHello
 // с конкретным SNI. Кладётся в фейковый пакет приёма «fake», чтобы DPI отнёс
@@ -110,6 +115,42 @@ var fakeVariantHosts = [...]string{"www.google.com", "www.cloudflare.com", "www.
 
 const FakeVariantCount = len(fakeVariantHosts)
 
+var (
+	fakeVariantMu     sync.RWMutex
+	customFakeSNIList []string
+)
+
+// SetFakeVariantHosts overrides the SNI candidates used for fake TLS ClientHello
+// variants from a signed rules bundle. Passing an empty slice restores defaults.
+func SetFakeVariantHosts(hosts []string) {
+	cleaned := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h != "" {
+			cleaned = append(cleaned, h)
+		}
+	}
+	fakeVariantMu.Lock()
+	customFakeSNIList = cleaned
+	fakeVariantMu.Unlock()
+}
+
+func fakeVariantHost(variant int) (string, bool) {
+	fakeVariantMu.RLock()
+	custom := customFakeSNIList
+	fakeVariantMu.RUnlock()
+	if len(custom) > 0 {
+		if variant > 0 && variant < len(custom) {
+			return custom[variant], true
+		}
+		return "", false
+	}
+	if variant > 0 && variant < FakeVariantCount {
+		return fakeVariantHosts[variant], true
+	}
+	return "", false
+}
+
 // FakePresetVariant retains each preset's budget while varying default templates.
 func FakePresetVariant(name string, budget, variant int) ([]byte, bool) {
 	p, ok := fakePresets[name]
@@ -120,9 +161,11 @@ func FakePresetVariant(name string, budget, variant int) ([]byte, bool) {
 	if p.cover > 0 {
 		budget = min(budget, p.cover)
 	}
-	if (name == PresetTLSGoogle || name == PresetTLSCover681 || name == PresetTLSCover568VK) && variant > 0 && variant < FakeVariantCount {
-		if hello, ok := tlsfake.FreshClientHello(fakeVariantHosts[variant], budget, p.cover > 0); ok {
-			return hello, true
+	if name == PresetTLSGoogle || name == PresetTLSCover681 || name == PresetTLSCover568VK {
+		if host, ok := fakeVariantHost(variant); ok {
+			if hello, ok := tlsfake.FreshClientHello(host, budget, p.cover > 0); ok {
+				return hello, true
+			}
 		}
 	}
 	return tlsfake.FreshClientHello(p.sni, budget, p.cover > 0)

@@ -535,6 +535,27 @@ type frontingSNIRotator struct {
 
 var frontingRotator = &frontingSNIRotator{snis: frontingSNIs}
 
+// SetFrontingSNIs updates the Telegram TLS fronting SNI rotation list from a
+// signed rules bundle. Passing an empty slice restores the built-in defaults.
+func SetFrontingSNIs(snis []string) {
+	cleaned := make([]string, 0, len(snis))
+	for _, s := range snis {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if s != "" {
+			cleaned = append(cleaned, s)
+		}
+	}
+	frontingRotator.mu.Lock()
+	defer frontingRotator.mu.Unlock()
+	if len(cleaned) == 0 {
+		frontingRotator.snis = frontingSNIs
+	} else {
+		frontingRotator.snis = cleaned
+	}
+	frontingRotator.nextIdx = 0
+	frontingRotator.preferred = ""
+}
+
 func (f *frontingSNIRotator) pick(exclude string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

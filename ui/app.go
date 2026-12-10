@@ -57,6 +57,7 @@ type App struct {
 	conflicts       conflictReport
 	gameArmed       atomic.Bool
 	updates         *updater
+	rules           *rulesManager
 	readyOnce       sync.Once
 	windowReady     chan struct{}
 	reports         *autoReporter
@@ -70,7 +71,14 @@ type App struct {
 }
 
 func NewApp() *App {
-	return &App{engine: newEngineManager(), games: newEngineManager(), tray: newTrayControl(), updates: newUpdater(), windowReady: make(chan struct{})}
+	return &App{
+		engine:      newEngineManager(),
+		games:       newEngineManager(),
+		tray:        newTrayControl(),
+		updates:     newUpdater(),
+		rules:       newRulesManager(""),
+		windowReady: make(chan struct{}),
+	}
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -102,6 +110,7 @@ func (a *App) startup(ctx context.Context) {
 	go a.watchGames(ctx)
 	go a.restoreTelegramProxy()
 	a.startUpdater(ctx)
+	a.startRulesUpdater(ctx)
 	a.startDiscordPresence(ctx)
 	a.startAutoReports(ctx)
 	go a.restoreYandexMusic()
@@ -284,6 +293,9 @@ func (a *App) startEngineLocked(opts StartOptions, suppressDiscordRestart bool) 
 	a.settingsMu.Lock()
 	a.ruRemoved = removed
 	a.settingsMu.Unlock()
+	if a.rules != nil {
+		l.RulesBundle = a.rules.ActiveBundlePath()
+	}
 	if err := a.engine.start(l, opts); err != nil {
 		return err
 	}

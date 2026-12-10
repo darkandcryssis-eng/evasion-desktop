@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -489,5 +490,98 @@ func TestUpdateBackupRemovedAfterWatcherConfirms(t *testing.T) {
 		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s remains: %v", p, err)
 		}
+	}
+}
+
+func TestUpdaterMultiMirrorFallbackAndEd25519Verification(t *testing.T) {
+	oldVer := appVersion
+	appVersion = "0.1.5"
+	defer func() { appVersion = oldVer }()
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubHex := hex.EncodeToString(pub)
+
+	payload := []byte("signed-evasion-binary-v0.1.6")
+	sumBytes := sha256.Sum256(payload)
+	digest := hex.EncodeToString(sumBytes[:])
+	tag := "v0.1.6"
+	goodSig := ed25519.Sign(priv, updatesign.Message(tag, digest))
+
+	// Primary mirror: down on /latest, and serves a forged binary/signature on download.
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases/latest", "/releases/latest.json":
+			http.Error(w, "primary unavailable", http.StatusBadGateway)
+		case "/releases/download/" + tag + "/" + updateAsset + ".sha256":
+			_, _ = w.Write([]byte(digest + "  " + updateAsset + "\n"))
+		case "/releases/download/" + tag + "/" + updateAsset + ".sig":
+			badSig := make([]byte, ed25519.SignatureSize)
+			_, _ = w.Write(badSig)
+		case "/releases/download/" + tag + "/" + updateAsset:
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer primary.Close()
+
+	// Secondary mirror: serves static latest.json manifest and valid Ed25519-signed release.
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases/latest.json":
+			_, _ = w.Write([]byte(`{"tag":"` + tag + `"}`))
+		case "/releases/download/" + tag + "/" + updateAsset + ".sha256":
+			_, _ = w.Write([]byte(digest + "  " + updateAsset + "\n"))
+		case "/releases/download/" + tag + "/" + updateAsset + ".sig":
+			_, _ = w.Write(goodSig)
+		case "/releases/download/" + tag + "/" + updateAsset:
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mirror.Close()
+
+	u := newUpdater()
+	u.state.Current = appVersion
+	u.releases = primary.URL + "/releases"
+	u.mirrors = []string{mirror.URL + "/releases"}
+	u.publicKey = pubHex
+
+	// Check falls back from failing primary to static mirror.
+	st, err := u.check(context.Background())
+	if err != nil {
+		t.Fatalf("check failed: %v", err)
+	}
+	if !st.Available || st.Latest != "0.1.6" {
+		t.Fatalf("check state = %+v, want available 0.1.6", st)
+	}
+
+	// Reset activeMirror to force download to try primary (forged sig) first,
+	// reject it, and fall back to mirror (valid Ed25519 sig).
+	u.activeMirror = ""
+	dst := filepath.Join(t.TempDir(), "Evasion.exe.new")
+	if err := u.download(context.Background(), tag, dst); err != nil {
+		t.Fatalf("download failed to fall back across mirrors: %v", err)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil || string(got) != string(payload) {
+		t.Fatalf("downloaded payload = %q, %v", got, err)
+	}
+
+	// If all mirrors serve forged signatures, download must fail and leave no file.
+	u2 := newUpdater()
+	u2.releases = primary.URL + "/releases"
+	u2.mirrors = nil
+	u2.publicKey = pubHex
+	dst2 := filepath.Join(t.TempDir(), "Evasion.exe.forged")
+	if err := u2.download(context.Background(), tag, dst2); err == nil {
+		t.Fatal("forged signature accepted")
+	}
+	if _, err := os.Stat(dst2); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("forged file left on disk: %v", err)
 	}
 }

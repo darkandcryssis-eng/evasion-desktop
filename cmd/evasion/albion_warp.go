@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/albion"
@@ -116,8 +117,33 @@ var warpEndpointNets = []netip.Prefix{
 	netip.MustParsePrefix("188.114.96.0/22"),
 }
 
+var (
+	warpNetsMu         sync.RWMutex
+	extraWARPEndpoints []netip.Prefix
+)
+
+func applyWARPEndpointPrefixes(prefixes []string) {
+	parsed := make([]netip.Prefix, 0, len(prefixes))
+	for _, raw := range prefixes {
+		if p, err := netip.ParsePrefix(strings.TrimSpace(raw)); err == nil {
+			parsed = append(parsed, p)
+		}
+	}
+	warpNetsMu.Lock()
+	extraWARPEndpoints = parsed
+	warpNetsMu.Unlock()
+}
+
 func warpEndpointAddr(addr netip.Addr) bool {
 	for _, n := range warpEndpointNets {
+		if n.Contains(addr) {
+			return true
+		}
+	}
+	warpNetsMu.RLock()
+	extra := extraWARPEndpoints
+	warpNetsMu.RUnlock()
+	for _, n := range extra {
 		if n.Contains(addr) {
 			return true
 		}

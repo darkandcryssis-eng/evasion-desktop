@@ -105,6 +105,7 @@ func runCommand(ctx context.Context, args []string) error {
 		redirectF       = fs.Bool("rtc-redirect", false, "intercept: переклеивать душимые RTC-порты Discord (2053/2083/2087/2096) на живой 8443")
 		jsonOut         = fs.Bool("json", false, "машинно-читаемый вывод")
 		stdinStop       = fs.Bool("stop-on-stdin-eof", false, "штатно остановиться, когда закроется stdin (запуск из оболочки Evasion UI)")
+		rulesBundlePath = fs.String("rules-bundle", "", "путь к подписанному rules-bundle.json")
 	)
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -150,6 +151,19 @@ func runCommand(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	// Логи — на stderr, чтобы не смешиваться с машинным выводом на stdout.
+	// Формат лога следует формату вывода: JSON при --json, иначе текст.
+	logger := newLogger(os.Stderr, *jsonOut)
+
+	bundle, bundleStatus, bundleErr := loadEngineRulesBundle(*rulesBundlePath, *stateDir)
+	if bundleErr != nil {
+		logger.Warn("rules bundle verification failed; using fallback", "err", bundleErr)
+	}
+	if bundle != nil {
+		applyRulesBundle(cfg, bundle, logger)
+		logger.Info("rules bundle active", "version", bundleStatus.Version, "source", bundleStatus.Source, "stale", bundleStatus.Stale)
+	}
+
 	if err := applyRadiusOverride(cfg, *radiusFlag); err != nil {
 		return err
 	}
@@ -187,10 +201,6 @@ func runCommand(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-
-	// Логи — на stderr, чтобы не смешиваться с машинным выводом на stdout.
-	// Формат лога следует формату вывода: JSON при --json, иначе текст.
-	logger := newLogger(os.Stderr, *jsonOut)
 
 	voice, err := parseVoiceMode(*voiceFlag)
 	if err != nil {

@@ -678,6 +678,25 @@ var WARPFallbackPorts = []int{
 	5279, 5956, 7103, 7156, 7281, 7559, 8742, 8854, 8886,
 }
 
+var warpPoolMu sync.RWMutex
+
+// SetWARPPools updates the WARP fallback hosts, ports, and Telegram ports from
+// a signed rules bundle. Empty slices leave the corresponding built-in defaults
+// unchanged.
+func SetWARPPools(hosts []string, ports, telegramPorts []int) {
+	warpPoolMu.Lock()
+	defer warpPoolMu.Unlock()
+	if len(hosts) > 0 {
+		WARPFallbackHosts = append([]string(nil), hosts...)
+	}
+	if len(ports) > 0 {
+		WARPFallbackPorts = append([]int(nil), ports...)
+	}
+	if len(telegramPorts) > 0 {
+		WARPTelegramPorts = append([]int(nil), telegramPorts...)
+	}
+}
+
 // resolveEndpoint приводит endpoint к форме "IP:port".
 //
 // Если endpoint уже IP:port — возвращается как есть. Если это имя:port —

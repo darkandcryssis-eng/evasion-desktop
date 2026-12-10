@@ -1,0 +1,239 @@
+{
+  "schema_version": 1,
+  "version": 1,
+  "issued_at": "2026-12-10T00:00:00Z",
+  "ttl_seconds": 31536000,
+  "expires_at": "2027-12-10T00:00:00Z",
+  "groups": {
+    "video": [
+      "youtube.com",
+      "googlevideo.com",
+      "ytimg.com"
+    ],
+    "discord_web": [
+      "discord.com",
+      "discord.gg",
+      "discordapp.com"
+    ],
+    "discord_updates": [
+      "updates.discord.com"
+    ],
+    "discord_gateway": [
+      "gateway.discord.gg"
+    ],
+    "discord_voice": [
+      "discord.media"
+    ],
+    "discord_cdn": [
+      "cdn.discordapp.com",
+      "discordapp.net"
+    ],
+    "instagram": [
+      "instagram.com",
+      "threads.com",
+      "threads.net",
+      "cdninstagram.com",
+      "ig.me",
+      "instagr.am",
+      "fbcdn.net",
+      "fbsbx.com",
+      "facebook.com",
+      "facebook.net",
+      "fb.com",
+      "fb.me"
+    ]
+  },
+  "safe_ips": [
+    {
+      "safe_ips": [
+        "162.159.138.232",
+        "23.227.38.74"
+      ],
+      "domains": [
+        "gateway.discord.gg",
+        "media.discordapp.net"
+      ]
+    },
+    {
+      "safe_ips": [
+        "31.13.72.53",
+        "57.144.248.34"
+      ],
+      "domains": [
+        "instagram.com",
+        "www.instagram.com",
+        "i.instagram.com",
+        "b.i.instagram.com",
+        "graph.instagram.com",
+        "help.instagram.com",
+        "accountscenter.instagram.com",
+        "edge-chat.instagram.com",
+        "gateway.instagram.com",
+        "about.instagram.com",
+        "l.instagram.com",
+        "privacycenter.instagram.com"
+      ]
+    },
+    {
+      "safe_ips": [
+        "31.13.72.53",
+        "57.144.248.34"
+      ],
+      "domains": [
+        "www.threads.com",
+        "threads.com",
+        "www.threads.net",
+        "threads.net",
+        "graph.threads.com",
+        "graph.threads.net"
+      ]
+    },
+    {
+      "safe_ips": [
+        "31.13.72.53",
+        "163.70.151.63"
+      ],
+      "domains": [
+        "static.cdninstagram.com",
+        "scontent.cdninstagram.com",
+        "facebook.com"
+      ]
+    },
+    {
+      "safe_ips": [
+        "31.13.72.12"
+      ],
+      "domains": [
+        "static.xx.fbcdn.net"
+      ]
+    }
+  ],
+  "ruguard": {
+    "zones": [
+      ".ru",
+      ".su",
+      ".xn--p1ai",
+      ".рф",
+      ".xn--80adxhks",
+      ".москва",
+      ".xn--p1acf",
+      ".рус",
+      ".moscow",
+      ".tatar"
+    ],
+    "services": [
+      "vk.com",
+      "vk.me",
+      "vk.cc",
+      "vkuser.net",
+      "vkuservideo.net",
+      "vk-cdn.net",
+      "userapi.com",
+      "vkvideo.com",
+      "okcdn.com",
+      "yandex.com",
+      "yandex.net",
+      "yandex.cloud",
+      "yandex.kz",
+      "yandex.by",
+      "yastatic.net",
+      "yandexcloud.net",
+      "ya.cc",
+      "dzeninfra.net",
+      "mycdn.me",
+      "imgsmail.com",
+      "sberbank.com",
+      "sber.me",
+      "sbrf.com",
+      "tbank-online.com",
+      "tinkoff.com",
+      "tochka.com",
+      "ozone.com",
+      "ozonusercontent.com",
+      "wbstatic.net",
+      "wbbasket.com",
+      "avito.st",
+      "2gis.com",
+      "kaspersky.com",
+      "rt.com",
+      "mts.com"
+    ]
+  },
+  "warp_pools": {
+    "hosts": [
+      "162.159.192.1",
+      "162.159.193.1",
+      "162.159.195.1",
+      "188.114.96.1",
+      "188.114.97.1",
+      "188.114.98.1",
+      "188.114.99.1"
+    ],
+    "prefixes": [
+      "162.159.192.0/22",
+      "188.114.96.0/22"
+    ],
+    "ports": [
+      2408, 500, 1701, 4500,
+      854, 859, 864, 878, 880, 890, 894, 903, 908, 928, 934, 939, 942,
+      945, 955, 987, 1002, 1010, 1018, 1074, 1180,
+      2371, 3138, 3476, 3581, 4177, 4198, 4233,
+      5279, 5956, 7103, 7156, 7281, 7559, 8742, 8854, 8886
+    ],
+    "telegram_ports": [
+      2408, 500, 1701, 4500, 854, 894, 908, 942, 1074
+    ]
+  },
+  "starter_strategies": [
+    {
+      "name": "disorder-sni",
+      "strategy": {"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"fragment","params":{"proto":"tcp","at":"inside_sni","order":"reverse"},"left":{"kind":"send"},"right":{"kind":"send"}}}]}
+    },
+    {
+      "name": "split-sni",
+      "strategy": {"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"fragment","params":{"proto":"tcp","at":"inside_sni","order":"forward"},"left":{"kind":"send"},"right":{"kind":"send"}}}]}
+    },
+    {
+      "name": "fake-badsum",
+      "strategy": {"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"duplicate","left":{"kind":"tamper","params":{"field":"tcp_checksum","mode":"corrupt"},"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","length":200},"left":{"kind":"send"}}},"right":{"kind":"send"}}}]}
+    },
+    {
+      "name": "fake-split-sni",
+      "strategy": {"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"duplicate","left":{"kind":"tamper","params":{"field":"tcp_checksum","mode":"corrupt"},"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","length":200},"left":{"kind":"send"}}},"right":{"kind":"fragment","params":{"proto":"tcp","at":"inside_sni","order":"forward"},"left":{"kind":"send"},"right":{"kind":"send"}}}}]}
+    },
+    {
+      "name": "fake-tls-google-badseq",
+      "strategy": {"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"duplicate","left":{"kind":"tamper","params":{"field":"tcp_seq","mode":"add","value":4294957296},"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","preset":"tls_clienthello_google"},"left":{"kind":"send"}}},"right":{"kind":"fragment","params":{"proto":"tcp","at":"inside_sni","order":"forward"},"left":{"kind":"send"},"right":{"kind":"send"}}}}]}
+    },
+    {
+      "name": "fake-disorder-sni",
+      "strategy": {"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"duplicate","left":{"kind":"tamper","params":{"field":"tcp_checksum","mode":"corrupt"},"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","length":200},"left":{"kind":"send"}}},"right":{"kind":"fragment","params":{"proto":"tcp","at":"inside_sni","order":"reverse"},"left":{"kind":"send"},"right":{"kind":"send"}}}}]}
+    },
+    {
+      "name": "fake-ttl-2",
+      "strategy": {"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"duplicate","left":{"kind":"tamper","params":{"field":"ipv4_ttl","mode":"replace","value":2},"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","length":200},"left":{"kind":"send"}}},"right":{"kind":"send"}}}]}
+    },
+    {
+      "name": "fake-ttl-6",
+      "strategy": {"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"duplicate","left":{"kind":"tamper","params":{"field":"ipv4_ttl","mode":"replace","value":6},"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","length":200},"left":{"kind":"send"}}},"right":{"kind":"send"}}}]}
+    }
+  ],
+  "sni_candidates": {
+    "fake_tls": [
+      "www.google.com",
+      "www.cloudflare.com",
+      "www.apple.com",
+      "www.microsoft.com"
+    ],
+    "telegram_fronting": [
+      "sprinthost.ru",
+      "timeweb.ru",
+      "reg.ru",
+      "selectel.ru",
+      "beget.com",
+      "vk.com",
+      "ya.ru",
+      "ozon.ru"
+    ]
+  }
+}

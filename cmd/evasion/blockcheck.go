@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"text/tabwriter"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/fitting-1c/evasion/internal/intercept"
 	"github.com/fitting-1c/evasion/internal/packetexec"
 	"github.com/fitting-1c/evasion/internal/proxy"
+	"github.com/fitting-1c/evasion/internal/rulesbundle"
 	"github.com/fitting-1c/evasion/internal/strategy"
 	"github.com/fitting-1c/evasion/internal/windivert"
 )
@@ -77,9 +79,48 @@ var candidateDefs = []struct {
 	{"fake-ttl-6", `{"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"duplicate","left":{"kind":"tamper","params":{"field":"ipv4_ttl","mode":"replace","value":6},"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","length":200},"left":{"kind":"send"}}},"right":{"kind":"send"}}}]}`},
 }
 
-// starterCandidates разбирает встроенный портфель. Ошибка разбора — дефект
-// кода, а не ввода, поэтому возвращается наружу и ловится тестом.
+var (
+	starterMu      sync.RWMutex
+	bundleStarters []blockCandidate
+)
+
+// setStarterStrategies replaces the active starter strategy portfolio from a
+// signed rules bundle. Passing an empty slice restores the built-in portfolio.
+func setStarterStrategies(defs []rulesbundle.StarterStrategy) error {
+	if len(defs) == 0 {
+		starterMu.Lock()
+		bundleStarters = nil
+		starterMu.Unlock()
+		return nil
+	}
+	parsed := make([]blockCandidate, 0, len(defs))
+	limits := strategy.DefaultLimits()
+	for _, d := range defs {
+		s, err := strategy.Unmarshal(d.Strategy, limits)
+		if err != nil {
+			return fmt.Errorf("blockcheck: bundle strategy %s: %w", d.Name, err)
+		}
+		parsed = append(parsed, blockCandidate{Name: d.Name, Strategy: s})
+	}
+	starterMu.Lock()
+	bundleStarters = parsed
+	starterMu.Unlock()
+	return nil
+}
+
+// starterCandidates разбирает встроенный портфель (или портфель из подписанного
+// rules-bundle.json, если он применён). Ошибка разбора — дефект кода, а не
+// ввода, поэтому возвращается наружу и ловится тестом.
 func starterCandidates() ([]blockCandidate, error) {
+	starterMu.RLock()
+	if len(bundleStarters) > 0 {
+		out := make([]blockCandidate, len(bundleStarters))
+		copy(out, bundleStarters)
+		starterMu.RUnlock()
+		return out, nil
+	}
+	starterMu.RUnlock()
+
 	out := make([]blockCandidate, 0, len(candidateDefs))
 	for _, d := range candidateDefs {
 		s, err := strategy.Unmarshal([]byte(d.strat), strategy.DefaultLimits())

@@ -1,0 +1,137 @@
+package main
+
+import (
+	"encoding/json"
+	"net/netip"
+	"testing"
+
+	"github.com/fitting-1c/evasion/internal/config"
+	"github.com/fitting-1c/evasion/internal/ruguard"
+	"github.com/fitting-1c/evasion/internal/rulesbundle"
+	"github.com/fitting-1c/evasion/internal/strategy"
+	"github.com/fitting-1c/evasion/internal/tunnel"
+)
+
+func TestApplyRulesBundleWiresAllSubsystems(t *testing.T) {
+	// Save and restore global state mutated by applyRulesBundle.
+	origHosts := append([]string(nil), tunnel.WARPFallbackHosts...)
+	origPorts := append([]int(nil), tunnel.WARPFallbackPorts...)
+	origTGPorts := append([]int(nil), tunnel.WARPTelegramPorts...)
+	t.Cleanup(func() {
+		ruguard.ApplyRules(nil, nil)
+		tunnel.SetWARPPools(origHosts, origPorts, origTGPorts)
+		applyWARPEndpointPrefixes(nil)
+		_ = setStarterStrategies(nil)
+		strategy.SetFakeVariantHosts(nil)
+	})
+
+	b := &rulesbundle.Bundle{
+		SchemaVersion: 1,
+		Version:       42,
+		IssuedAt:      "2026-06-01T00:00:00Z",
+		TTLSeconds:    86400,
+		Groups: map[string][]string{
+			"discord":  {"discord.new.example", "vk.com"}, // vk.com must be filtered by ruguard
+			"newgroup": {"example.org"},
+		},
+		SafeIPs: []rulesbundle.SafeIPEntry{
+			{Domains: []string{"discord.com"}, SafeIPs: []string{"162.159.135.232"}},
+			{Domains: []string{"new.example"}, SafeIPs: []string{"198.51.100.10"}},
+		},
+		RuGuard: rulesbundle.RuGuardRules{
+			Zones:    []string{".example-ru-zone"},
+			Services: []string{"custom-ru.example"},
+		},
+		WARPPools: rulesbundle.WARPPools{
+			Hosts:         []string{"162.159.193.99"},
+			Prefixes:      []string{"198.51.100.0/24"},
+			Ports:         []int{2408, 4500},
+			TelegramPorts: []int{2408},
+		},
+		StarterStrategies: []rulesbundle.StarterStrategy{
+			{
+				Name:     "bundle-split-sni",
+				Strategy: json.RawMessage(`{"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"fragment","params":{"proto":"tcp","at":"inside_sni","order":"forward"},"left":{"kind":"send"},"right":{"kind":"send"}}}]}`),
+			},
+		},
+		SNICandidates: rulesbundle.SNICandidates{
+			FakeTLS: []string{"www.google.com", "custom-sni.example"},
+		},
+	}
+
+	cfg := &config.Config{
+		Groups: map[string][]string{
+			"discord": {"discord.com"},
+		},
+		TransportFallback: config.TransportFallback{
+			Enabled: true,
+			Entries: []config.TransportFallbackEntry{
+				{Domains: []string{"discord.com"}, SafeIPs: []string{"162.159.128.233"}},
+			},
+		},
+	}
+
+	applyRulesBundle(cfg, b, nil)
+
+	// 1. RuGuard: both built-in floor and bundle additions active.
+	if !ruguard.IsRussian("gosuslugi.ru") {
+		t.Fatal("built-in ruguard floor weakened")
+	}
+	if !ruguard.IsRussian("sub.custom-ru.example") {
+		t.Fatal("bundle ruguard service not applied")
+	}
+	if !ruguard.IsRussian("site.example-ru-zone") {
+		t.Fatal("bundle ruguard zone not applied")
+	}
+
+	// 2. Domain groups merged without admitting Russian domains.
+	foundNew := false
+	for _, d := range cfg.Groups["discord"] {
+		if d == "vk.com" {
+			t.Fatal("russian domain vk.com leaked into discord group")
+		}
+		if d == "discord.new.example" {
+			foundNew = true
+		}
+	}
+	if !foundNew {
+		t.Fatalf("discord.new.example not merged into discord group: %v", cfg.Groups["discord"])
+	}
+	if len(cfg.Groups["newgroup"]) != 1 || cfg.Groups["newgroup"][0] != "example.org" {
+		t.Fatalf("newgroup not added: %v", cfg.Groups["newgroup"])
+	}
+
+	// 3. Safe IPs merged and new entry appended.
+	if len(cfg.TransportFallback.Entries) != 2 {
+		t.Fatalf("safe_ips entries = %d, want 2", len(cfg.TransportFallback.Entries))
+	}
+	if len(cfg.TransportFallback.Entries[0].SafeIPs) != 2 {
+		t.Fatalf("discord safe_ips = %v, want 2 entries", cfg.TransportFallback.Entries[0].SafeIPs)
+	}
+
+	// 4. WARP pools and prefixes applied.
+	if len(tunnel.WARPFallbackHosts) != 1 || tunnel.WARPFallbackHosts[0] != "162.159.193.99" {
+		t.Fatalf("WARPFallbackHosts = %v", tunnel.WARPFallbackHosts)
+	}
+	if !warpEndpointAddr(netip.MustParseAddr("198.51.100.42")) {
+		t.Fatal("bundle WARP endpoint prefix not recognized")
+	}
+	if !warpEndpointAddr(netip.MustParseAddr("162.159.192.1")) {
+		t.Fatal("built-in WARP endpoint prefix lost")
+	}
+
+	// 5. Starter strategies replaced.
+	starters, err := starterCandidates()
+	if err != nil {
+		t.Fatalf("starterCandidates: %v", err)
+	}
+	if len(starters) != 1 || starters[0].Name != "bundle-split-sni" {
+		t.Fatalf("starters = %v, want [bundle-split-sni]", starters)
+	}
+
+	// 6. Fake TLS SNI candidates applied.
+	hello, ok := strategy.FakePresetVariant(strategy.PresetTLSGoogle, 517, 1)
+	if !ok || len(hello) == 0 {
+		t.Fatal("FakePresetVariant failed with bundle SNI candidates")
+	}
+}
