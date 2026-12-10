@@ -112,6 +112,9 @@ func runCommand(ctx context.Context, args []string) error {
 		return err
 	}
 	if *updateProbe {
+		// Конфиг может ссылаться на пресеты фейка из файла: без них проверка
+		// обновления отвергла бы рабочую версию.
+		_, _, _ = strategy.LoadFakePresetFile(fakePresetsFile)
 		cfg, err := loadConfig(*configPath)
 		if err != nil {
 			return err
