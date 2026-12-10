@@ -25,6 +25,7 @@ import (
 	"github.com/fitting-1c/evasion/internal/intercept"
 	"github.com/fitting-1c/evasion/internal/proxy"
 	"github.com/fitting-1c/evasion/internal/strategy"
+	"github.com/fitting-1c/evasion/internal/tunnel"
 	"github.com/fitting-1c/evasion/internal/vantage"
 	"github.com/fitting-1c/evasion/internal/youtubetune"
 )
@@ -707,7 +708,7 @@ type youtubeRecovery struct {
 	tunnelCheckedAt time.Time
 	tunnelActive    func() bool
 	altMedia        func(context.Context, bool) youtubeCheck
-	routeName       string // как называется запасной путь в состоянии: "vpn" или "warp"
+	routeName       string
 	control         func(context.Context) bool
 	allowlist       func() bool
 	identity        func() string
@@ -957,6 +958,14 @@ func (a *youtubeRecovery) setFallback(enabled bool) {
 		a.onGateway = false
 	}
 	a.route(enabled)
+}
+
+func (a *youtubeRecovery) setGatewayMeasure(gateway tunnel.TunnelDialer) {
+	if gateway != nil {
+		a.gatewayMeasure = func(ctx context.Context, media string, short bool) []youtubeCheck {
+			return measureYouTubeReserve(ctx, gateway.DialContext, media, short)
+		}
+	}
 }
 
 func (a *youtubeRecovery) checkFallback(ctx context.Context, media string, short bool) []youtubeCheck {

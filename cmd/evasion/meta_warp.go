@@ -527,7 +527,6 @@ func (r *metaReserve) Dial(ctx context.Context, network, addr string) (net.Conn,
 				r.noteYouTube(host)
 				return conn, nil
 			}
-			return r.direct(ctx, network, addr)
 		}
 	}
 	if tn := r.routed(host); tn != nil {

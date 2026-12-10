@@ -31,6 +31,7 @@ func TestSiteReserveGatewayNeverChangesDirectDial(t *testing.T) {
 	r.allowYouTube([]string{"youtube.com"})
 	r.mu.Lock()
 	r.gateway = gateway
+	r.open = func(context.Context) (metaDialer, error) { return nil, errors.New("WARP unavailable") }
 	r.mu.Unlock()
 	dial := func(addr string, wantCalls int) {
 		t.Helper()
@@ -45,6 +46,34 @@ func TestSiteReserveGatewayNeverChangesDirectDial(t *testing.T) {
 	dial("www.youtube.com:443", 1)
 	r.SetYouTube(false)
 	dial("www.youtube.com:443", 1)
+}
+
+func TestSiteReserveFailedGatewayUsesExistingWARP(t *testing.T) {
+	tn := &fakeMetaTunnel{}
+	r, _ := newTestMeta(t, &fakePAC{}, tn)
+	r.allowYouTube([]string{"googlevideo.com"})
+	var gatewayDials, directDials int
+	r.mu.Lock()
+	r.tunnel = tn
+	r.gateway = gatewayTestDialer(func(context.Context, string, string) (net.Conn, error) {
+		gatewayDials++
+		return nil, errors.New("gateway cannot reach this destination")
+	})
+	r.direct = func(context.Context, string, string) (net.Conn, error) {
+		directDials++
+		return nil, errMetaDirect
+	}
+	r.mu.Unlock()
+	r.setYouTube(true, true)
+	const addr = "rr1---test.googlevideo.com:443"
+	conn, err := r.Dial(t.Context(), "tcp", addr)
+	if err != nil {
+		t.Fatalf("existing WARP should reach %s: %v", addr, err)
+	}
+	_ = conn.Close()
+	if gatewayDials != 1 || len(tn.dials) != 1 || tn.dials[0] != addr || directDials != 0 {
+		t.Fatalf("gateway dials=%d, WARP dials=%v, direct dials=%d", gatewayDials, tn.dials, directDials)
+	}
 }
 
 func TestGatewayPublishesWhileMetaWARPIsUnavailable(t *testing.T) {

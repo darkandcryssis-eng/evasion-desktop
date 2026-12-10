@@ -380,8 +380,16 @@ func runIntercept(opts interceptOptions) error {
 	// автоподбор уводит домены YouTube в тот же туннель, что Instagram.
 	var warpReserve *metaReserve
 	var youtubeWARPDomains []string
+	var gateway tunnel.TunnelDialer
 	if !cfg.Observe && domainSet.Matches("www.youtube.com", "www.youtube.com") && youtubetune.ValidateVideoGroup(cfg) == nil {
 		youtubeWARPDomains = youtubetune.Domains
+		if cfg.BYOGateway.Enabled {
+			var err error
+			gateway, err = tunnel.NewGatewayDialer(cfg.BYOGateway.Endpoint)
+			if err != nil {
+				logger.Warn("резерв BYO-Gateway недоступен, прямой обход не меняется", "err", err)
+			}
+		}
 	}
 	if !route.Tunnel {
 		reserve, stopReserve, err := startSiteReserve(ctx, defaultSiteReserveListen, defaultStateDir, metaReserveDomains(cfg.Groups, groupNames), youtubeWARPDomains, cfg.Observe, windowsPACSettings{}, logger)
@@ -391,16 +399,9 @@ func runIntercept(opts interceptOptions) error {
 			warpReserve = reserve
 			defer stopReserve()
 			if reserve != nil {
-				if cfg.BYOGateway.Enabled {
-					gateway, err := tunnel.NewGatewayDialer(cfg.BYOGateway.Endpoint)
-					if err != nil {
-						logger.Warn("резерв BYO-Gateway недоступен, прямой обход не меняется", "err", err)
-					} else {
-						reserve.mu.Lock()
-						reserve.gateway = gateway
-						reserve.mu.Unlock()
-					}
-				}
+				reserve.mu.Lock()
+				reserve.gateway = gateway
+				reserve.mu.Unlock()
 				logger.Info("резерв WARP для YouTube, Instagram и Threads поднят на своём прокси, независимо от Discord", "listen", defaultSiteReserveListen)
 			}
 		}
@@ -696,20 +697,12 @@ func runIntercept(opts interceptOptions) error {
 			// обход; VPN остаётся запасным путём.
 			physical := dnsshield.DialFunc(netbind.Dialer(route.Physical.Index))
 			youtube.dial = dnsshield.New(physical, dnsshield.DialReserve).Dial(physical)
-			yb, err := startYouTubeBypass(ctx, route, youtube, defaultYouTubeTunnelListen, defaultStateDir, logger)
+			yb, err := startYouTubeBypass(ctx, route, youtube, gateway, defaultYouTubeTunnelListen, defaultStateDir, logger)
 			if err != nil {
 				logger.Error("YouTube мимо VPN недоступен, он останется в VPN", "err", err)
 			} else {
 				youtubeListen = yb.Listen
-				monitor.tunnelMeasure = yb.Measure
-				monitor.route = func(enabled bool) {
-					yb.Router.SetTunnel(enabled)
-					if enabled {
-						logger.Warn("YouTube: прямой обход мимо VPN нестабилен, новые соединения идут через VPN")
-					} else {
-						logger.Info("YouTube: прямой обход восстановлен, новые соединения идут мимо VPN")
-					}
-				}
+				yb.bindRecovery(monitor, logger)
 				defer yb.Close()
 				logger.Info("YouTube идёт мимо VPN через физический адаптер, VPN — запасной путь", "listen", youtubeListen, "адаптер", route.Physical.Name)
 			}
@@ -718,11 +711,7 @@ func runIntercept(opts interceptOptions) error {
 			monitor.tunnelActive = warpReserve.YouTubePACActive
 			warpReserve.ObserveYouTube(youtube.NoteTunneledMedia)
 			monitor.tunnelMeasure = warpReserve.MeasureYouTube
-			if gateway := warpReserve.gateway; gateway != nil {
-				monitor.gatewayMeasure = func(ctx context.Context, media string, short bool) []youtubeCheck {
-					return measureYouTubeReserve(ctx, gateway.DialContext, media, short)
-				}
-			}
+			monitor.setGatewayMeasure(gateway)
 			monitor.route = func(enabled bool) {
 				warpReserve.setYouTube(enabled, monitor.onGateway)
 				monitor.routeName = "warp"
