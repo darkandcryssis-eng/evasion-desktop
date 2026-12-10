@@ -215,8 +215,11 @@ func TestOpenWithFallbackParallelVerifiesUDP(t *testing.T) {
 	echoVia(t, tn)
 	tn.Close()
 
-	// Два живых адреса в одной пачке: проигравший закрывается.
-	tn, err = OpenWithFallbackEndpoints(ctx, Options{Account: acc}, []string{srv.Addr, srv.Addr}, 5*time.Second, 2)
+	// Два живых адреса в одной пачке: проигравший закрывается. Оба клиента
+	// с одним ключом шлют рукопожатие разом, и пир может отбросить их как
+	// повтор (на Windows отметки времени грубые); WireGuard повторяет через
+	// 5 с, поэтому срок с запасом на повтор.
+	tn, err = OpenWithFallbackEndpoints(ctx, Options{Account: acc}, []string{srv.Addr, srv.Addr}, 15*time.Second, 2)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/warp"
@@ -86,8 +85,7 @@ func consumeWARPTeamToken(ctx context.Context, dir string, logger *slog.Logger) 
 			}
 			break
 		}
-		name := "team-" + strconv.FormatInt(time.Now().UnixNano(), 10) + ".json"
-		if err := saveWARPAccount(filepath.Join(dir, warpPoolDir, name), acc); err != nil {
+		if err := saveWARPAccount(newWARPPoolPath(dir, "team-"), acc); err != nil {
 			logger.Warn("Zero Trust: устройство не сохранено", "err", err)
 			break
 		}

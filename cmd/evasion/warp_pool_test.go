@@ -285,3 +285,21 @@ func TestStartWARPPoolFillRegistersThroughTunnelDialer(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+func TestNewWARPPoolPathNeverReusesName(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, warpPoolDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for range 20 {
+		p := newWARPPoolPath(dir, "team-")
+		if seen[p] {
+			t.Fatalf("имя %s выдано дважды", p)
+		}
+		seen[p] = true
+		if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

@@ -108,13 +108,26 @@ func fillWARPPool(ctx context.Context, dir string, register func(context.Context
 		if err != nil {
 			return added, err
 		}
-		name := strconv.FormatInt(time.Now().UnixNano(), 10) + ".json"
-		if err := saveWARPAccount(filepath.Join(dir, warpPoolDir, name), acc); err != nil {
+		if err := saveWARPAccount(newWARPPoolPath(dir, ""), acc); err != nil {
 			return added, err
 		}
 		added++
 	}
 	return added, nil
+}
+
+// newWARPPoolPath — свободное имя файла в запасе. Часы Windows идут шагами
+// около миллисекунды, и два устройства подряд получали одно имя: второе
+// затирало первое.
+func newWARPPoolPath(dir, prefix string) string {
+	base := filepath.Join(dir, warpPoolDir, prefix+strconv.FormatInt(time.Now().UnixNano(), 10))
+	path := base + ".json"
+	for i := 1; ; i++ {
+		if _, err := os.Lstat(path); err != nil {
+			return path
+		}
+		path = base + "-" + strconv.Itoa(i) + ".json"
+	}
 }
 
 // warpPoolFillDue — пора ли пополнять запас этой папки, и отметка о начале.
