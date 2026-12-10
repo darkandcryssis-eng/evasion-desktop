@@ -116,13 +116,13 @@ func (a *App) startup(ctx context.Context) {
 	if dir != "" {
 		var autoCtx context.Context
 		autoCtx, a.cancelAutoStart = context.WithCancel(ctx)
-		go a.confirmUpdateEngine(autoCtx, exe, dir, r)
+		go a.confirmUpdateEngine(ctx, autoCtx, exe, dir, r)
 		return
 	}
 	if resume {
 		var autoCtx context.Context
 		autoCtx, a.cancelAutoStart = context.WithCancel(ctx)
-		go a.resumeAfterUpdate(autoCtx, r)
+		go a.resumeAfterUpdate(autoCtx, autoCtx, r)
 		return
 	}
 	for _, arg := range os.Args[1:] {

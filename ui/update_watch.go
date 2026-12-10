@@ -218,12 +218,12 @@ func removeUpdateBackupLater(exe string, every, limit time.Duration) {
 	}
 }
 
-func (a *App) confirmUpdateEngine(ctx context.Context, exe, dir string, resume resumeState) {
+func (a *App) confirmUpdateEngine(ctx, engineCtx context.Context, exe, dir string, resume resumeState) {
 	verifyCtx, cancel := context.WithTimeout(ctx, updateVerificationTimeout)
 	defer cancel()
 	if a.runUpdateProbe(verifyCtx, dir) {
 		go removeUpdateBackupLater(exe, time.Second, 3*time.Minute)
-		a.resumeAfterUpdate(ctx, resume)
+		a.resumeAfterUpdate(ctx, engineCtx, resume)
 	}
 }
 
