@@ -256,7 +256,7 @@ func (r *metaReserve) setYouTube(enabled, gateway bool) {
 func (r *metaReserve) YouTubePACActive() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed || !r.youtubeOn || !r.youtubePublished || r.tunnel == nil {
+	if r.closed || !r.youtubeOn || !r.youtubePublished || (r.tunnel == nil && !r.youtubeGateway) {
 		return false
 	}
 	current, err := r.settings.Snapshot()
@@ -406,15 +406,19 @@ func (r *metaReserve) held() bool {
 // waitTunnel поднимает туннель и ждёт его готовности.
 func (r *metaReserve) waitTunnel() bool {
 	r.mu.Lock()
-	gatewayOnly := r.youtubeOn && r.youtubeGateway
+	gatewayReady := r.youtubeOn && r.youtubeGateway
+	needsWARP := false
 	for _, until := range r.until {
 		if r.now().Before(until) {
-			gatewayOnly = false
+			needsWARP = true
 			break
 		}
 	}
 	r.mu.Unlock()
-	if gatewayOnly {
+	if gatewayReady {
+		if needsWARP {
+			r.ensure()
+		}
 		return true
 	}
 	r.ensure()

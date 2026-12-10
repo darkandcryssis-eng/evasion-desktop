@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestYouTubeGatewayEligibility(t *testing.T) {
@@ -43,6 +45,28 @@ func TestSiteReserveGatewayNeverChangesDirectDial(t *testing.T) {
 	dial("www.youtube.com:443", 1)
 	r.SetYouTube(false)
 	dial("www.youtube.com:443", 1)
+}
+
+func TestGatewayPublishesWhileMetaWARPIsUnavailable(t *testing.T) {
+	pac := &fakePAC{}
+	r, now := newTestMeta(t, pac, &fakeMetaTunnel{})
+	r.allowYouTube([]string{"youtube.com"})
+	r.mu.Lock()
+	r.gateway = gatewayTestDialer(func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("unused")
+	})
+	r.until["instagram.com"] = now.Add(time.Hour)
+	r.open = func(context.Context) (metaDialer, error) { return nil, errors.New("WARP unavailable") }
+	r.mu.Unlock()
+
+	r.setYouTube(true, true)
+	waitMeta(t, r.YouTubePACActive)
+	if !strings.Contains(r.PAC(), `"youtube.com"`) {
+		t.Fatal("ready gateway was not included in the PAC")
+	}
+	if _, err := r.Dial(t.Context(), "tcp", "www.instagram.com:443"); !errors.Is(err, errMetaDirect) {
+		t.Fatalf("Meta must not use the gateway: %v", err)
+	}
 }
 
 type gatewayTestDialer func(context.Context, string, string) (net.Conn, error)
