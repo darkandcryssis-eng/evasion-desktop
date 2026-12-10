@@ -40,7 +40,8 @@ type cached struct {
 
 var Default = New(nil, DialReserve)
 
-// New tries direct DoH and DoT before encrypted DNS over an optional tunnel.
+// New tries direct DoH and DoT (first with the ClientHello split, then
+// plain) before encrypted DNS over an optional tunnel.
 // Both dialers receive only preconfigured resolver IP addresses.
 func New(direct, tunnel DialFunc) *Resolver {
 	if direct == nil {
@@ -51,7 +52,8 @@ func New(direct, tunnel DialFunc) *Resolver {
 		{"8.8.8.8", "dns.google"},
 	}
 	r := &Resolver{cache: make(map[dnsmessage.Question]cached)}
-	for _, dial := range []DialFunc{direct, tunnel} {
+	// Desynced direct dials first, then plain direct, then the tunnel.
+	for _, dial := range []DialFunc{SplitDial(direct), direct, tunnel} {
 		if dial == nil {
 			continue
 		}

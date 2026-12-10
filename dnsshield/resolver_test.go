@@ -29,6 +29,7 @@ func TestTransportOrderAndBootstrap(t *testing.T) {
 	}
 	want := []string{
 		"direct 1.1.1.1:443", "direct 8.8.8.8:443", "direct 1.1.1.1:853", "direct 8.8.8.8:853",
+		"direct 1.1.1.1:443", "direct 8.8.8.8:443", "direct 1.1.1.1:853", "direct 8.8.8.8:853",
 		"tunnel 1.1.1.1:443", "tunnel 8.8.8.8:443", "tunnel 1.1.1.1:853", "tunnel 8.8.8.8:853",
 	}
 	mu.Lock()
