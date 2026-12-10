@@ -165,6 +165,16 @@ func TestPassthroughForOtherServices(t *testing.T) {
 	if got := status("example.com:25"); got != http.StatusForbidden {
 		t.Fatalf("чужой порт пропущен: %d", got)
 	}
+	if got := status("1.1.1.1:853"); got != http.StatusForbidden {
+		t.Fatalf("DoT без ExtraPassthrough пропущен: %d", got)
+	}
+	server.ExtraPassthrough = func(address string) bool { return address == "1.1.1.1:853" }
+	if got := status("1.1.1.1:853"); got != http.StatusOK || through != "1.1.1.1:853" {
+		t.Fatalf("DoT резерва DNS: status=%d through=%q", got, through)
+	}
+	if got := status("example.com:853"); got != http.StatusForbidden {
+		t.Fatalf("чужой узел на 853 пропущен: %d", got)
+	}
 	if got := status("discord.com:443"); got != http.StatusOK || direct != "discord.com:443" {
 		t.Fatalf("узел Discord: status=%d direct=%q", got, direct)
 	}

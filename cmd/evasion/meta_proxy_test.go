@@ -42,3 +42,31 @@ func TestMetaProxyRunsWithoutDiscord(t *testing.T) {
 		}
 	}
 }
+
+// DoT резерва DNS (порт 853) доходит до DNS-набора резерва, а не
+// отсекается проверкой порта прокси.
+func TestSiteReserveAdmitsDoTBootstrap(t *testing.T) {
+	reserve, stop, err := startSiteReserve(t.Context(), "127.0.0.1:0", t.TempDir(), []string{"instagram.com"}, nil, false, &fakePAC{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	client := &http.Client{Timeout: 5 * time.Second}
+	status := func(target string) int {
+		req, _ := http.NewRequest(http.MethodConnect, "http://"+reserve.listen, nil)
+		req.Host = target
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	// Туннель не поднят: запрос дошёл до dialDNS и получил 502, а не 403.
+	if got := status("1.1.1.1:853"); got != http.StatusBadGateway {
+		t.Fatalf("DoT резерва DNS: status=%d, want 502", got)
+	}
+	if got := status("9.9.9.9:853"); got != http.StatusForbidden {
+		t.Fatalf("посторонний DoT пропущен: status=%d", got)
+	}
+}

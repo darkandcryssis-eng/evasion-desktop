@@ -71,7 +71,7 @@ func startSiteReserve(parent context.Context, listen, dir string, metaDomains, y
 		}
 		return reserve.Dial(ctx, network, addr)
 	}
-	server := &discordproxy.Server{Dial: dial, Passthrough: dial, PAC: reserve.PAC, Logger: logger}
+	server := &discordproxy.Server{Dial: dial, Passthrough: dial, ExtraPassthrough: dnsshield.IsReserveTarget, PAC: reserve.PAC, Logger: logger}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
