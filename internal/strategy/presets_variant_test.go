@@ -91,6 +91,7 @@ func TestLoadFakePresetFile(t *testing.T) {
 	path := filepath.Join(dir, "fake-payloads.json")
 	_ = os.WriteFile(path, []byte(`{"payloads":[
 		{"name":"user_example","sni":"www.example.com"},
+		{"name":"user_long_sni","sni":"`+string(bytes.Repeat([]byte("a"), 63))+`.example.com"},
 		{"name":"user_raw","hex":"16030100020102"},
 		{"name":"tls_clienthello_google","sni":"x.example"},
 		{"name":"user_both","sni":"a.example","hex":"00"},
@@ -99,7 +100,7 @@ func TestLoadFakePresetFile(t *testing.T) {
 		{"name":"user_long","hex":"`+string(bytes.Repeat([]byte("00"), 5000))+`"}
 	]}`), 0o644)
 	n, skipped, err := LoadFakePresetFile(path)
-	if err != nil || n != 2 || len(skipped) != 5 {
+	if err != nil || n != 3 || len(skipped) != 5 {
 		t.Fatalf("загружено %d, пропущено %v, err %v", n, skipped, err)
 	}
 	b, ok := FakePreset("user_example")
@@ -109,8 +110,12 @@ func TestLoadFakePresetFile(t *testing.T) {
 	if raw, _ := FakePreset("user_raw"); !bytes.Equal(raw, []byte{0x16, 0x03, 0x01, 0x00, 0x02, 0x01, 0x02}) {
 		t.Fatal("hex-пресет искажён")
 	}
-	for _, name := range []string{"user_example", "user_raw"} {
+	for _, name := range []string{"user_example", "user_long_sni", "user_raw"} {
 		want, _ := FakePreset(name)
+		tcp, ok := FakePresetBounded(name, MaxTCPFakePayload, NewFakePresetChoice(), true)
+		if !ok || !bytes.Equal(tcp, want) {
+			t.Fatalf("%s: loaded preset does not fit the TCP budget unchanged (size %d, budget %d)", name, len(want), MaxTCPFakePayload)
+		}
 		got, ok := FakePresetBounded(name, len(want), NewFakePresetChoice(), true)
 		if !ok || !bytes.Equal(got, want) {
 			t.Fatalf("%s: loaded preset changed", name)

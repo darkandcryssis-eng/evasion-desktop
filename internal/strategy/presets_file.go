@@ -103,6 +103,7 @@ func fakeFromEntry(e fakeFileEntry, limit int) ([]byte, string) {
 		if !fakeHostOK(e.SNI) {
 			return nil, "недопустимое имя узла"
 		}
+		limit = min(limit, MaxTCPFakePayload)
 		b, ok := tlsfake.FreshClientHello(strings.ToLower(e.SNI), limit, false)
 		if !ok {
 			return nil, fmt.Sprintf("длиннее %d байт", limit)
