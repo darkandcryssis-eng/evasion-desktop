@@ -137,6 +137,12 @@ func TestParseAndValidateRejectsScriptsAndMalformedData(t *testing.T) {
 			}
 		})
 	}
+
+	// Valid engine action kinds (including tcp_overlap) must be accepted.
+	validOverlap := `{"schema_version":1,"version":2,"issued_at":"` + base + `","ttl_seconds":3600,"starter_strategies":[{"name":"cover-overlap","strategy":{"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"tcp_overlap","params":{"preset":"tls_cover_568_vk","offset":1}}}]}}]}`
+	if _, err := ParseAndValidate([]byte(validOverlap)); err != nil {
+		t.Fatalf("valid tcp_overlap strategy rejected: %v", err)
+	}
 }
 
 func TestStoreLifecycleTTLOfflineLKGAndRollback(t *testing.T) {

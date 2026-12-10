@@ -345,6 +345,10 @@ type starterRuleEnvelope struct {
 
 type starterTrigger struct {
 	Match string `json:"match"`
+	N     int    `json:"n,omitempty"`
+	Field string `json:"field,omitempty"`
+	Op    string `json:"op,omitempty"`
+	Value any    `json:"value,omitempty"`
 }
 
 type starterActionEnvelope struct {
@@ -355,23 +359,21 @@ type starterActionEnvelope struct {
 }
 
 var allowedTriggerMatches = map[string]bool{
-	"client_hello":   true,
-	"http_request":   true,
-	"quic_initial":   true,
-	"udp_first":      true,
-	"tcp_syn":        true,
-	"server_hello":   true,
-	"any":            true,
+	"always":       true,
+	"client_hello": true,
+	"nth_packet":   true,
+	"field":        true,
 }
 
 var allowedActionKinds = map[string]bool{
-	"send":      true,
-	"drop":      true,
-	"delay":     true,
-	"duplicate": true,
-	"fragment":  true,
-	"tamper":    true,
-	"split":     true,
+	"send":        true,
+	"drop":        true,
+	"duplicate":   true,
+	"tamper":      true,
+	"fragment":    true,
+	"tcp_overlap": true,
+	"md5sig":      true,
+	"ipv6_ext":    true,
 }
 
 func validateStarterAction(a *starterActionEnvelope, depth int) error {
