@@ -123,9 +123,11 @@ func warpScanEndpoints(savedEndpoint string, hosts []string, ports []int, deprio
 		for _, host := range hosts {
 			add(net.JoinHostPort(host, strconv.Itoa(port)))
 		}
-		if i < 2 {
-			for _, ip := range warpScannedIPs(byte(2 + (int(warpScanOffset)-2+i*127)%253)) {
-				add(netip.AddrPortFrom(ip, uint16(port)).String())
+		if i == min(3, len(ports)-1) {
+			for j, samplePort := range ports[:min(2, len(ports))] {
+				for _, ip := range warpScannedIPs(byte(2 + (int(warpScanOffset)-2+j*127)%253)) {
+					add(netip.AddrPortFrom(ip, uint16(samplePort)).String())
+				}
 			}
 		}
 	}

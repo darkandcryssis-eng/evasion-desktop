@@ -2,8 +2,20 @@ package main
 
 import (
 	"net/netip"
+	"slices"
 	"testing"
 )
+
+func TestTelegramWARPFirstAttemptReachesPort4500(t *testing.T) {
+	const saved = "162.159.192.1:2408"
+	endpoints := telegramWARPDiscoveryEndpoints(saved, nil, false)
+	// Allow one try for the saved endpoint and one to reconnect after discovery.
+	batches := int((telegramCallWARPFirstAttempt-warpDiscoverySettle)/telegramCallWARPPortWait) - 1
+	window := endpoints[1 : 1+min(len(endpoints)-1, batches*telegramCallWARPBatch)]
+	if !slices.Contains(window, "188.114.99.1:4500") {
+		t.Fatalf("port 4500 falls outside the first attempt: %v", window)
+	}
+}
 
 func TestWARPScanIncludesSampledIPv4AndIPv6(t *testing.T) {
 	const saved = "162.159.192.88:2408"
