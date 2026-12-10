@@ -42,6 +42,23 @@ func TestMobileAllowlistRequiresDomesticAccessAndAllExternalFailures(t *testing.
 	}
 }
 
+func TestMobileAllowlistDoesNotTreatResolverErrorsAsBlocking(t *testing.T) {
+	for _, failure := range []error{
+		&net.DNSError{IsNotFound: true},
+		&net.DNSError{IsTimeout: true},
+	} {
+		got := detectMobileAllowlist(t.Context(), func(ctx context.Context, target string) networkReachability {
+			if target == domesticChecks[0] || target == domesticChecks[1] {
+				return reachOK
+			}
+			return allowlistRequestFailure(ctx, &url.Error{Op: "Get", URL: target, Err: failure})
+		})
+		if got {
+			t.Errorf("resolver failure %v was reported as an allowlist", failure)
+		}
+	}
+}
+
 func TestYouTubeInconclusiveAndAllowlistDoNotCycle(t *testing.T) {
 	a, _ := recoveryFixture(t)
 	blocked := true

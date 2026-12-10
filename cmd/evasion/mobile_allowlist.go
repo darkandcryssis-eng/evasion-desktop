@@ -64,10 +64,7 @@ func checkAllowlistEndpoint(ctx context.Context, target string, watch probeWatch
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		if _, cert := errors.AsType[*tls.CertificateVerificationError](err); cert || ctx.Err() != nil {
-			return reachUnknown
-		}
-		return reachFailed
+		return allowlistRequestFailure(ctx, err)
 	}
 	resp.Body.Close()
 	switch resp.StatusCode {
@@ -79,6 +76,15 @@ func checkAllowlistEndpoint(ctx context.Context, target string, watch probeWatch
 		}
 		return reachUnknown
 	}
+}
+
+func allowlistRequestFailure(ctx context.Context, err error) networkReachability {
+	_, dns := errors.AsType[*net.DNSError](err)
+	_, cert := errors.AsType[*tls.CertificateVerificationError](err)
+	if dns || cert || ctx.Err() != nil {
+		return reachUnknown
+	}
+	return reachFailed
 }
 
 type mobileAllowlist struct {
