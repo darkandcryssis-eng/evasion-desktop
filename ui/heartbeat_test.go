@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -31,6 +34,9 @@ func TestHeartbeatLoop(t *testing.T) {
 	r := newAutoReporter(dir, srv.URL+"/v1/report?report-only=1")
 	r.client = srv.Client()
 	r.link.Token = "report-account-token"
+	if err := r.setEnabled(true); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
@@ -68,5 +74,33 @@ func TestHeartbeatLoop(t *testing.T) {
 	if first.method != http.MethodPost || first.path != "/v1/heartbeat" || first.query != "" || first.signature != "" || first.authorization != "" ||
 		len(first.body) != 3 || first.body["version"] != reportVersion(appVersion) || first.body["os"] != runtime.GOOS {
 		t.Fatalf("unexpected heartbeat: %+v", first)
+	}
+}
+
+func TestHeartbeatRequiresCurrentConsent(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	r := newAutoReporter(dir, srv.URL+"/v1/report")
+	var id string
+	send := func() { r.sendHeartbeat(t.Context(), srv.Client(), srv.URL+"/v1/heartbeat", &id) }
+	send()
+	if _, err := os.Stat(filepath.Join(dir, "heartbeat-id")); !os.IsNotExist(err) {
+		t.Fatalf("heartbeat ID created without consent: %v", err)
+	}
+	if err := r.setEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	send()
+	if err := r.setEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+	send()
+	if hits.Load() != 1 || id == "" {
+		t.Fatalf("after opt-in then revocation: %d requests, ID present = %t", hits.Load(), id != "")
 	}
 }

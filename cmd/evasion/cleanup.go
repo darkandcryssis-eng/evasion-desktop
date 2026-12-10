@@ -76,7 +76,7 @@ func cleanupCommand(ctx context.Context, args []string) error {
 	// его при выходе, а после аварийного завершения он остаётся в Windows.
 	if !*dryRun {
 		if live, _ := enginelock.ListLive(filepath.Join(defaultStateDir, "engine.lock"), nil); len(live) == 0 {
-			clearStaleSitePAC(windowsPACSettings{}, defaultDiscordTunnelListen)
+			clearSiteReservePAC(windowsPACSettings{})
 		}
 	}
 	if *pacOnly {

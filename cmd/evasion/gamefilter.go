@@ -246,8 +246,11 @@ func runGamesOnly(ctx context.Context, o gamefilter.Options, adaptive bool, logg
 		}
 		g.save()
 		if !announced {
-			if jsonOut {
-				_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"filter": "selected game sockets · independent", "quic_mode": "off"})
+			const filter = "selected game sockets · independent"
+			if engineIPCEnabled() {
+				_ = sendEngineMessage(os.Stdout, engineStarted, &interceptInfo{Filter: filter, QUICMode: "off"})
+			} else if jsonOut {
+				_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"filter": filter, "quic_mode": "off"})
 			}
 			announced = true
 		}

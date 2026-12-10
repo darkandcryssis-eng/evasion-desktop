@@ -13,12 +13,12 @@ import (
 )
 
 const (
-	updateWatchFlag      = "--update-watch"
-	updateReadyFlag      = "--update-ready="
-	updateRolledBackFlag = "--update-rolled-back"
-	updateDirPrefix      = ".evasion-update-"
-	updateVerifiedSuffix = ".verified"
-	updateWindowTimeout  = 60 * time.Second
+	updateWatchFlag           = "--update-watch"
+	updateReadyFlag           = "--update-ready="
+	updateRolledBackFlag      = "--update-rolled-back"
+	updateDirPrefix           = ".evasion-update-"
+	updateVerifiedSuffix      = ".verified"
+	updateVerificationTimeout = 60 * time.Second
 )
 
 var errUpdateUnconfirmed = errors.New("не удалось подтвердить запуск новой версии; предыдущая копия сохранена")
@@ -81,8 +81,8 @@ func waitForUpdateWindow(ctx context.Context, dir string, exited <-chan error) e
 				}
 				return err
 			}
-			// Wails exits successfully when it forwards to an existing window.
-			// That window can acknowledge readiness on behalf of this launch.
+			// Wails can exit successfully if it forwarded to an existing window.
+			// Only the candidate's own engine may acknowledge readiness.
 			exited = nil
 		case <-ticker.C:
 		}
@@ -101,7 +101,7 @@ func verifyUpdatedCopy(exe, dir string, args []string) error {
 		close(finished)
 		exited <- exitErr
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), updateWindowTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), updateVerificationTimeout)
 	defer cancel()
 	err := waitForUpdateWindow(ctx, dir, exited)
 	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
@@ -113,7 +113,7 @@ func verifyUpdatedCopy(exe, dir string, args []string) error {
 			return errUpdateUnconfirmed
 		}
 	default:
-		if killErr := cmd.Process.Kill(); killErr != nil {
+		if killErr := cmd.Process.Kill(); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
 			return errors.Join(errUpdateUnconfirmed, killErr)
 		}
 		<-finished
@@ -214,27 +214,60 @@ func removeUpdateBackupLater(exe string, every, limit time.Duration) {
 	}
 }
 
-func (a *App) ConfirmUpdateWindowReady() {
-	a.readyOnce.Do(func() { close(a.windowReady) })
-	a.confirmUpdateArgs(os.Args[1:])
+func (a *App) confirmUpdateEngine(ctx context.Context, exe, dir string, resume resumeState) {
+	verifyCtx, cancel := context.WithTimeout(ctx, updateVerificationTimeout)
+	defer cancel()
+	opts := resume.Options
+	if !resume.Engine {
+		a.settingsMu.Lock()
+		s, err := readLaunchSettings(launchSettingsPath())
+		a.settingsMu.Unlock()
+		if err != nil {
+			return
+		}
+		opts = s.Options
+	}
+	a.lifecycle.Lock()
+	if verifyCtx.Err() != nil {
+		a.lifecycle.Unlock()
+		return
+	}
+	err := a.startEngineLocked(opts, true)
+	a.updateProbe = err == nil && !resume.Engine
+	a.lifecycle.Unlock()
+	if err == nil && a.waitForUpdateEngine(verifyCtx, dir) {
+		go removeUpdateBackupLater(exe, time.Second, 3*time.Minute)
+		resume.Engine = false
+		a.resumeAfterUpdate(ctx, resume)
+	}
 }
 
-func (a *App) confirmUpdateArgs(args []string) {
-	exe, err := currentExecutable()
-	if err != nil {
-		return
-	}
-	dir := updateReadyDir(exe, args, appVersion)
-	if dir == "" {
-		return
-	}
-	timer := time.NewTimer(updateWindowTimeout)
-	defer timer.Stop()
-	select {
-	case <-a.windowReady:
-		if signalUpdateReady(dir) == nil {
-			go removeUpdateBackupLater(exe, time.Second, 3*time.Minute)
+func (a *App) waitForUpdateEngine(ctx context.Context, dir string) bool {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		a.lifecycle.Lock()
+		ready := !a.shuttingDown && a.engine.isVerifiedReady()
+		if ready || (a.updateProbe && !a.engine.active()) {
+			if a.updateProbe {
+				ready = a.engine.stop() == nil && ready
+				a.updateProbe = false
+			}
+			confirmed := ready && ctx.Err() == nil && signalUpdateReady(dir) == nil
+			a.lifecycle.Unlock()
+			return confirmed
 		}
-	case <-timer.C:
+		a.lifecycle.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
 	}
+	a.lifecycle.Lock()
+	if a.updateProbe {
+		_ = a.engine.stop()
+		a.updateProbe = false
+	}
+	a.lifecycle.Unlock()
+	return false
 }

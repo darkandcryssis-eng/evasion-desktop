@@ -353,7 +353,7 @@ func runIntercept(opts interceptOptions) error {
 	if !route.Tunnel && runtime.GOOS == "windows" {
 		go watchProxyVPN(ctx, currentProxyVPN, vpnWatchInterval, func(v proxyVPN) { logProxyVPN(logger, v, route.Default.Name) })
 	}
-	if clearStaleSitePAC(windowsPACSettings{}, defaultDiscordTunnelListen) {
+	if clearSiteReservePAC(windowsPACSettings{}) {
 		logger.Info("резерв сайтов: снят сценарий прокси, оставшийся от прошлого запуска")
 	}
 	if opts.discordOff {
@@ -379,11 +379,17 @@ func runIntercept(opts interceptOptions) error {
 	if !cfg.Observe && domainSet.Matches("www.youtube.com", "www.youtube.com") && youtubetune.ValidateVideoGroup(cfg) == nil {
 		youtubeWARPDomains = youtubetune.Domains
 	}
-	if !opts.discordOff && !route.Tunnel && discordListen == "" {
-		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, metaReserveDomains(cfg.Groups, groupNames), youtubeWARPDomains, logger)
-		if err == nil {
-			warpReserve = dp.Meta
+	if !route.Tunnel {
+		reserve, stopReserve, err := startSiteReserve(ctx, defaultSiteReserveListen, defaultStateDir, metaReserveDomains(cfg.Groups, groupNames), youtubeWARPDomains, windowsPACSettings{}, logger)
+		if err != nil {
+			logger.Warn("резерв сайтов не поднят", "err", err)
+		} else {
+			warpReserve = reserve
+			defer stopReserve()
 		}
+	}
+	if !opts.discordOff && !route.Tunnel && discordListen == "" {
+		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, logger)
 		if err != nil {
 			logger.Warn("локальный прокси Discord не поднят, клиент идёт без него", "err", err)
 		} else {
@@ -736,7 +742,7 @@ func runIntercept(opts interceptOptions) error {
 		// Общей стратегии нет и переопределений нет — применять нечего.
 		info.StrategyApplies = false
 	}
-	emitInterceptInfo(os.Stdout, info, jsonOut)
+	announceInterception(ctx, info, jsonOut, cfg.ControlTargets)
 
 	// Serve блокирует до отмены контекста. Отмена — штатное завершение, а не
 	// ошибка, поэтому её наверх не отдаём.
@@ -1148,7 +1154,7 @@ func runInterceptAuto(ctx context.Context, cfg *config.Config, domainSet *config
 		DiscordProxyForce:     discordForce,
 		TelegramBypassProfile: tgProfile,
 	}
-	emitInterceptInfo(os.Stdout, info, jsonOut)
+	announceInterception(ctx, info, jsonOut, cfg.ControlTargets)
 
 	// Продуктовый цикл блокирует до отмены контекста. Отмена — штатное
 	// завершение, а не ошибка.

@@ -27,7 +27,7 @@ import (
 // а не импортируется: его пакеты лежат в internal/ корневого модуля, горячий
 // путь проверен в поле именно в виде CLI, а падение движка не роняет окно.
 // Управление — через stdin (--stop-on-stdin-eof), наблюдение — через stdout
-// (строка запуска) и stderr (slog JSON), плюс файлы state\.
+// (версионированные сообщения) и stderr (slog JSON), плюс файлы state\.
 type App struct {
 	browserMusic    browserMusic
 	gameMu          sync.Mutex
@@ -42,6 +42,7 @@ type App struct {
 	cancelAutoStart context.CancelFunc
 	stopHeartbeat   context.CancelFunc
 	shuttingDown    bool
+	updateProbe     bool
 	ctx             context.Context
 	engine          *engineManager
 	games           *engineManager
@@ -57,8 +58,6 @@ type App struct {
 	conflicts       conflictReport
 	gameArmed       atomic.Bool
 	updates         *updater
-	readyOnce       sync.Once
-	windowReady     chan struct{}
 	reports         *autoReporter
 	ymusic          ymusicModule
 	presence        *discordPresence
@@ -70,7 +69,7 @@ type App struct {
 }
 
 func NewApp() *App {
-	return &App{engine: newEngineManager(), games: newEngineManager(), tray: newTrayControl(), updates: newUpdater(), windowReady: make(chan struct{})}
+	return &App{engine: newEngineManager(), games: newEngineManager(), tray: newTrayControl(), updates: newUpdater()}
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -106,7 +105,16 @@ func (a *App) startup(ctx context.Context) {
 	a.startAutoReports(ctx)
 	go a.restoreYandexMusic()
 	go a.browserMusic.start()
-	if r, ok := parseResume(os.Args[1:]); ok {
+	r, resume := parseResume(os.Args[1:])
+	if exe, err := currentExecutable(); err == nil {
+		if dir := updateReadyDir(exe, os.Args[1:], appVersion); dir != "" {
+			var autoCtx context.Context
+			autoCtx, a.cancelAutoStart = context.WithCancel(ctx)
+			go a.confirmUpdateEngine(autoCtx, exe, dir, r)
+			return
+		}
+	}
+	if resume {
 		var autoCtx context.Context
 		autoCtx, a.cancelAutoStart = context.WithCancel(ctx)
 		go a.resumeAfterUpdate(autoCtx, r)
@@ -155,9 +163,8 @@ func (a *App) shutdown(context.Context) {
 
 // onSecondInstance — вторая копия оболочки завершается, а эта поднимает своё
 // окно из трея/свёрнутого состояния на передний план (см. SingleInstanceLock).
-func (a *App) onSecondInstance(data options.SecondInstanceData) {
+func (a *App) onSecondInstance(options.SecondInstanceData) {
 	a.showWindow()
-	go a.confirmUpdateArgs(data.Args)
 }
 
 // MinimiseToTray прячет окно в системный трей (значок остаётся; вернуть —
@@ -234,6 +241,9 @@ func (a *App) startEngine(opts StartOptions) error {
 func (a *App) startEngineLocked(opts StartOptions, suppressDiscordRestart bool) error {
 	if a.shuttingDown {
 		return errors.New("приложение закрывается")
+	}
+	if a.updateProbe {
+		return errors.New("идёт проверка движка после обновления")
 	}
 	a.tuner.mu.Lock()
 	tuning := a.tuner.busy

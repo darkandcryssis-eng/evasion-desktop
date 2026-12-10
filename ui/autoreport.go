@@ -96,17 +96,18 @@ type ErrorReportsState struct {
 }
 
 type autoReporter struct {
-	mu       sync.Mutex
-	sendMu   sync.Mutex
-	linkMu   sync.Mutex
-	dir      string // <data>/reports: settings.json и очередь outbox/
-	endpoint string
-	client   *http.Client
-	now      func() time.Time
-	settings autoReportSettings
-	link     reportTelegramLink
-	claim    string
-	wake     chan struct{}
+	mu              sync.Mutex
+	sendMu          sync.Mutex
+	linkMu          sync.Mutex
+	dir             string // <data>/reports: settings.json и очередь outbox/
+	endpoint        string
+	client          *http.Client
+	now             func() time.Time
+	settings        autoReportSettings
+	link            reportTelegramLink
+	claim           string
+	wake            chan struct{}
+	heartbeatCancel context.CancelFunc
 }
 
 func validReportEndpoint(raw string) bool {
@@ -155,6 +156,9 @@ func (r *autoReporter) state() ErrorReportsState {
 func (r *autoReporter) setEnabled(on bool) error {
 	r.mu.Lock()
 	r.settings.Enabled, r.settings.Asked = on, true
+	if !on && r.heartbeatCancel != nil {
+		r.heartbeatCancel()
+	}
 	err := r.saveLocked()
 	r.mu.Unlock()
 	if !on {
