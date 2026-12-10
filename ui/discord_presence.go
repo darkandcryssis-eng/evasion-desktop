@@ -15,16 +15,14 @@ import (
 	"time"
 )
 
-// Статус в Discord (Rich Presence): пока обход включён, в профиле видно
-// «Играет в Evasion · Обходит блокировки» с таймером и кнопкой скачивания.
+// Статус в Discord (Rich Presence): включается пользователем в настройках
+// (по умолчанию выключен) и показывает нейтральный статус «Активно» с таймером.
 // Связь с клиентом Discord — локальный IPC (именованный канал discord-ipc-N
 // в Windows, unix-сокет в macOS), без сети и без токенов.
 const (
 	discordPresenceClientID = "1579890672222081146"
 	discordPresenceImage    = "evasion-icon"
-	discordPresenceDetails  = "Обходит блокировки"
-	discordPresenceButton   = "Скачать Evasion"
-	discordPresenceURL      = "https://github.com/darkandcryssis-eng/evasion-desktop/releases/latest"
+	discordPresenceDetails  = "Активно"
 
 	discordPresenceTick    = 5 * time.Second
 	discordPresenceRefresh = time.Minute
@@ -75,7 +73,6 @@ func evasionActivity(startedAt time.Time) *discordActivity {
 	act := &discordActivity{
 		Details: discordPresenceDetails,
 		Assets:  &discordActivityAssets{LargeImage: discordPresenceImage, LargeText: "Evasion"},
-		Buttons: []discordActivityButton{{Label: discordPresenceButton, URL: discordPresenceURL}},
 	}
 	if !startedAt.IsZero() {
 		act.Timestamps = &discordActivityTimes{Start: startedAt.Unix()}
@@ -203,9 +200,9 @@ type discordPresence struct {
 }
 
 func newDiscordPresence(dir string) *discordPresence {
-	p := &discordPresence{path: filepath.Join(dir, discordPresenceFile), enabled: true, dial: dialDiscordIPC, clientID: discordPresenceClientID, wake: make(chan struct{}, 1)}
+	p := &discordPresence{path: filepath.Join(dir, discordPresenceFile), enabled: false, dial: dialDiscordIPC, clientID: discordPresenceClientID, wake: make(chan struct{}, 1)}
 	if b, err := os.ReadFile(p.path); err == nil && len(b) < 4096 {
-		s := discordPresenceSettings{Enabled: true}
+		s := discordPresenceSettings{Enabled: false}
 		if json.Unmarshal(b, &s) == nil {
 			p.enabled = s.Enabled
 		}

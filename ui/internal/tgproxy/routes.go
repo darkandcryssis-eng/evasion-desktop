@@ -11,9 +11,11 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
+	utls "github.com/refraction-networking/utls"
 )
 
 var dcIPs = map[int]string{1: "149.154.175.50", 2: "149.154.167.51", 3: "149.154.175.100", 4: "149.154.167.91", 5: "149.154.171.5", 203: "91.105.192.100"}
@@ -107,7 +109,7 @@ func communityRoute(dc int, media bool, domain string, plain bool) route {
 }
 
 func communityRoutes(dc int, media bool, domain string) []route {
-	return []route{plainRelayRoute(dc, media, domain), relayRoute(dc, media, domain)}
+	return []route{relayRoute(dc, media, domain), plainRelayRoute(dc, media, domain)}
 }
 
 func tcpRoute(dc int, media bool) route {
@@ -340,50 +342,12 @@ func (r *router) connectWithSlots(ctx context.Context, dc int, media bool, avoid
 		}
 		sortRelays(secureRelays)
 		sortRelays(plainRelays)
-		// Prefer plain ws:// community relays first (matching pre-v0.1.25 behavior),
-		// because on Russian ISPs unverified wss:// community domains often blackhole
-		// TLS ClientHellos and starve the dial queue. Official Telegram WSS/fronting
-		// routes are always included separately via routesFor().
+		// Prefer encrypted wss:// community relays first; keep plain ws:// as
+		// a secondary fallback so ISP TLS blackholing still recovers quickly.
 		var picked []route
-		for _, candidate := range secureRelays {
-			if len(picked) >= 2 {
-				break
-			}
-			if now.Before(r.health[candidate.id].retryAt) || routeRank(r.health[candidate.id]) == 0 {
-				continue
-			}
-			picked = append(picked, candidate)
-		}
-		for _, candidate := range plainRelays {
-			if len(picked) >= 6 {
-				break
-			}
-			if now.Before(r.health[candidate.id].retryAt) {
-				continue
-			}
-			picked = append(picked, candidate)
-		}
-		for _, candidate := range secureRelays {
-			if len(picked) >= 8 {
-				break
-			}
-			if now.Before(r.health[candidate.id].retryAt) {
-				continue
-			}
-			dup := false
-			for _, p := range picked {
-				if p.id == candidate.id {
-					dup = true
-					break
-				}
-			}
-			if !dup {
-				picked = append(picked, candidate)
-			}
-		}
-		if len(picked) < 8 {
-			for _, candidate := range plainRelays {
-				if len(picked) >= 8 {
+		appendUnique := func(list []route, limit int) {
+			for _, candidate := range list {
+				if len(picked) >= limit {
 					break
 				}
 				if now.Before(r.health[candidate.id].retryAt) {
@@ -401,6 +365,9 @@ func (r *router) connectWithSlots(ctx context.Context, dc int, media bool, avoid
 				}
 			}
 		}
+		appendUnique(secureRelays, 4)
+		appendUnique(plainRelays, 8)
+		appendUnique(secureRelays, 8)
 		candidates = append(candidates, picked...)
 	}
 	candidates = append(candidates, tcpRoute(dc, media))
@@ -449,14 +416,18 @@ func (r *router) connectWithSlots(ctx context.Context, dc int, media bool, avoid
 		}
 		if candidate.community {
 			if candidate.plain {
-				base := 75 * time.Millisecond
+				base := 250 * time.Millisecond
 				if preferTLS {
-					base = 150 * time.Millisecond
+					base = 275 * time.Millisecond
 				}
-				delay = base + time.Duration(plainOrder)*50*time.Millisecond
+				delay = base + time.Duration(plainOrder)*75*time.Millisecond
 				plainOrder++
 			} else {
-				delay = 500*time.Millisecond + time.Duration(secureOrder)*75*time.Millisecond
+				if secureOrder < 2 {
+					delay = 100*time.Millisecond + time.Duration(secureOrder)*100*time.Millisecond
+				} else {
+					delay = 400*time.Millisecond + time.Duration(secureOrder-2)*100*time.Millisecond
+				}
 				secureOrder++
 			}
 		}
@@ -475,7 +446,7 @@ func (r *router) connectWithSlots(ctx context.Context, dc int, media bool, avoid
 			r.mu.Unlock()
 			if routeRank(h) > 0 && (h.success || !preferTLS || candidate.isEncryptedWSS()) {
 				delay = time.Duration(i) * 75 * time.Millisecond
-			} else if preferTLS {
+			} else if preferTLS && !(candidate.community && candidate.plain) {
 				delay = max(delay, time.Duration(i)*75*time.Millisecond)
 			}
 			timer := time.NewTimer(delay)
@@ -545,6 +516,114 @@ func tuneSocket(c net.Conn) {
 	}
 }
 
+var frontingSNIs = []string{
+	"sprinthost.ru",
+	"timeweb.ru",
+	"reg.ru",
+	"selectel.ru",
+	"beget.com",
+	"vk.com",
+	"ya.ru",
+	"ozon.ru",
+}
+
+var frontingSNICounter atomic.Uint64
+
+func nextFrontingSNI() string {
+	idx := frontingSNICounter.Add(1) - 1
+	return frontingSNIs[idx%uint64(len(frontingSNIs))]
+}
+
+const browserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+
+func hostWithoutPort(host string) string {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		return h
+	}
+	return host
+}
+
+func browserWSHeaders(candidate route) http.Header {
+	headers := http.Header{}
+	host := strings.ToLower(hostWithoutPort(candidate.host))
+	origin := "https://web.telegram.org"
+	if !candidate.community && !strings.HasSuffix(host, ".telegram.org") && host != "telegram.org" {
+		if candidate.plain {
+			origin = "http://" + candidate.host
+		} else {
+			origin = "https://" + candidate.host
+		}
+	}
+	headers.Set("Origin", origin)
+	headers.Set("User-Agent", browserUserAgent)
+	headers.Set("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7")
+	headers.Set("Cache-Control", "no-cache")
+	headers.Set("Pragma", "no-cache")
+	return headers
+}
+
+func verifyFrontingCertificates(certs []*x509.Certificate, expectedHost string, roots *x509.CertPool) error {
+	if len(certs) == 0 {
+		return errors.New("fronting: empty certificate chain")
+	}
+	if expectedHost == "" {
+		return errors.New("fronting: empty expected host")
+	}
+	intermediates := x509.NewCertPool()
+	for _, cert := range certs[1:] {
+		intermediates.AddCert(cert)
+	}
+	_, err := certs[0].Verify(x509.VerifyOptions{
+		DNSName:       expectedHost,
+		Roots:         roots,
+		Intermediates: intermediates,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	})
+	return err
+}
+
+func dialUTLS(ctx context.Context, rawConn net.Conn, serverName string, candidate route, baseConfig *tls.Config) (net.Conn, error) {
+	var roots *x509.CertPool
+	var minVersion uint16 = tls.VersionTLS12
+	if baseConfig != nil {
+		roots = baseConfig.RootCAs
+		if baseConfig.MinVersion != 0 {
+			minVersion = baseConfig.MinVersion
+		}
+	}
+	uConfig := &utls.Config{
+		ServerName: hostWithoutPort(serverName),
+		RootCAs:    roots,
+		MinVersion: minVersion,
+	}
+	if candidate.fronting {
+		// SNI belongs to the masking host, while the peer certificate chain
+		// must still match Telegram's expected DNSName.
+		uConfig.InsecureSkipVerify = true
+		expectedHost := hostWithoutPort(candidate.host)
+		uConfig.VerifyConnection = func(state utls.ConnectionState) error {
+			return verifyFrontingCertificates(state.PeerCertificates, expectedHost, roots)
+		}
+	}
+	spec, err := utls.UTLSIdToSpec(utls.HelloChrome_Auto)
+	if err != nil {
+		return nil, err
+	}
+	for _, ext := range spec.Extensions {
+		if alpn, ok := ext.(*utls.ALPNExtension); ok {
+			alpn.AlpnProtocols = []string{"http/1.1"}
+		}
+	}
+	uConn := utls.UClient(rawConn, uConfig, utls.HelloCustom)
+	if err := uConn.ApplyPreset(&spec); err != nil {
+		return nil, err
+	}
+	if err := uConn.HandshakeContext(ctx); err != nil {
+		return nil, err
+	}
+	return uConn, nil
+}
+
 func newNetworkDialer(config *tls.Config) dialFunc {
 	return func(ctx context.Context, candidate route) (peer, error) {
 		operationCtx := ctx
@@ -557,37 +636,23 @@ func newNetworkDialer(config *tls.Config) dialFunc {
 			}
 			return nil, err
 		}
-		tlsConfig := config.Clone()
-		if candidate.fronting {
-			// Upstream uses check_hostname=False here: SNI belongs to the masking
-			// site while the certificate chain is still verified without DNSName.
-			tlsConfig.ServerName = "sprinthost.ru"
-			tlsConfig.InsecureSkipVerify = true
-			tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
-				if len(state.PeerCertificates) == 0 {
-					return errors.New("fronting: empty certificate chain")
-				}
-				intermediates := x509.NewCertPool()
-				for _, cert := range state.PeerCertificates[1:] {
-					intermediates.AddCert(cert)
-				}
-				_, err := state.PeerCertificates[0].Verify(x509.VerifyOptions{Intermediates: intermediates})
-				return err
-			}
-		}
 		scheme := "wss"
 		if candidate.plain {
 			scheme = "ws"
-			tlsConfig = nil
 		}
-		ws := websocket.Dialer{HandshakeTimeout: 6 * time.Second, ReadBufferSize: 256 << 10, WriteBufferSize: 256 << 10, Subprotocols: []string{"binary"}, TLSClientConfig: tlsConfig}
+		ws := websocket.Dialer{
+			HandshakeTimeout: 6 * time.Second,
+			ReadBufferSize:   256 << 10,
+			WriteBufferSize:  256 << 10,
+			Subprotocols:     []string{"binary"},
+		}
 		var stopCancel func() bool
 		defer func() {
 			if stopCancel != nil {
 				stopCancel()
 			}
 		}()
-		ws.NetDialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		dialRaw := func(ctx context.Context, network, address string) (net.Conn, error) {
 			if candidate.address != "" {
 				address = candidate.address
 			}
@@ -600,7 +665,27 @@ func newNetworkDialer(config *tls.Config) dialFunc {
 			}
 			return c, err
 		}
-		c, response, err := ws.DialContext(ctx, scheme+"://"+candidate.host+"/apiws", http.Header{})
+		if candidate.plain {
+			ws.NetDialContext = dialRaw
+		} else {
+			ws.NetDialTLSContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+				rawConn, err := dialRaw(ctx, network, address)
+				if err != nil {
+					return nil, err
+				}
+				serverName := candidate.host
+				if candidate.fronting {
+					serverName = nextFrontingSNI()
+				}
+				tlsConn, err := dialUTLS(ctx, rawConn, serverName, candidate, config)
+				if err != nil {
+					_ = rawConn.Close()
+					return nil, err
+				}
+				return tlsConn, nil
+			}
+		}
+		c, response, err := ws.DialContext(ctx, scheme+"://"+candidate.host+"/apiws", browserWSHeaders(candidate))
 		if err != nil {
 			if response != nil && response.Body != nil {
 				_ = response.Body.Close()
