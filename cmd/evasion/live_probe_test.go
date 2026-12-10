@@ -130,3 +130,27 @@ func TestLiveProbeClassifiesLocalFailures(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveProbeRetryDeadlinePreservesTransferFailure(t *testing.T) {
+	retry, cancel := context.WithTimeoutCause(t.Context(), 0, errLiveProbeBudget)
+	defer cancel()
+	caller, stop := context.WithTimeout(t.Context(), 0)
+	defer stop()
+	for _, tc := range []struct {
+		ctx      context.Context
+		stage    string
+		verified bool
+		outcome  core.Outcome
+		reason   core.Reason
+	}{
+		{retry, "transfer", true, core.OutcomeFail, core.ReasonTimeout},
+		{retry, "transfer", false, core.OutcomeInconclusive, core.ReasonStrategyNotApplied},
+		{retry, "tcp", false, core.OutcomeInconclusive, core.ReasonConnectFailed},
+		{caller, "transfer", true, core.OutcomeInconclusive, core.ReasonCanceled},
+	} {
+		outcome, reason := liveProbeOutcome(tc.ctx, tc.stage, context.DeadlineExceeded, tc.verified, false)
+		if outcome != tc.outcome || reason != tc.reason {
+			t.Errorf("%s (verified=%v): got %s/%s, want %s/%s", tc.stage, tc.verified, outcome, reason, tc.outcome, tc.reason)
+		}
+	}
+}

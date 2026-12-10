@@ -828,7 +828,7 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 	probeCtx := ctx
 	cancel := func() {}
 	if a.state.Failures > 0 {
-		probeCtx, cancel = context.WithTimeout(ctx, youtubeRetryTimeout)
+		probeCtx, cancel = context.WithTimeoutCause(ctx, youtubeRetryTimeout, errLiveProbeBudget)
 	}
 	short := a.nextShort
 	var tunnelResult chan []youtubeCheck

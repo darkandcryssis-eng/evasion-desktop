@@ -14,6 +14,8 @@ import (
 
 type probeWatcher func(net.Conn) func() core.StrategyID
 
+var errLiveProbeBudget = errors.New("live probe budget exhausted")
+
 type liveProbe struct {
 	mu       sync.Mutex
 	stage    string
@@ -68,7 +70,7 @@ func (p *liveProbe) finish() (string, core.StrategyID) {
 
 func liveProbeOutcome(parent context.Context, stage string, err error, verified, ok bool) (core.Outcome, core.Reason) {
 	switch {
-	case parent.Err() != nil || errors.Is(err, context.Canceled):
+	case (parent.Err() != nil && context.Cause(parent) != errLiveProbeBudget) || errors.Is(err, context.Canceled):
 		return core.OutcomeInconclusive, core.ReasonCanceled
 	case stage == "dns":
 		return core.OutcomeInconclusive, core.ReasonResolveFailed
