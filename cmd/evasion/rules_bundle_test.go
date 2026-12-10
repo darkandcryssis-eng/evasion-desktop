@@ -197,6 +197,20 @@ func TestMergeSafeIPsExpandedGroupAndPartialOverlap(t *testing.T) {
 	if len(got["threads.net"]) != 1 || got["threads.net"][0] != "157.240.9.9" {
 		t.Fatalf("threads.net IPs = %v, want [157.240.9.9]", got["threads.net"])
 	}
+
+	// 3. No-op overlap (incoming adds no new IPs): must not split or change Domains[0].
+	noop := config.TransportFallback{
+		Enabled: true,
+		Entries: []config.TransportFallbackEntry{
+			{SafeIP: "157.240.1.174", Domains: []string{"scontent.cdninstagram.com", "static.cdninstagram.com"}},
+		},
+	}
+	mergeSafeIPs(&noop, []rulesbundle.SafeIPEntry{
+		{Domains: []string{"scontent.cdninstagram.com"}, SafeIPs: []string{"157.240.1.174"}},
+	})
+	if len(noop.Entries) != 1 || noop.Entries[0].Domains[0] != "scontent.cdninstagram.com" || len(noop.Entries[0].Domains) != 2 {
+		t.Fatalf("no-op overlap mutated existing entry: %+v", noop.Entries)
+	}
 }
 
 func TestRuGuardProtectsSubdomainOfGroupedParent(t *testing.T) {

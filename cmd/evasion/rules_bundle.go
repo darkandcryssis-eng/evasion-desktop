@@ -146,17 +146,27 @@ func mergeSafeIPs(tf *config.TransportFallback, entries []rulesbundle.SafeIPEntr
 			if len(shared) == 0 {
 				continue
 			}
+			existingIPs := append([]string(nil), tf.Entries[i].SafeIPs...)
+			if tf.Entries[i].SafeIP != "" {
+				existingIPs = append([]string{tf.Entries[i].SafeIP}, existingIPs...)
+			}
+			addedIPs := missingStrings(existingIPs, incoming.SafeIPs)
+			if len(addedIPs) == 0 {
+				// Entry already has every incoming IP; do not split or disturb
+				// its domain ordering (withoutDirect keys on Domains[0]).
+				continue
+			}
 			if len(kept) == 0 {
 				// Existing entry's domains are all covered by incoming (exact
 				// match or expanded group): append new fallback IPs in place.
-				tf.Entries[i].SafeIPs = appendUniqueStrings(tf.Entries[i].SafeIPs, incoming.SafeIPs)
+				tf.Entries[i].SafeIPs = append(tf.Entries[i].SafeIPs, addedIPs...)
 				continue
 			}
-			// Partial overlap: keep non-overlapping domains on their original
-			// IPs and split the overlapping subset so only explicitly named
-			// domains receive the incoming fallback IPs.
+			// Partial overlap with genuinely new IPs: keep non-overlapping
+			// domains on their original IPs and split the overlapping subset
+			// so only explicitly named domains receive the new fallback IPs.
 			tf.Entries[i].Domains = kept
-			mergedIPs := appendUniqueStrings(append([]string(nil), tf.Entries[i].SafeIPs...), incoming.SafeIPs)
+			mergedIPs := append(append([]string(nil), tf.Entries[i].SafeIPs...), addedIPs...)
 			split = append(split, config.TransportFallbackEntry{
 				SafeIP:  tf.Entries[i].SafeIP,
 				SafeIPs: mergedIPs,
@@ -190,12 +200,13 @@ func mergeSafeIPs(tf *config.TransportFallback, entries []rulesbundle.SafeIPEntr
 	}
 }
 
-func appendUniqueStrings(dst, src []string) []string {
-	seen := make(map[string]struct{}, len(dst))
-	for _, s := range dst {
+func missingStrings(existing, candidates []string) []string {
+	seen := make(map[string]struct{}, len(existing))
+	for _, s := range existing {
 		seen[strings.ToLower(strings.TrimSpace(s))] = struct{}{}
 	}
-	for _, s := range src {
+	var added []string
+	for _, s := range candidates {
 		norm := strings.ToLower(strings.TrimSpace(s))
 		if norm == "" {
 			continue
@@ -203,8 +214,8 @@ func appendUniqueStrings(dst, src []string) []string {
 		if _, ok := seen[norm]; ok {
 			continue
 		}
-		dst = append(dst, s)
+		added = append(added, s)
 		seen[norm] = struct{}{}
 	}
-	return dst
+	return added
 }
