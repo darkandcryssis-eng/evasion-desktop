@@ -31,17 +31,20 @@ RTC-портах (443 / 2053 / 2083 / 2087 / 2096 / 8443). Теория и ру�
 сессии Discord. К пакету применяется стратегия обхода. Основные примитивы:
 
 - **`fragment`** — разрез TCP-сегмента по имени сервера (`disorder-sni`,
-  `split-sni`) либо по границам TLS-записей;
+  `split-sni`), по границам TLS-записей, N-сегментный `multisplit`/`multidisorder`,
+  а также реальная IPv4/IPv6-фрагментация;
 - **`tamper` + `duplicate`** — фейковый пакет перед настоящим с коротким TTL,
-  битой суммой или сдвигом TCP seq (`badseq`);
-- **`tcp_overlap`** — отправка настоящего ClientHello под прикрытием
+  битой суммой, сдвигом TCP seq (`badseq`), `badack`, `datanoack` или `tcp_ts` (RFC 7323 PAWS);
+- **`host_fake_split` и `tcp_overlap`** — отправка настоящего ClientHello под прикрытием
   предварительного cover-пакета, перекрытого по TCP seq. Сервер по правилу
   overlap собирает оригинал, DPI парсит cover и пропускает соединение по
   безобидному SNI. Применяется там, где SNI блокируется по имени на
   TLS-уровне независимо от IP. Cover-пресет выбирается по имени: базовый
   `tls_cover_681` (SNI google) и варианты того же размера `tls_cover_681_apple`,
   `tls_cover_681_microsoft`, `tls_cover_681_yandex` — чтобы один cover не стал
-  сам сигнатурой обхода.
+  сам сигнатурой обхода;
+- **QUIC v1/v2 (RFC 9369)** — десинк и подделка Initial (включая склеенные и многодейтаграммные Initial);
+- **Единый WinDivert-пайплайн, MSS/PMTU и TFO-strip** — единый входящий наблюдатель (`auto_ttl`, попотоковый учёт MSS/PMTU из `SYN`/`SYN-ACK`, опциональный `SYN-ACK wsize`, детектор `RST`), снятие TCP Fast Open на исходящих `SYN`, прозрачный TCP-редирект (`internal/tcpredirect`, WinDivert ↔ `gVisor`), единый `dnsshield` (DoH/DoT) и общий `ruguard` для прямого маршрута к российским сервисам.
 
 Для поля `ipv4_ttl` или `ipv6_hop_limit` режим `auto_ttl` использует число
 хопов, выведенное из входящих TCP SYN-ACK, и отнимает запас `value` (0–8; 0
