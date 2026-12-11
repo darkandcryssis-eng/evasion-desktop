@@ -561,8 +561,8 @@ func (r *router) connectWithSlots(ctx context.Context, dc int, media bool, avoid
 func tuneSocket(c net.Conn) {
 	if tcp, ok := c.(*net.TCPConn); ok {
 		_ = tcp.SetNoDelay(true)
-		_ = tcp.SetReadBuffer(256 << 10)
-		_ = tcp.SetWriteBuffer(256 << 10)
+		_ = tcp.SetReadBuffer(1 << 20)
+		_ = tcp.SetWriteBuffer(1 << 20)
 	}
 }
 
@@ -689,6 +689,8 @@ func verifyFrontingCertificates(certs []*x509.Certificate, expectedHost string, 
 	return err
 }
 
+var utlsSessionCache = utls.NewLRUClientSessionCache(128)
+
 func dialUTLS(ctx context.Context, rawConn net.Conn, serverName string, candidate route, baseConfig *tls.Config) (net.Conn, error) {
 	var roots *x509.CertPool
 	var minVersion uint16 = tls.VersionTLS12
@@ -699,9 +701,11 @@ func dialUTLS(ctx context.Context, rawConn net.Conn, serverName string, candidat
 		}
 	}
 	uConfig := &utls.Config{
-		ServerName: hostWithoutPort(serverName),
-		RootCAs:    roots,
-		MinVersion: minVersion,
+		ServerName:                         hostWithoutPort(serverName),
+		RootCAs:                            roots,
+		MinVersion:                         minVersion,
+		ClientSessionCache:                 utlsSessionCache,
+		PreferSkipResumptionOnNilExtension: true,
 	}
 	if candidate.fronting {
 		// SNI belongs to the masking host, while the peer certificate chain

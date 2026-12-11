@@ -89,6 +89,16 @@ func hedgeDelayFor(hint time.Duration) time.Duration {
 	return min(max(3*hint, 500*time.Millisecond), 1500*time.Millisecond)
 }
 
+func hedgeDelayForChannel(hint time.Duration, media bool) time.Duration {
+	if !media {
+		return hedgeDelayFor(hint)
+	}
+	if hint <= 0 {
+		return 650 * time.Millisecond
+	}
+	return min(max(2*hint, 350*time.Millisecond), 900*time.Millisecond)
+}
+
 var errOutrun = errors.New("обогнан страхующим маршрутом: нет первого ответа")
 
 type channelAttempt struct {
@@ -153,7 +163,7 @@ func (s *Server) openChannel(ctx context.Context, h handshake, firstFrame []byte
 		case a := <-routed:
 			if !hedged && !a.done && inflight == 1 {
 				c, _ := a.route()
-				hedge.Reset(hedgeDelayFor(s.router.latencyHint(c.id)))
+				hedge.Reset(hedgeDelayForChannel(s.router.latencyHint(c.id), h.media))
 				hedgeC = hedge.C
 			}
 		case <-hedgeC:

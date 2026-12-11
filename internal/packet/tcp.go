@@ -48,6 +48,7 @@ const (
 	TCPOptWindowScl uint8 = 3  // масштаб окна, 1 байт значения
 	TCPOptTimestamp uint8 = 8  // временная метка TCP (RFC 7323), 8 байт (TSval + TSecr)
 	TCPOptMD5       uint8 = 19 // MD5 Signature (RFC 2385), 16 байт значения
+	TCPOptFastOpen  uint8 = 34 // TCP Fast Open (RFC 7413), переменная длина (2..18 байт)
 )
 
 // TCPHeader — представление заголовка TCP поверх чужого буфера.
@@ -326,4 +327,40 @@ func (h TCPHeader) SetTimestamp(tsVal, tsEcr uint32) error {
 		return nil
 	}
 	return ErrOptionNotFound
+}
+
+// StripOption заменяет на месте все вхождения опции kind байтами NOP (вид 1),
+// не меняя длину заголовка и смещения. Нужен, например, для снятия TCP Fast Open
+// (вид 34) на исходящем SYN, когда провайдер/ТСПУ молча дропает TFO-пакеты.
+func (h TCPHeader) StripOption(kind uint8) bool {
+	if kind == TCPOptEnd || kind == TCPOptNop {
+		return false
+	}
+	opts := h.options()
+	changed := false
+	for i := 0; i < len(opts); {
+		k := opts[i]
+		switch k {
+		case TCPOptEnd:
+			return changed
+		case TCPOptNop:
+			i++
+			continue
+		}
+		if i+1 >= len(opts) {
+			return changed
+		}
+		optLen := int(opts[i+1])
+		if optLen < 2 || i+optLen > len(opts) {
+			return changed
+		}
+		if k == kind {
+			for j := i; j < i+optLen; j++ {
+				opts[j] = TCPOptNop
+			}
+			changed = true
+		}
+		i += optLen
+	}
+	return changed
 }

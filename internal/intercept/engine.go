@@ -681,6 +681,11 @@ func (e *Engine) handle(ctx context.Context, pkt capture.Packet) {
 				e.mss.ObserveOutboundSYN(dk.remote, dk.localPort, mss)
 			}
 		}
+		// Strip TCP Fast Open (RFC 7413, kind 34) on plain SYN packets:
+		// many RF ISP middleboxes silently blackhole TFO SYNs for 2–3s.
+		if len(payload) == 0 && th.StripOption(packet.TCPOptFastOpen) {
+			d.RecomputeChecksums(pkt.Data)
+		}
 	}
 	if flags&(packet.FlagFIN|packet.FlagRST) != 0 {
 		defer e.flows.Forget(key)

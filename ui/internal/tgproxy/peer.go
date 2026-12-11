@@ -16,7 +16,7 @@ type peer interface {
 	Close() error
 }
 
-var buffers = sync.Pool{New: func() any { return make([]byte, 32<<10) }}
+var buffers = sync.Pool{New: func() any { return make([]byte, 64<<10) }}
 
 type wsPeer struct {
 	ws          *websocket.Conn
@@ -35,7 +35,7 @@ func newWSPeer(ws *websocket.Conn) *wsPeer {
 }
 
 func newWSPeerWithTiming(ws *websocket.Conn, idle, ping time.Duration) *wsPeer {
-	p := &wsPeer{ws: ws, idleTimeout: idle, chunks: make(chan []byte, 2), done: make(chan struct{})}
+	p := &wsPeer{ws: ws, idleTimeout: idle, chunks: make(chan []byte, 16), done: make(chan struct{})}
 	ws.SetReadLimit(maxPacket + 4)
 	_ = ws.SetReadDeadline(time.Now().Add(idle))
 	ws.SetPongHandler(func(string) error { return ws.SetReadDeadline(time.Now().Add(idle)) })

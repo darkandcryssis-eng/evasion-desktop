@@ -7,7 +7,7 @@ import (
 )
 
 const warmTTL = 110 * time.Second
-const warmLimit = 16
+const warmLimit = 32
 const warmPerRoute = 4
 
 type poolKey struct {
@@ -34,7 +34,7 @@ type warmPool struct {
 
 func newWarmPool() *warmPool {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &warmPool{idle: map[poolKey][]*warmPeer{}, filling: map[poolKey]bool{}, ctx: ctx, cancel: cancel, workers: make(chan struct{}, 4)}
+	return &warmPool{idle: map[poolKey][]*warmPeer{}, filling: map[poolKey]bool{}, ctx: ctx, cancel: cancel, workers: make(chan struct{}, 8)}
 }
 
 func peerAlive(p peer) bool {
