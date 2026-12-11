@@ -215,6 +215,7 @@ type Engine struct {
 	// цикл простаивает. Читает сторож из своей горутины.
 	busySince atomic.Int64
 	async     *asyncRun
+	mss       *MSSTable
 }
 
 type FailureReporter interface {
@@ -331,6 +332,7 @@ func New(opts Options) (*Engine, error) {
 	if e.now == nil {
 		e.now = time.Now
 	}
+	e.mss = NewMSSTable(e.now)
 	return e, nil
 }
 
@@ -668,6 +670,11 @@ func (e *Engine) handle(ctx context.Context, pkt capture.Packet) {
 	if flags&packet.FlagSYN != 0 && flags&packet.FlagACK == 0 {
 		// A reused TCP tuple belongs to a new connection.
 		e.flows.Forget(key)
+		if mss, err := th.MSS(); err == nil && mss > 0 {
+			if dk, ok := desyncKeyForPacket(pkt); ok {
+				e.mss.ObserveOutboundSYN(dk.remote, dk.localPort, mss)
+			}
+		}
 	}
 	if flags&(packet.FlagFIN|packet.FlagRST) != 0 {
 		defer e.flows.Forget(key)
@@ -916,21 +923,25 @@ func (e *Engine) applyAssembled(ctx context.Context, pkt capture.Packet, act flo
 	// одиночный ClientHello): длина L = полный hello (у Chrome это >681), cover
 	// перекрывает его хвост, SNI скрыт. Признак «цельного» приёма — потребность в
 	// CapTCPOverlap; прочие (fragment/split) работают по хвосту как прежде.
+	pathLimit := e.pathSegmentLimit(pkt, localPort)
 	sel := e.prov.Select(e.packetConnMeta(pkt, sni, localPort, len(act.Hello)))
 	wholeSLD := strategyCutsSLD(sel.Strategy)
 	if sel.Strategy != nil && (wholeSLD || strategy.RequiredCapabilities(sel.Strategy).Has(core.CapTCPOverlap)) {
 		// Склейка длиннее любого исходного сегмента, а значит и MSS пути: одним
 		// пакетом она в MTU не пролезет (у Chrome hello ~1800 байт), и настоящий
 		// ClientHello терялся бы. Режем замену не крупнее самого большого
-		// исходного сегмента — он заведомо проходил.
+		// исходного сегмента и реального MSS пути.
 		limit := 0
 		for _, n := range act.SegLens {
 			limit = max(limit, n)
 		}
+		if limit > pathLimit {
+			limit = pathLimit
+		}
 		if !wholeSLD && limit < overlapMinSegment {
 			// Мелкие исходные сегменты: последний кусок обязан вмещать cover
 			// целиком, иначе сервер примет cover как данные.
-			limit = max(limit, min(len(act.Hello), safeSegment))
+			limit = max(limit, min(len(act.Hello), pathLimit))
 		}
 		fallback := func() {
 			// Не отправлено (вне радиуса/неисполнимо) — досылаем всю склейку
@@ -969,7 +980,7 @@ func (e *Engine) applyAssembled(ctx context.Context, pkt capture.Packet, act flo
 		// сегментов (не одним пакетом сверх MTU).
 		e.emitHeldRange(ctx, pkt, act.Hello, act.BaseSeq, act.SegLens, segK, len(act.SegLens))
 	}
-	if e.execDesync(ctx, pkt, span, cuts, act.BaseSeq+uint32(segKoff), sni, localPort, flowID, true, min(limit, safeSegment), fallback) {
+	if e.execDesync(ctx, pkt, span, cuts, act.BaseSeq+uint32(segKoff), sni, localPort, flowID, true, min(limit, pathLimit), fallback) {
 		fallback()
 	}
 }
@@ -988,8 +999,19 @@ func strategyCutsSLD(s *strategy.Strategy) bool {
 		if a == nil {
 			return false
 		}
-		if p, ok := a.Params.(*strategy.FragmentParams); ok && p.At == core.CutInsideSLD {
+		switch p := a.Params.(type) {
+		case *strategy.FragmentParams:
+			if p.At == core.CutInsideSLD {
+				return true
+			}
+		case *strategy.HostFakeSplitParams:
 			return true
+		case *strategy.MultiSplitParams:
+			for _, ck := range p.Cuts {
+				if ck == core.CutInsideSLD || ck == core.CutBeforeSNI || ck == core.CutAfterSNI {
+					return true
+				}
+			}
 		}
 		return uses(a.Left) || uses(a.Right)
 	}
@@ -1043,6 +1065,7 @@ func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []
 		e.obs.OnClientHelloSeen(flowID, sni, assembled)
 	}
 
+	pathLimit := e.pathSegmentLimit(tmpl, localPort)
 	input := desync.Input{
 		Direction:           core.DirectionOutbound,
 		Payload:             payload,
@@ -1052,9 +1075,9 @@ func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []
 		RotateFakeTemplates: youtubetune.IsYouTube(sni),
 	}
 	if segmentLimit > 0 {
-		input.FakePayloadLimit = min(segmentLimit, safeSegment)
+		input.FakePayloadLimit = min(segmentLimit, pathLimit)
 	} else {
-		input.FakePayloadLimit = min(len(payload), safeSegment)
+		input.FakePayloadLimit = min(len(payload), pathLimit)
 	}
 	delayPlan := e.async != nil && strategy.RequiredCapabilities(sel.Strategy).Has(core.CapDelay)
 	if delayPlan {
@@ -1080,13 +1103,15 @@ func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []
 		}
 		return true
 	}
-	conn.SetSegmentLimit(segmentLimit)
-	if strategyCutsSLD(sel.Strategy) {
-		// Captured offloaded packets can exceed the actual path MSS.
-		if segmentLimit <= 0 || segmentLimit > safeSegment {
-			conn.SetSegmentLimit(safeSegment)
+	effectiveLimit := segmentLimit
+	if effectiveLimit <= 0 {
+		if len(payload) > pathLimit || strategyCutsSLD(sel.Strategy) {
+			effectiveLimit = pathLimit
 		}
+	} else if effectiveLimit > pathLimit {
+		effectiveLimit = pathLimit
 	}
+	conn.SetSegmentLimit(effectiveLimit)
 	if strategy.RequiredCapabilities(sel.Strategy).Has(core.CapTCPOverlap) {
 		// Cover перекрывает хвост и уходит первым. Сервер выбросит его, только
 		// если настоящие байты поверх него придут одним сегментом по порядку;
@@ -1109,7 +1134,7 @@ func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []
 			if buildErr != nil {
 				return buildErr, false, ""
 			}
-			finalConn.SetSegmentLimit(segmentLimit)
+			finalConn.SetSegmentLimit(effectiveLimit)
 			execErr = e.exec.Execute(execCtx, shortHelloFallback, finalConn)
 			appliedID = shortHelloFallbackID
 		}
@@ -1355,6 +1380,32 @@ func (e *Engine) pruneRecentDesync(now time.Time) {
 			delete(e.recentDesync, key)
 		}
 	}
+}
+
+func (e *Engine) OnInboundSynAckMSS(remote netip.AddrPort, localPort uint16, mss uint16) {
+	if e == nil || e.mss == nil {
+		return
+	}
+	e.mss.ObserveInboundSYNACK(remote, localPort, mss)
+}
+
+func (e *Engine) pathSegmentLimit(pkt capture.Packet, localPort uint16) int {
+	if e == nil || e.mss == nil {
+		return safeSegment
+	}
+	d, err := packet.Dissect(pkt.Data)
+	if err != nil {
+		return safeSegment
+	}
+	dk, ok := desyncKeyForPacket(pkt)
+	if !ok {
+		return safeSegment
+	}
+	port := dk.localPort
+	if port == 0 {
+		port = localPort
+	}
+	return e.mss.EffectiveSegmentLimit(dk.remote, port, d.L4Len, safeSegment)
 }
 
 func (e *Engine) OnInboundRST(remote netip.AddrPort, localPort uint16) {
