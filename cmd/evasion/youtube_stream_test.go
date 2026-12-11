@@ -108,6 +108,14 @@ func streamReceive(sent []capture.Packet, start uint32, total int) (out []byte, 
 			continue
 		}
 		th, _ := d.TCP(p.Data)
+		if th.Flags()&packet.FlagACK == 0 {
+			note += " noack"
+			continue
+		}
+		if th.Ack() != 0 {
+			note += " badack"
+			continue
+		}
 		pay, _ := d.Payload(p.Data)
 		if len(pay) > maxPay {
 			maxPay = len(pay)
