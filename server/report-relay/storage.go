@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -84,7 +85,11 @@ func openReports(dir string) (*sql.DB, error) {
 	if err := f.Close(); err != nil {
 		return nil, err
 	}
-	uri := url.URL{Scheme: "file", Path: path}
+	slash := filepath.ToSlash(path)
+	if !strings.HasPrefix(slash, "/") {
+		slash = "/" + slash
+	}
+	uri := url.URL{Scheme: "file", Path: slash}
 	options := url.Values{"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "secure_delete(ON)"}}
 	uri.RawQuery = options.Encode()
 	db, err := sql.Open("sqlite", uri.String())
