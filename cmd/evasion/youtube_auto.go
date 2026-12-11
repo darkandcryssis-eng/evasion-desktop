@@ -25,6 +25,7 @@ import (
 	"github.com/fitting-1c/evasion/internal/intercept"
 	"github.com/fitting-1c/evasion/internal/proxy"
 	"github.com/fitting-1c/evasion/internal/strategy"
+	"github.com/fitting-1c/evasion/internal/tunnel"
 	"github.com/fitting-1c/evasion/internal/vantage"
 	"github.com/fitting-1c/evasion/internal/youtubetune"
 )
@@ -707,7 +708,7 @@ type youtubeRecovery struct {
 	tunnelCheckedAt time.Time
 	tunnelActive    func() bool
 	altMedia        func(context.Context, bool) youtubeCheck
-	routeName       string // как называется запасной путь в состоянии: "vpn" или "warp"
+	routeName       string
 	control         func(context.Context) bool
 	allowlist       func() bool
 	identity        func() string
@@ -959,13 +960,27 @@ func (a *youtubeRecovery) setFallback(enabled bool) {
 	a.route(enabled)
 }
 
+func (a *youtubeRecovery) setGatewayMeasure(gateway tunnel.TunnelDialer) {
+	if gateway != nil {
+		a.gatewayMeasure = func(ctx context.Context, media string, short bool) []youtubeCheck {
+			return measureYouTubeReserve(ctx, gateway.DialContext, media, short)
+		}
+	}
+}
+
 func (a *youtubeRecovery) checkFallback(ctx context.Context, media string, short bool) []youtubeCheck {
+	if a.onGateway {
+		return a.checkGateway(ctx, media, short)
+	}
 	probeCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	if a.onGateway {
-		return a.gatewayMeasure(probeCtx, media, short)
-	}
 	return a.tunnelMeasure(probeCtx, media, short)
+}
+
+func (a *youtubeRecovery) checkGateway(ctx context.Context, media string, short bool) []youtubeCheck {
+	probeCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	return a.gatewayMeasure(probeCtx, media, short)
 }
 
 func (a *youtubeRecovery) enableFallback(ctx context.Context, id, media string, checkedShort, allowGateway bool) {
@@ -980,14 +995,13 @@ func (a *youtubeRecovery) enableFallback(ctx context.Context, id, media string, 
 	}
 	var checks []youtubeCheck
 	if allowGateway && a.gatewayMeasure != nil {
-		probeCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
-		checks = a.gatewayMeasure(probeCtx, media, short)
-		cancel()
+		checks = a.checkGateway(ctx, media, short)
+		proven := youtubeHealthy(checks) && ctx.Err() == nil && youtubeHealthy(a.checkGateway(ctx, media, !short))
 		latest, _ := a.p.mediaHost()
 		if ctx.Err() != nil || a.identity() != id || latest != media || a.allowlist != nil && a.allowlist() {
 			return
 		}
-		if youtubeHealthy(checks) {
+		if proven {
 			a.onGateway = true
 		}
 	}

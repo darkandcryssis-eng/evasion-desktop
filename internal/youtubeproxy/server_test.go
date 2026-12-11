@@ -73,6 +73,44 @@ func TestRouterUsesTunnelAndFallsBackToDirect(t *testing.T) {
 	}
 }
 
+func TestConnectRefreshesWriteDeadlineAfterGatewayFallback(t *testing.T) {
+	client, server := net.Pipe()
+	upstream, peer := net.Pipe()
+	defer peer.Close()
+	router := &Router{
+		Gateway: func(context.Context, string, string) (net.Conn, error) {
+			_ = server.SetWriteDeadline(time.Now().Add(-time.Second))
+			return nil, errors.New("gateway timed out")
+		},
+		Tunnel: func(context.Context, string, string) (net.Conn, error) {
+			return upstream, nil
+		},
+	}
+	router.SetGateway()
+	proxy := &Server{Router: router}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		proxy.handle(t.Context(), server)
+	}()
+	defer func() {
+		_ = client.Close()
+		<-done
+	}()
+	_ = client.SetDeadline(time.Now().Add(time.Second))
+	if _, err := io.WriteString(client, "CONNECT www.youtube.com:443 HTTP/1.1\r\nHost: www.youtube.com:443\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(client), &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT after successful VPN fallback: got %d, want 200", resp.StatusCode)
+	}
+}
+
 func TestConnectAndPAC(t *testing.T) {
 	echo := echoServer(t)
 	var dialed string

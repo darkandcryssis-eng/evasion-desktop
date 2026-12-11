@@ -31,6 +31,7 @@ func TestSiteReserveGatewayNeverChangesDirectDial(t *testing.T) {
 	r.allowYouTube([]string{"youtube.com"})
 	r.mu.Lock()
 	r.gateway = gateway
+	r.open = func(context.Context) (metaDialer, error) { return nil, errors.New("WARP unavailable") }
 	r.mu.Unlock()
 	dial := func(addr string, wantCalls int) {
 		t.Helper()
@@ -45,6 +46,75 @@ func TestSiteReserveGatewayNeverChangesDirectDial(t *testing.T) {
 	dial("www.youtube.com:443", 1)
 	r.SetYouTube(false)
 	dial("www.youtube.com:443", 1)
+}
+
+func TestSiteReserveFailedGatewayUsesExistingWARP(t *testing.T) {
+	tn := &fakeMetaTunnel{}
+	r, _ := newTestMeta(t, &fakePAC{}, tn)
+	r.allowYouTube([]string{"googlevideo.com"})
+	var gatewayDials, directDials int
+	r.mu.Lock()
+	r.tunnel = tn
+	r.gateway = gatewayTestDialer(func(context.Context, string, string) (net.Conn, error) {
+		gatewayDials++
+		return nil, errors.New("gateway cannot reach this destination")
+	})
+	r.direct = func(context.Context, string, string) (net.Conn, error) {
+		directDials++
+		return nil, errMetaDirect
+	}
+	r.mu.Unlock()
+	r.setYouTube(true, true)
+	const addr = "rr1---test.googlevideo.com:443"
+	conn, err := r.Dial(t.Context(), "tcp", addr)
+	if err != nil {
+		t.Fatalf("existing WARP should reach %s: %v", addr, err)
+	}
+	_ = conn.Close()
+	if gatewayDials != 1 || len(tn.dials) != 1 || tn.dials[0] != addr || directDials != 0 {
+		t.Fatalf("gateway dials=%d, WARP dials=%v, direct dials=%d", gatewayDials, tn.dials, directDials)
+	}
+}
+
+type selectiveMetaTunnel struct {
+	*fakeMetaTunnel
+	blocked string
+	dials   int
+}
+
+func (tn *selectiveMetaTunnel) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if addr == tn.blocked {
+		tn.dials++
+		return nil, errors.New("destination unavailable over WARP")
+	}
+	return tn.fakeMetaTunnel.DialContext(ctx, network, addr)
+}
+
+func TestFailedGatewayFallbackDoesNotRestartSharedWARP(t *testing.T) {
+	const addr = "rr1---test.googlevideo.com:443"
+	tn := &selectiveMetaTunnel{fakeMetaTunnel: &fakeMetaTunnel{}, blocked: addr}
+	r, now := newTestMeta(t, &fakePAC{}, &fakeMetaTunnel{})
+	r.allowYouTube([]string{"googlevideo.com"})
+	routeMetaGroup(r, *now, tn)
+	r.mu.Lock()
+	r.gateway = gatewayTestDialer(func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("destination unavailable over gateway")
+	})
+	r.mu.Unlock()
+	r.setYouTube(true, true)
+	for range metaBrokenDials {
+		if _, err := r.Dial(t.Context(), "tcp", addr); !errors.Is(err, errMetaDirect) {
+			t.Fatalf("expected direct after both reserves failed, got %v", err)
+		}
+	}
+	if tn.dials != metaBrokenDials || !metaTunnelIs(r, tn) || tn.isClosed() {
+		t.Fatal("destination-specific YouTube failures restarted the shared WARP tunnel")
+	}
+	conn, err := r.Dial(t.Context(), "tcp", "www.instagram.com:443")
+	if err != nil {
+		t.Fatalf("Instagram lost its working WARP route: %v", err)
+	}
+	_ = conn.Close()
 }
 
 func TestGatewayPublishesWhileMetaWARPIsUnavailable(t *testing.T) {
@@ -142,7 +212,7 @@ func TestYouTubeCanSwitchFromFailedWARPToProvenGateway(t *testing.T) {
 	}
 	working = true
 	a.round(t.Context())
-	if gatewayProbes != 2 || routeChanges != 1 || !a.fallback || !a.onGateway {
+	if gatewayProbes != 3 || routeChanges != 1 || !a.fallback || !a.onGateway {
 		t.Fatal("eligible direct failure and confirmed WARP failure did not select the working gateway")
 	}
 }

@@ -20,21 +20,45 @@ import (
 
 type DialContextFunc func(context.Context, string, string) (net.Conn, error)
 
+const (
+	directRoute uint32 = iota
+	tunnelRoute
+	gatewayRoute
+)
+
 type Router struct {
-	Direct DialContextFunc
-	Tunnel DialContextFunc
-	tunnel atomic.Bool
+	Direct  DialContextFunc
+	Tunnel  DialContextFunc
+	Gateway DialContextFunc
+	route   atomic.Uint32
 }
 
-func (r *Router) SetTunnel(enabled bool) { r.tunnel.Store(enabled) }
-func (r *Router) UsingTunnel() bool      { return r.tunnel.Load() }
+func (r *Router) SetTunnel(enabled bool) {
+	if enabled {
+		r.route.Store(tunnelRoute)
+	} else {
+		r.route.Store(directRoute)
+	}
+}
+
+func (r *Router) SetGateway()       { r.route.Store(gatewayRoute) }
+func (r *Router) UsingTunnel() bool { return r.route.Load() == tunnelRoute }
 
 func (r *Router) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	direct := r.Direct
 	if direct == nil {
 		direct = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	}
-	if r.UsingTunnel() && r.Tunnel != nil {
+	route := r.route.Load()
+	if route == gatewayRoute && r.Gateway != nil {
+		gctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		conn, err := r.Gateway(gctx, network, address)
+		cancel()
+		if err == nil || ctx.Err() != nil {
+			return conn, err
+		}
+	}
+	if route != directRoute && r.Tunnel != nil {
 		conn, err := r.Tunnel(ctx, network, address)
 		if err == nil {
 			return conn, nil
@@ -152,6 +176,7 @@ func (s *Server) handle(ctx context.Context, client net.Conn) {
 		s.Logger.Info("YouTube CONNECT", "target", target, "vless", s.Router.UsingTunnel())
 	}
 	upstream, err := s.Router.DialContext(ctx, "tcp", target)
+	_ = client.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	if err != nil {
 		writeError(client, http.StatusBadGateway)
 		return
