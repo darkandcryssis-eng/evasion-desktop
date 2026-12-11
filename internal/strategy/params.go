@@ -467,3 +467,166 @@ func (p *TCPOverlapParams) requiredCapabilities() core.PrimitiveSet {
 	var set core.PrimitiveSet
 	return set.With(core.CapTCPOverlap)
 }
+
+// HostFakeSplitParams — параметры примитива ActionHostFakeSplit.
+//
+// Механика (аналог zapret hostfakesplit):
+//  1. Префикс ClientHello до SNI [0:before_sni] уходит реальным сегментом.
+//  2. На позиции before_sni уходит фейковый сегмент той же длины, что и реальный
+//     SNI, заполненный безобидным именем хоста (Host) и защищённый fooling'ом
+//     (badsum, auto_ttl, badseq, badack, datanoack, md5sig или tcp_ts), чтобы
+//     сервер его отбросил, а DPI классифицировал соединение по фейковому SNI.
+//  3. Настоящий SNI [before_sni:after_sni] режется по точке Mid (inside_sld или
+//     inside_sni) на два сегмента в порядке Order (с опциональной DelayMs).
+//  4. Опционально (если AfterFake == true) следом уходит второй фейковый SNI.
+//  5. Хвост [after_sni:len] уходит реальным сегментом.
+type HostFakeSplitParams struct {
+	// Host — безобидный домен для фейкового SNI (по умолчанию "www.google.com").
+	Host string `json:"host,omitempty"`
+	// Mid — структурная точка разреза внутри SNI (по умолчанию CutInsideSLD).
+	Mid core.CutKind `json:"mid,omitempty"`
+	// Order — порядок отправки двух частей реального SNI (forward или reverse).
+	Order FragOrder `json:"order,omitempty"`
+	// DelayMs — пауза перед второй по порядку частью реального SNI.
+	DelayMs int `json:"delay_ms,omitempty"`
+	// Fooling — способ сделать фейк отбрасываемым сервером:
+	// "badsum" (по умолчанию), "auto_ttl", "badseq", "badack", "datanoack",
+	// "md5sig", "tcp_ts".
+	Fooling string `json:"fooling,omitempty"`
+	// AutoTTLDelta — дельта для fooling == "auto_ttl" (0..8, по умолчанию 1).
+	AutoTTLDelta uint8 `json:"auto_ttl_delta,omitempty"`
+	// AfterFake — отправлять ли второй фейковый хост после разрезанного SNI.
+	AfterFake bool `json:"after_fake,omitempty"`
+}
+
+func (p *HostFakeSplitParams) validate(limits Limits) error {
+	if len(p.Host) > 253 {
+		return fmt.Errorf("слишком длинный фейковый хост (%d байт)", len(p.Host))
+	}
+	for i := 0; i < len(p.Host); i++ {
+		c := p.Host[i]
+		if c <= 0x20 || c >= 0x7f {
+			return fmt.Errorf("недопустимый символ в фейковом хосте")
+		}
+	}
+	if p.Mid != core.CutNone && p.Mid != core.CutInsideSLD && p.Mid != core.CutInsideSNI {
+		return fmt.Errorf("host_fake_split mid должен быть inside_sld или inside_sni, получено %s", p.Mid)
+	}
+	switch p.Order {
+	case FragForward, FragReverse:
+	default:
+		return fmt.Errorf("недопустимый порядок отправки %d", uint8(p.Order))
+	}
+	if p.DelayMs < 0 {
+		return fmt.Errorf("пауза не может быть отрицательной, получено %d", p.DelayMs)
+	}
+	if p.DelayMs > limits.MaxFragmentDelayMs {
+		return fmt.Errorf("пауза %d мс превышает предел %d мс", p.DelayMs, limits.MaxFragmentDelayMs)
+	}
+	switch p.Fooling {
+	case "", "badsum", "auto_ttl", "badseq", "badack", "datanoack", "md5sig", "tcp_ts":
+	default:
+		return fmt.Errorf("неизвестный fooling %q для host_fake_split", p.Fooling)
+	}
+	if p.AutoTTLDelta > 8 {
+		return fmt.Errorf("дельта auto_ttl должна быть от 0 до 8, получено %d", p.AutoTTLDelta)
+	}
+	return nil
+}
+
+func (p *HostFakeSplitParams) requiredCapabilities() core.PrimitiveSet {
+	set := core.PrimitiveSet(0).With(core.CapFragmentTCP).With(core.CapDuplicate)
+	switch p.Fooling {
+	case "", "badsum":
+		set = set.With(core.CapTamper).With(core.CapTamperChecksumCorrupt)
+	case "md5sig":
+		set = set.With(core.CapMD5Sig)
+	default:
+		set = set.With(core.CapTamper)
+	}
+	if p.Order == FragReverse {
+		set = set.With(core.CapReorder)
+	}
+	if p.DelayMs > 0 {
+		set = set.With(core.CapDelay)
+	}
+	return set
+}
+
+// MultiSplitParams — параметры N-сегментного разреза (multisplit / multidisorder).
+//
+// Разрезает нагрузку на N >= 2 частей на уровне TCP или IP и отправляет их в
+// прямом (FragForward) или обратном (FragReverse) порядке. Точки разреза
+// задаются структурными точками Cuts, явными смещениями Offsets либо числом
+// равных частей Parts (2..16).
+type MultiSplitParams struct {
+	Proto   FragProto      `json:"proto"`
+	Cuts    []core.CutKind `json:"cuts,omitempty"`
+	Offsets []int          `json:"offsets,omitempty"`
+	Parts   int            `json:"parts,omitempty"`
+	Order   FragOrder      `json:"order,omitempty"`
+	DelayMs int            `json:"delay_ms,omitempty"`
+}
+
+func (p *MultiSplitParams) validate(limits Limits) error {
+	switch p.Proto {
+	case FragTCP, FragIP:
+	default:
+		return fmt.Errorf("multisplit поддерживает только tcp и ip, получено %s", p.Proto)
+	}
+	switch p.Order {
+	case FragForward, FragReverse:
+	default:
+		return fmt.Errorf("недопустимый порядок отправки %d", uint8(p.Order))
+	}
+	hasExplicit := len(p.Cuts) > 0 || len(p.Offsets) > 0
+	if hasExplicit && p.Parts != 0 {
+		return fmt.Errorf("multisplit: нельзя одновременно задавать cuts/offsets и parts")
+	}
+	if !hasExplicit && p.Parts == 0 {
+		return fmt.Errorf("multisplit: нужно задать cuts, offsets или parts (2..16)")
+	}
+	if p.Parts != 0 && (p.Parts < 2 || p.Parts > 16) {
+		return fmt.Errorf("multisplit: parts должно быть от 2 до 16, получено %d", p.Parts)
+	}
+	if len(p.Cuts) > 16 {
+		return fmt.Errorf("multisplit: слишком много cuts (%d > 16)", len(p.Cuts))
+	}
+	for _, c := range p.Cuts {
+		if !c.Valid() {
+			return fmt.Errorf("multisplit: недопустимая точка разреза %d", uint8(c))
+		}
+	}
+	if len(p.Offsets) > 16 {
+		return fmt.Errorf("multisplit: слишком много offsets (%d > 16)", len(p.Offsets))
+	}
+	for _, off := range p.Offsets {
+		if off <= 0 || off > limits.MaxFragmentOffset {
+			return fmt.Errorf("multisplit: смещение %d вне диапазона [1..%d]", off, limits.MaxFragmentOffset)
+		}
+	}
+	if p.DelayMs < 0 {
+		return fmt.Errorf("пауза не может быть отрицательной, получено %d", p.DelayMs)
+	}
+	if p.DelayMs > limits.MaxFragmentDelayMs {
+		return fmt.Errorf("пауза %d мс превышает предел %d мс", p.DelayMs, limits.MaxFragmentDelayMs)
+	}
+	return nil
+}
+
+func (p *MultiSplitParams) requiredCapabilities() core.PrimitiveSet {
+	var set core.PrimitiveSet
+	switch p.Proto {
+	case FragTCP:
+		set = set.With(core.CapFragmentTCP)
+	case FragIP:
+		set = set.With(core.CapFragmentIP)
+	}
+	if p.Order == FragReverse {
+		set = set.With(core.CapReorder)
+	}
+	if p.DelayMs > 0 {
+		set = set.With(core.CapDelay)
+	}
+	return set
+}

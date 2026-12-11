@@ -119,6 +119,9 @@ func (c *Conn) SendReal(ctx context.Context, op desync.Op) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if op.Frame == desync.FrameIPFragment {
+		return c.SendIPFragments(ctx, []desync.Op{op})
+	}
 	if op.Frame != desync.FrameSegment {
 		return ErrFrameUnsupported
 	}
@@ -131,6 +134,9 @@ func (c *Conn) SendReal(ctx context.Context, op desync.Op) error {
 func (c *Conn) SendFake(ctx context.Context, op desync.Op) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if op.Frame == desync.FrameIPFragment {
+		return c.SendIPFragments(ctx, []desync.Op{op})
 	}
 	if op.Frame != desync.FrameSegment {
 		return ErrFrameUnsupported
@@ -166,10 +172,25 @@ func (c *Conn) emit(payload []byte, streamOffset int, edits []strategy.TamperPar
 }
 
 func (c *Conn) emitSegment(payload []byte, streamOffset int, edits []strategy.TamperParams, insertMD5, insertIPv6Ext bool) error {
+	out, _, err := c.buildSegment(payload, streamOffset, edits, insertMD5, insertIPv6Ext)
+	if err != nil {
+		return err
+	}
+	if err := c.sink.Send(capture.Packet{Data: out, Dir: c.dir, Reinject: c.reinject}); err != nil {
+		return err
+	}
+	// Признак ставится после удачной отправки: отказ сборки или правки до
+	// отправки поток не начинает, и такой случай остаётся безопасным для
+	// отката.
+	c.sent = true
+	return nil
+}
+
+func (c *Conn) buildSegment(payload []byte, streamOffset int, edits []strategy.TamperParams, insertMD5, insertIPv6Ext bool) ([]byte, packet.Dissection, error) {
 	seq := c.baseSeq + uint32(streamOffset)
 	out, d, err := assemble(c.tmpl, c.d, payload, seq)
 	if err != nil {
-		return err
+		return nil, packet.Dissection{}, err
 	}
 
 	// Вставки, расширяющие заголовок, — ДО правок полей и пересчёта сумм:
@@ -181,13 +202,13 @@ func (c *Conn) emitSegment(payload []byte, streamOffset int, edits []strategy.Ta
 		_, _ = rand.Read(digest[:])
 		out, d, err = d.InsertTCPOption(out, packet.MD5SignatureOption(digest))
 		if err != nil {
-			return fmt.Errorf("packetexec: вставка MD5-опции: %w", err)
+			return nil, packet.Dissection{}, fmt.Errorf("packetexec: вставка MD5-опции: %w", err)
 		}
 	}
 	if insertIPv6Ext {
 		out, d, err = d.InsertIPv6HopByHop(out)
 		if err != nil {
-			return fmt.Errorf("packetexec: вставка Hop-by-Hop: %w", err)
+			return nil, packet.Dissection{}, fmt.Errorf("packetexec: вставка Hop-by-Hop: %w", err)
 		}
 	}
 
@@ -196,12 +217,12 @@ func (c *Conn) emitSegment(payload []byte, streamOffset int, edits []strategy.Ta
 			continue
 		}
 		if err := applyEdit(d, out, edits[i]); err != nil {
-			return err
+			return nil, packet.Dissection{}, err
 		}
 	}
 
 	if !d.RecomputeChecksums(out) {
-		return fmt.Errorf("packetexec: пересчёт сумм собранного пакета не удался")
+		return nil, packet.Dissection{}, fmt.Errorf("packetexec: пересчёт сумм собранного пакета не удался")
 	}
 
 	for i := range edits {
@@ -209,18 +230,11 @@ func (c *Conn) emitSegment(payload []byte, streamOffset int, edits []strategy.Ta
 			continue
 		}
 		if err := applyEdit(d, out, edits[i]); err != nil {
-			return err
+			return nil, packet.Dissection{}, err
 		}
 	}
 
-	if err := c.sink.Send(capture.Packet{Data: out, Dir: c.dir, Reinject: c.reinject}); err != nil {
-		return err
-	}
-	// Признак ставится после удачной отправки: отказ сборки или правки до
-	// отправки поток не начинает, и такой случай остаётся безопасным для
-	// отката.
-	c.sent = true
-	return nil
+	return out, d, nil
 }
 
 // Sent сообщает, ушёл ли хоть один пакет. По нему вызывающий решает, допустим

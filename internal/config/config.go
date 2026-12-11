@@ -142,6 +142,17 @@ type Config struct {
 	// явного согласия. Включается enabled: true. При выключенном поле
 	// остальные ничего не делают.
 	TransportFallback TransportFallback
+
+	// SynAckWSize — опциональное ограничение TCP Window (и Window Scale) на
+	// входящих SYN-ACK через отдельный узкий WinDivert-хэндл. По умолчанию
+	// выключено (Window == 0).
+	SynAckWSize SynAckWSizeConfig
+}
+
+// SynAckWSizeConfig задаёт параметры опционального wsize на SYN-ACK.
+type SynAckWSizeConfig struct {
+	Window      uint16
+	ScaleFactor int // -1 = не трогать, 0..14 = ограничить масштаб окна
 }
 
 // TransportFallback — настройка hosts-подмены (транспортный слой-A, 1.3.1).
@@ -304,6 +315,7 @@ func Default() *Config {
 		Parallelism: DefaultParallelism(),
 		Budgets:     DefaultBudgets(),
 		Retention:   DefaultRetention(),
+		SynAckWSize: SynAckWSizeConfig{ScaleFactor: -1},
 	}
 }
 
@@ -343,6 +355,12 @@ type wire struct {
 	ControlTargets []string `json:"control_targets"`
 
 	TransportFallback *transportFallbackWire `json:"transport_fallback"`
+	SynAckWSize       *synAckWSizeWire       `json:"syn_ack_wsize"`
+}
+
+type synAckWSizeWire struct {
+	Window      uint16 `json:"window"`
+	ScaleFactor *int   `json:"scale_factor"`
 }
 
 type radiusWire struct {
@@ -504,6 +522,16 @@ func parse(data []byte) (*Config, error) {
 			}}
 		}
 		cfg.TransportFallback = tf
+	}
+	if w.SynAckWSize != nil {
+		cfg.SynAckWSize.Window = w.SynAckWSize.Window
+		if w.SynAckWSize.ScaleFactor != nil {
+			sf := *w.SynAckWSize.ScaleFactor
+			if sf < -1 || sf > 14 {
+				return nil, fmt.Errorf("config: syn_ack_wsize.scale_factor должен быть в [-1..14], получено %d", sf)
+			}
+			cfg.SynAckWSize.ScaleFactor = sf
+		}
 	}
 	if w.Listen != "" {
 		cfg.Listen = w.Listen

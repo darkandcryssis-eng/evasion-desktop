@@ -216,6 +216,18 @@ func applyEdit(d packet.Dissection, buf []byte, e strategy.TamperParams) error {
 		if err := th.SetWindowScale(uint8(applyValue(e, uint64(cur)))); err != nil {
 			return fieldUnavailable(e.Field)
 		}
+	case strategy.FieldTCPTSVal:
+		th, ok := d.TCP(buf)
+		if !ok {
+			return fieldUnavailable(e.Field)
+		}
+		tsVal, tsEcr, err := th.Timestamp()
+		if err != nil {
+			return fieldUnavailable(e.Field)
+		}
+		if err := th.SetTimestamp(uint32(applyValue(e, uint64(tsVal))), tsEcr); err != nil {
+			return fieldUnavailable(e.Field)
+		}
 
 	default:
 		// FieldPayload и неизвестные поля: править наугад нельзя.

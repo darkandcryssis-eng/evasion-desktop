@@ -46,6 +46,7 @@ const (
 	TCPOptNop       uint8 = 1  // заполнитель
 	TCPOptMSS       uint8 = 2  // максимальный размер сегмента, 2 байта значения
 	TCPOptWindowScl uint8 = 3  // масштаб окна, 1 байт значения
+	TCPOptTimestamp uint8 = 8  // временная метка TCP (RFC 7323), 8 байт (TSval + TSecr)
 	TCPOptMD5       uint8 = 19 // MD5 Signature (RFC 2385), 16 байт значения
 )
 
@@ -288,6 +289,40 @@ func (h TCPHeader) SetWindowScale(v uint8) error {
 			return ErrOptionSize
 		}
 		opt.Value[0] = v
+		return nil
+	}
+	return ErrOptionNotFound
+}
+
+// Timestamp возвращает значения опции временной метки TCP (RFC 7323): TSval и TSecr.
+func (h TCPHeader) Timestamp() (tsVal, tsEcr uint32, err error) {
+	err = ErrOptionNotFound
+	for opt := range h.Options() {
+		if opt.Kind != TCPOptTimestamp {
+			continue
+		}
+		if len(opt.Value) != 8 {
+			return 0, 0, ErrOptionSize
+		}
+		tsVal = binary.BigEndian.Uint32(opt.Value[0:4])
+		tsEcr = binary.BigEndian.Uint32(opt.Value[4:8])
+		err = nil
+		break
+	}
+	return tsVal, tsEcr, err
+}
+
+// SetTimestamp записывает значения TSval и TSecr в опцию временной метки TCP на месте.
+func (h TCPHeader) SetTimestamp(tsVal, tsEcr uint32) error {
+	for opt := range h.Options() {
+		if opt.Kind != TCPOptTimestamp {
+			continue
+		}
+		if len(opt.Value) != 8 {
+			return ErrOptionSize
+		}
+		binary.BigEndian.PutUint32(opt.Value[0:4], tsVal)
+		binary.BigEndian.PutUint32(opt.Value[4:8], tsEcr)
 		return nil
 	}
 	return ErrOptionNotFound

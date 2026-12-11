@@ -25,8 +25,10 @@ var registry = map[core.ActionKind]kindSpec{
 	core.ActionTamper:     {newParams: func() Params { return &TamperParams{} }},
 	core.ActionFragment:   {newParams: func() Params { return &FragmentParams{} }},
 	core.ActionTCPOverlap: {newParams: func() Params { return &TCPOverlapParams{} }},
-	core.ActionMD5Sig:     {newParams: nil},
-	core.ActionIPv6Ext:    {newParams: nil},
+	core.ActionMD5Sig:        {newParams: nil},
+	core.ActionIPv6Ext:       {newParams: nil},
+	core.ActionHostFakeSplit: {newParams: func() Params { return &HostFakeSplitParams{} }},
+	core.ActionMultiSplit:    {newParams: func() Params { return &MultiSplitParams{} }},
 }
 
 // Kinds возвращает все известные виды примитивов. Порядок детерминирован
@@ -46,6 +48,8 @@ func Kinds() []core.ActionKind {
 		core.ActionTCPOverlap,
 		core.ActionMD5Sig,
 		core.ActionIPv6Ext,
+		core.ActionHostFakeSplit,
+		core.ActionMultiSplit,
 	}
 }
 

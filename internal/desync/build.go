@@ -3,6 +3,7 @@ package desync
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/core"
@@ -229,6 +230,20 @@ func (b *builder) walk(a *strategy.Action, u unit) ([]Op, error) {
 		u.insertIPv6Ext = true
 		return b.walk(a.Left, u)
 
+	case core.ActionHostFakeSplit:
+		p, ok := a.Params.(*strategy.HostFakeSplitParams)
+		if !ok {
+			return nil, ErrMalformedStrategy
+		}
+		return b.walkHostFakeSplit(u, p)
+
+	case core.ActionMultiSplit:
+		p, ok := a.Params.(*strategy.MultiSplitParams)
+		if !ok {
+			return nil, ErrMalformedStrategy
+		}
+		return b.walkMultiSplit(u, p)
+
 	default:
 		return nil, ErrMalformedStrategy
 	}
@@ -290,6 +305,265 @@ func (b *builder) walkTCPOverlap(u unit, p *strategy.TCPOverlapParams) ([]Op, er
 		StreamOffset: u.start,
 	}
 	return []Op{coverOp, realOp}, nil
+}
+
+// walkHostFakeSplit разворачивает ActionHostFakeSplit:
+// [0:beforeSNI] -> fakeHost(len=SNI, with fooling) -> split real SNI ([before:mid], [mid:after]) -> optional second fakeHost -> [afterSNI:len].
+func (b *builder) walkHostFakeSplit(u unit, p *strategy.HostFakeSplitParams) ([]Op, error) {
+	if u.synth {
+		return nil, fmt.Errorf("%w: host_fake_split неприменим к подменённому телу", ErrCutUnavailable)
+	}
+	absStart, okStart := b.in.resolveCut(core.CutBeforeSNI)
+	absEnd, okEnd := b.in.resolveCut(core.CutAfterSNI)
+	if !okStart || !okEnd {
+		return nil, fmt.Errorf("%w: у события нет границ SNI для host_fake_split", ErrCutUnavailable)
+	}
+	relStart := absStart - u.start
+	relEnd := absEnd - u.start
+	if relStart <= 0 || relEnd > len(u.payload) || relEnd-relStart < 2 {
+		return nil, fmt.Errorf("%w: границы SNI [%d,%d) вне нагрузки [%d,%d) для host_fake_split",
+			ErrCutUnavailable, absStart, absEnd, u.start, u.start+len(u.payload))
+	}
+
+	midKind := p.Mid
+	if midKind == core.CutNone {
+		midKind = core.CutInsideSLD
+	}
+	relMid := -1
+	if absMid, ok := b.in.resolveCut(midKind); ok {
+		if cand := absMid - u.start; cand > relStart && cand < relEnd {
+			relMid = cand
+		}
+	}
+	if relMid < 0 && midKind != core.CutInsideSNI {
+		if absMid, ok := b.in.resolveCut(core.CutInsideSNI); ok {
+			if cand := absMid - u.start; cand > relStart && cand < relEnd {
+				relMid = cand
+			}
+		}
+	}
+	if relMid < 0 {
+		relMid = relStart + (relEnd-relStart)/2
+	}
+
+	fakeHostBytes := fitFakeHost(p.Host, relEnd-relStart)
+	fakeUnit := u.clone()
+	fakeUnit.payload = fakeHostBytes
+	fakeUnit.start = u.start + relStart
+	fakeUnit.frame = FrameSegment
+	switch p.Fooling {
+	case "", "badsum":
+		fakeUnit.edits = append(fakeUnit.edits, strategy.TamperParams{
+			Field: strategy.FieldTCPChecksum,
+			Mode:  strategy.TamperCorrupt,
+		})
+	case "auto_ttl":
+		delta := uint64(p.AutoTTLDelta)
+		if delta == 0 {
+			delta = 1
+		}
+		fakeUnit.edits = append(fakeUnit.edits, strategy.TamperParams{
+			Field: strategy.FieldIPv4TTL,
+			Mode:  strategy.TamperAutoTTL,
+			Value: delta,
+		})
+	case "badseq":
+		fakeUnit.edits = append(fakeUnit.edits, strategy.TamperParams{
+			Field: strategy.FieldTCPSeq,
+			Mode:  strategy.TamperAdd,
+			Value: uint64(uint32(0xffffd8f0)), // -10000
+		})
+	case "badack":
+		fakeUnit.edits = append(fakeUnit.edits, strategy.TamperParams{
+			Field: strategy.FieldTCPAck,
+			Mode:  strategy.TamperAdd,
+			Value: uint64(uint32(0xfffeff30)), // -66000
+		})
+	case "datanoack":
+		fakeUnit.edits = append(fakeUnit.edits, strategy.TamperParams{
+			Field: strategy.FieldTCPFlags,
+			Mode:  strategy.TamperReplace,
+			Value: 0x08, // PSH без ACK
+		})
+	case "md5sig":
+		fakeUnit.insertMD5 = true
+	case "tcp_ts":
+		fakeUnit.edits = append(fakeUnit.edits, strategy.TamperParams{
+			Field: strategy.FieldTCPTSVal,
+			Mode:  strategy.TamperAdd,
+			Value: uint64(uint32(0xfff0bdc0)), // -1000000 (PAWS)
+		})
+	default:
+		return nil, ErrMalformedStrategy
+	}
+
+	var ops []Op
+	prefix := u.clone()
+	prefix.payload = u.payload[:relStart]
+	prefix.frame = FrameSegment
+	ops = append(ops, emit(prefix)...)
+
+	fakeOps := emit(fakeUnit)
+	ops = append(ops, fakeOps...)
+
+	part1 := u.clone()
+	part1.payload = u.payload[relStart:relMid]
+	part1.start = u.start + relStart
+	part1.frame = FrameSegment
+
+	part2 := u.clone()
+	part2.payload = u.payload[relMid:relEnd]
+	part2.start = u.start + relMid
+	part2.frame = FrameSegment
+
+	firstOps, secondOps := emit(part1), emit(part2)
+	if p.Order == strategy.FragReverse {
+		firstOps, secondOps = secondOps, firstOps
+	}
+	delayBefore(secondOps, time.Duration(p.DelayMs)*time.Millisecond)
+	ops = append(ops, firstOps...)
+	ops = append(ops, secondOps...)
+
+	if p.AfterFake {
+		ops = append(ops, emit(fakeUnit.clone())...)
+	}
+
+	if relEnd < len(u.payload) {
+		suffix := u.clone()
+		suffix.payload = u.payload[relEnd:]
+		suffix.start = u.start + relEnd
+		suffix.frame = FrameSegment
+		ops = append(ops, emit(suffix)...)
+	}
+	return ops, nil
+}
+
+// fitFakeHost возвращает безобидное имя хоста ровно targetLen байт, чтобы
+// фейковый сегмент точно накрыл интервал [before_sni, after_sni).
+func fitFakeHost(host string, targetLen int) []byte {
+	if host == "" {
+		host = "www.google.com"
+	}
+	if len(host) == targetLen {
+		return []byte(host)
+	}
+	if len(host) > targetLen {
+		// Берём правую часть (обычно домен верхнего уровня), убирая ведущую точку.
+		out := []byte(host[len(host)-targetLen:])
+		if len(out) > 0 && out[0] == '.' {
+			out[0] = 'a'
+		}
+		return out
+	}
+	// Дополняем ведущими поддоменами до точной длины targetLen.
+	out := make([]byte, targetLen)
+	pad := targetLen - len(host)
+	if pad == 1 {
+		out[0] = 'a'
+		copy(out[1:], host)
+		return out
+	}
+	for i := 0; i < pad-1; i++ {
+		if i > 0 && i%8 == 0 && i < pad-2 {
+			out[i] = '.'
+		} else {
+			out[i] = byte('a' + (i % 26))
+		}
+	}
+	out[pad-1] = '.'
+	copy(out[pad:], host)
+	return out
+}
+
+// walkMultiSplit разрезает единицу на N>=2 частей (TCP или IP) по структурным
+// точкам, смещениям или на равные части в прямом или обратном порядке.
+func (b *builder) walkMultiSplit(u unit, p *strategy.MultiSplitParams) ([]Op, error) {
+	L := len(u.payload)
+	if L < 2 {
+		return nil, fmt.Errorf("%w: multisplit требует минимум 2 байта нагрузки, получено %d", ErrCutUnavailable, L)
+	}
+
+	var cuts []int
+	if p.Parts >= 2 {
+		parts := p.Parts
+		if parts > L {
+			parts = L
+		}
+		for i := 1; i < parts; i++ {
+			pos := (L * i) / parts
+			if pos > 0 && pos < L {
+				cuts = append(cuts, pos)
+			}
+		}
+	} else {
+		for _, ck := range p.Cuts {
+			if u.synth {
+				return nil, fmt.Errorf("%w: точка %s неприменима к подменённому телу", ErrCutUnavailable, ck)
+			}
+			abs, ok := b.in.resolveCut(ck)
+			if !ok {
+				continue
+			}
+			rel := abs - u.start
+			if rel > 0 && rel < L {
+				cuts = append(cuts, rel)
+			}
+		}
+		for _, off := range p.Offsets {
+			if off > 0 && off < L {
+				cuts = append(cuts, off)
+			}
+		}
+	}
+
+	if len(cuts) == 0 {
+		return nil, fmt.Errorf("%w: multisplit не нашёл ни одной точки разреза в нагрузке %d байт", ErrCutUnavailable, L)
+	}
+
+	sort.Ints(cuts)
+	uniq := cuts[:0]
+	for _, c := range cuts {
+		if len(uniq) == 0 || uniq[len(uniq)-1] != c {
+			uniq = append(uniq, c)
+		}
+	}
+
+	frame := u.frame
+	if p.Proto == strategy.FragIP {
+		frame = FrameIPFragment
+	}
+
+	bounds := make([]int, 0, len(uniq)+2)
+	bounds = append(bounds, 0)
+	bounds = append(bounds, uniq...)
+	bounds = append(bounds, L)
+
+	groups := make([][]Op, 0, len(bounds)-1)
+	for i := 0; i < len(bounds)-1; i++ {
+		part := u.clone()
+		part.payload = u.payload[bounds[i]:bounds[i+1]]
+		part.start = u.start + bounds[i]
+		part.frame = frame
+		if emitted := emit(part); len(emitted) > 0 {
+			groups = append(groups, emitted)
+		}
+	}
+
+	if p.Order == strategy.FragReverse {
+		for i, j := 0, len(groups)-1; i < j; i, j = i+1, j-1 {
+			groups[i], groups[j] = groups[j], groups[i]
+		}
+	}
+
+	delay := time.Duration(p.DelayMs) * time.Millisecond
+	var out []Op
+	for i, g := range groups {
+		if i > 0 && delay > 0 {
+			delayBefore(g, delay)
+		}
+		out = append(out, g...)
+	}
+	return out, nil
 }
 
 // walkTamper применяет правку и спускается в единственную ветвь.

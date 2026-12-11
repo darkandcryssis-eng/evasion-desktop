@@ -17,7 +17,7 @@ var Domains = []string{
 	"youtubei.googleapis.com", "youtube.googleapis.com", "youtubeembeddedplayer.googleapis.com",
 	"jnn-pa.googleapis.com", "youtube-ui.l.google.com", "wide-youtube.l.google.com", "yt-video-upload.l.google.com",
 }
-var Profiles = []string{"current", "split", "overlap", "multisplit", "split-forward", "fake-split", "fake-overlap", "fake-multisplit", "fake-disorder", "fake-forward", "split-sld", "fake-sld", "badsum-split"}
+var Profiles = []string{"current", "split", "overlap", "multisplit", "split-forward", "fake-split", "fake-overlap", "fake-multisplit", "fake-disorder", "fake-forward", "split-sld", "fake-sld", "badsum-split", "fake-badack-sld", "fake-datanoack-sld", "hostfakesplit", "multidisorder"}
 
 // ImageProfiles — дополнительные профили только для узлов превью (ytimg.com):
 // их пробуют, когда сайт и видео идут, а картинки нет ни на одном общем профиле.
@@ -56,12 +56,21 @@ func Profile(name string, current *strategy.Strategy) (*strategy.Strategy, error
 		action = `{"kind":"tcp_overlap","params":{"preset":"tls_cover_681"}}`
 	case "cover-568":
 		action = `{"kind":"tcp_overlap","params":{"preset":"tls_cover_568_vk","offset":1}}`
-	case "fake-ttl-sld", "fake-badsum-sld":
+	case "fake-ttl-sld", "fake-badsum-sld", "fake-badack-sld", "fake-datanoack-sld":
 		tamper := `{"field":"ipv4_ttl","mode":"auto_ttl","value":1}`
-		if name == "fake-badsum-sld" {
+		switch name {
+		case "fake-badsum-sld":
 			tamper = `{"field":"tcp_checksum","mode":"corrupt"}`
+		case "fake-badack-sld":
+			tamper = `{"field":"tcp_ack","mode":"add","value":4294901296}`
+		case "fake-datanoack-sld":
+			tamper = `{"field":"tcp_flags","mode":"replace","value":8}`
 		}
 		action = `{"kind":"duplicate","left":{"kind":"tamper","params":` + tamper + `,"left":{"kind":"tamper","params":{"field":"payload","mode":"replace","preset":"tls_clienthello_google"},"left":{"kind":"send"}}},"right":{"kind":"fragment","params":{"proto":"tcp","at":"inside_sld","order":"forward"},"left":{"kind":"send"},"right":{"kind":"send"}}}`
+	case "hostfakesplit":
+		action = `{"kind":"host_fake_split","params":{"host":"www.google.com","mid":"inside_sld","order":"reverse","fooling":"badsum"}}`
+	case "multidisorder":
+		action = `{"kind":"multisplit","params":{"proto":"tcp","cuts":["record_header","before_sni","inside_sld","after_sni"],"order":"reverse"}}`
 	case "multisplit":
 		action = `{"kind":"tcp_overlap","params":{"preset":"tls_cover_681","offset":1}}`
 	case "split-forward":

@@ -43,6 +43,7 @@ const (
 	FieldTCPChecksum // контрольная сумма, 16 бит
 	FieldTCPMSS      // опция максимального размера сегмента, 16 бит
 	FieldTCPWScale   // опция масштаба окна, 8 бит
+	FieldTCPTSVal    // опция временной метки TCP TSval (RFC 7323), 32 бита
 
 	// --- тело ---
 	FieldPayload // полезная нагрузка (подмена фейковыми байтами)
@@ -82,6 +83,7 @@ var fieldTable = [...]fieldInfo{
 	FieldTCPChecksum: {text: "tcp_checksum", proto: "tcp", bitWidth: 16, isChecksum: true},
 	FieldTCPMSS:      {text: "tcp_mss", proto: "tcp", bitWidth: 16},
 	FieldTCPWScale:   {text: "tcp_wscale", proto: "tcp", bitWidth: 8},
+	FieldTCPTSVal:    {text: "tcp_ts_val", proto: "tcp", bitWidth: 32},
 
 	FieldPayload: {text: "payload", proto: "", isPayload: true},
 }
@@ -142,7 +144,7 @@ func (f FieldID) IsChecksum() bool {
 // заведомо отсутствующее поле на ClientHello-пакете: такая правка неисполнима и
 // лишь жжёт бюджет живых проб.
 func (f FieldID) IsTCPOption() bool {
-	return f == FieldTCPMSS || f == FieldTCPWScale
+	return f == FieldTCPMSS || f == FieldTCPWScale || f == FieldTCPTSVal
 }
 
 // MaxValue возвращает наибольшее числовое значение поля по его ширине;

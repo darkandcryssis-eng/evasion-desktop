@@ -166,8 +166,8 @@ func TestConnSegmentLimitSeqAndErrors(t *testing.T) {
 	if c.SendReal(ctx, desync.Op{Frame: desync.FrameSegment}) == nil || c.SendFake(ctx, desync.Op{Frame: desync.FrameSegment}) == nil {
 		t.Fatal("отменённый контекст")
 	}
-	if !errors.Is(c.SendFake(context.Background(), desync.Op{Frame: desync.FrameIPFragment}), ErrFrameUnsupported) {
-		t.Fatal("IP-фрагмент фейка")
+	if !errors.Is(c.SendFake(context.Background(), desync.Op{Frame: desync.Framing(99)}), ErrFrameUnsupported) {
+		t.Fatal("неизвестный framing фейка")
 	}
 	sink.err = errors.New("driver closed")
 	if err := c.SendReal(context.Background(), desync.Op{Payload: tlsPayload[:4], Frame: desync.FrameSegment}); !errors.Is(err, sink.err) {

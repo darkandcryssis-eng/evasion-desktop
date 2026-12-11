@@ -62,7 +62,7 @@ type youtubePacketSink struct{ capture.PacketSink }
 func (s youtubePacketSink) Send(p capture.Packet) error {
 	d, err := packet.Dissect(p.Data)
 	if err == nil && d.Version == packet.Version4 {
-		if h, ok := d.IPv4(p.Data); ok {
+		if h, ok := d.IPv4(p.Data); ok && h.FragOffset() == 0 && h.Flags()&0x01 == 0 {
 			h.SetID(0)
 			h.RecomputeChecksum()
 		}

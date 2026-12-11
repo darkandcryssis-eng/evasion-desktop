@@ -430,28 +430,29 @@ func TestNewConnRejectsNonTCP(t *testing.T) {
 	}
 }
 
-// TestIPFragmentUnsupported — IP-фрагментация пока отвергается явно.
-func TestIPFragmentUnsupported(t *testing.T) {
-	conn := newConn(t, &capture.SyntheticSink{}, nil)
+// TestIPFragmentSplitsPacket — IP-фрагментация поддерживается и режет пакет на IP-фрагменты.
+func TestIPFragmentSplitsPacket(t *testing.T) {
+	sink := &capture.SyntheticSink{}
+	conn := newConn(t, sink, nil)
 	err := conn.SendReal(context.Background(), desync.Op{Kind: desync.OpSendReal, Payload: tlsPayload, Frame: desync.FrameIPFragment})
-	if err == nil {
-		t.Fatalf("IP-фрагментация должна отвергаться")
+	if err != nil {
+		t.Fatalf("SendReal FrameIPFragment: %v", err)
+	}
+	if len(sink.Sent()) < 2 {
+		t.Fatalf("ожидалось минимум 2 IP-фрагмента, получено %d", len(sink.Sent()))
 	}
 }
 
-// TestCapabilities — объявлен набор этапа 1 без IP-фрагментации.
+// TestCapabilities — объявлен полный набор этапа 1, включая IP-фрагментацию.
 func TestCapabilities(t *testing.T) {
 	caps := Capabilities()
 	for _, want := range []core.Capability{
-		core.CapFragmentTCP, core.CapDelay, core.CapTamper,
+		core.CapFragmentTCP, core.CapFragmentIP, core.CapDelay, core.CapTamper,
 		core.CapTamperChecksumCorrupt, core.CapDuplicate, core.CapDrop, core.CapReorder,
 	} {
 		if !caps.Has(want) {
 			t.Errorf("ожидалась возможность %s", want)
 		}
-	}
-	if caps.Has(core.CapFragmentIP) {
-		t.Errorf("IP-фрагментация пока не должна объявляться")
 	}
 }
 

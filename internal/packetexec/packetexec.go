@@ -21,6 +21,7 @@ import (
 func Capabilities() core.PrimitiveSet {
 	return core.PrimitiveSet(0).
 		With(core.CapFragmentTCP).
+		With(core.CapFragmentIP).
 		With(core.CapDelay).
 		With(core.CapTamper).
 		With(core.CapTamperChecksumCorrupt).

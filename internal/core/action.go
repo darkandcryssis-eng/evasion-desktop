@@ -99,31 +99,43 @@ const (
 	// Арность 1 (как Tamper/MD5Sig): пометка и спуск в ветвь. Параметров нет.
 	// Требует CapIPv6ExtHeader — только у пакетного исполнителя.
 	ActionIPv6Ext
+
+	// ActionHostFakeSplit — лист: прикрыть SNI фейковым хостом той же длины
+	// (с порчей/TTL/badack/datanoack/md5sig/tcp_ts) и разрезать настоящий SNI
+	// на две части в заданном порядке.
+	ActionHostFakeSplit
+
+	// ActionMultiSplit — лист: разрезать нагрузку на N>=2 сегментов (TCP или IP)
+	// по списку структурных точек, смещений или на равные части в прямом
+	// (multisplit) или обратном (multidisorder) порядке.
+	ActionMultiSplit
 )
 
 // Строковые метки видов действий для текстовой сериализации.
 const (
-	actionSendText       = "send"
-	actionDropText       = "drop"
-	actionDuplicateText  = "duplicate"
-	actionTamperText     = "tamper"
-	actionFragmentText   = "fragment"
-	actionTCPOverlapText = "tcp_overlap"
-	actionMD5SigText     = "md5sig"
-	actionIPv6ExtText    = "ipv6_ext"
+	actionSendText          = "send"
+	actionDropText          = "drop"
+	actionDuplicateText     = "duplicate"
+	actionTamperText        = "tamper"
+	actionFragmentText      = "fragment"
+	actionTCPOverlapText    = "tcp_overlap"
+	actionMD5SigText        = "md5sig"
+	actionIPv6ExtText       = "ipv6_ext"
+	actionHostFakeSplitText = "host_fake_split"
+	actionMultiSplitText    = "multisplit"
 )
 
-// IsLeaf сообщает, является ли вид терминальным листом (Send, Drop, TCPOverlap).
+// IsLeaf сообщает, является ли вид терминальным листом (без дочерних ветвей).
 // Листья не имеют дочерних ветвей; это используют и валидация, и обход дерева.
 func (k ActionKind) IsLeaf() bool {
-	return k == ActionSend || k == ActionDrop || k == ActionTCPOverlap
+	return k == ActionSend || k == ActionDrop || k == ActionTCPOverlap || k == ActionHostFakeSplit || k == ActionMultiSplit
 }
 
 // Arity возвращает число обязательных дочерних ветвей для вида узла.
 // Второе возвращаемое значение — признак того, что вид вообще известен.
 func (k ActionKind) Arity() (n int, ok bool) {
 	switch k {
-	case ActionSend, ActionDrop, ActionTCPOverlap:
+	case ActionSend, ActionDrop, ActionTCPOverlap, ActionHostFakeSplit, ActionMultiSplit:
 		return 0, true
 	case ActionTamper, ActionMD5Sig, ActionIPv6Ext:
 		return 1, true
@@ -153,6 +165,10 @@ func (k ActionKind) String() string {
 		return actionMD5SigText
 	case ActionIPv6Ext:
 		return actionIPv6ExtText
+	case ActionHostFakeSplit:
+		return actionHostFakeSplitText
+	case ActionMultiSplit:
+		return actionMultiSplitText
 	default:
 		return fmt.Sprintf("ActionKind(%d)", uint8(k))
 	}
@@ -186,6 +202,10 @@ func (k *ActionKind) UnmarshalText(text []byte) error {
 		*k = ActionMD5Sig
 	case actionIPv6ExtText:
 		*k = ActionIPv6Ext
+	case actionHostFakeSplitText:
+		*k = ActionHostFakeSplit
+	case actionMultiSplitText:
+		*k = ActionMultiSplit
 	default:
 		return fmt.Errorf("core: неизвестный вид действия %q", string(text))
 	}

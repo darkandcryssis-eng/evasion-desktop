@@ -182,6 +182,18 @@ func cloneParams(p strategy.Params) strategy.Params {
 	case *strategy.TCPOverlapParams:
 		cp := *v
 		return &cp
+	case *strategy.HostFakeSplitParams:
+		cp := *v
+		return &cp
+	case *strategy.MultiSplitParams:
+		cp := *v
+		if len(v.Cuts) > 0 {
+			cp.Cuts = append([]core.CutKind(nil), v.Cuts...)
+		}
+		if len(v.Offsets) > 0 {
+			cp.Offsets = append([]int(nil), v.Offsets...)
+		}
+		return &cp
 	default:
 		// nil (листья Send/Drop, Duplicate) или неизвестный тип: копировать
 		// нечего.
