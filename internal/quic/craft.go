@@ -81,7 +81,7 @@ func prepareSplit(datagram []byte) (initialHeader, []byte, tlsparse.ClientHello,
 	if !ok {
 		return hdr, nil, tlsparse.ClientHello{}, false
 	}
-	key, iv, hp, ok := deriveClientKeys(hdr.dcid)
+	key, iv, hp, ok := deriveClientKeysForVersion(hdr.dcid, hdr.version)
 	if !ok {
 		return hdr, nil, tlsparse.ClientHello{}, false
 	}
@@ -107,11 +107,11 @@ func splitAt(hdr initialHeader, hello []byte, at int) ([][]byte, bool) {
 	if at <= 0 || at >= len(hello) {
 		return nil, false
 	}
-	first, err := sealClientInitial(hdr.dcid, hdr.scid, hdr.token, 0, cryptoFrame(0, hello[:at]), minInitialDatagram)
+	first, err := sealClientInitialForVersion(hdr.version, hdr.dcid, hdr.scid, hdr.token, 0, cryptoFrame(0, hello[:at]), minInitialDatagram)
 	if err != nil {
 		return nil, false
 	}
-	second, err := sealClientInitial(hdr.dcid, hdr.scid, hdr.token, 1, cryptoFrame(at, hello[at:]), minInitialDatagram)
+	second, err := sealClientInitialForVersion(hdr.version, hdr.dcid, hdr.scid, hdr.token, 1, cryptoFrame(at, hello[at:]), minInitialDatagram)
 	if err != nil {
 		return nil, false
 	}
@@ -129,7 +129,7 @@ func PeekSNI(datagram []byte) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	key, iv, hp, ok := deriveClientKeys(hdr.dcid)
+	key, iv, hp, ok := deriveClientKeysForVersion(hdr.dcid, hdr.version)
 	if !ok {
 		return "", false
 	}
@@ -173,7 +173,7 @@ func RewriteInitialReorder(datagram []byte) ([]byte, bool) {
 	if !ok {
 		return nil, false
 	}
-	key, iv, hp, ok := deriveClientKeys(hdr.dcid)
+	key, iv, hp, ok := deriveClientKeysForVersion(hdr.dcid, hdr.version)
 	if !ok {
 		return nil, false
 	}
@@ -191,25 +191,69 @@ func RewriteInitialReorder(datagram []byte) ([]byte, bool) {
 	if !ok {
 		return nil, false
 	}
-	// Требуем единственный CRYPTO-кадр от нуля: тогда переписав его, мы точно
-	// не теряем и не дублируем данные рукопожатия этого пакета.
-	if len(pieces) != 1 || pieces[0].offset != 0 {
+	// Поддерживаем как одиночный Initial (во всю датаграмму), так и склеенную
+	// (coalesced) датаграмму, где за Initial идёт следующий пакет (RFC 9000 §12.2):
+	// переписываем только первый Initial, сохраняя хвост датаграммы нетронутым.
+	initialEnd := hdr.pnOffset + hdr.length
+	if initialEnd > len(datagram) {
 		return nil, false
 	}
+	if len(pieces) != 1 {
+		return nil, false
+	}
+	baseOff := int(pieces[0].offset)
 	data := pieces[0].data
 	if len(data) < 2 {
 		return nil, false
 	}
 
+	// Если в этом пакете виден SNI, режем прямо внутри него (чтобы DPI не
+	// получил целое имя ни в одном CRYPTO-кадре); иначе — пополам.
 	mid := len(data) / 2
-	frames := cryptoFrame(mid, data[mid:])
-	frames = append(frames, cryptoFrame(0, data[:mid])...)
+	if baseOff == 0 {
+		if ch, err := tlsparse.ParseClientHelloMessage(data); err == nil && ch.SNILen >= 2 {
+			cut := ch.SNIOff + ch.SNILen/2
+			if cut > 0 && cut < len(data) {
+				mid = cut
+			}
+		} else if name, ok := tlsparse.ScanSNI(data); ok && len(name) >= 2 {
+			// ScanSNI возвращает представление буфера data; находим его смещение.
+			if off := sniSliceOffset(data, name); off >= 0 {
+				cut := off + len(name)/2
+				if cut > 0 && cut < len(data) {
+					mid = cut
+				}
+			}
+		}
+	}
+	frames := cryptoFrame(baseOff+mid, data[mid:])
+	frames = append(frames, cryptoFrame(baseOff, data[:mid])...)
 
-	out, err := sealClientInitial(hdr.dcid, hdr.scid, hdr.token, byte(pn), frames, len(datagram))
+	rewritten, err := sealClientInitialForVersion(hdr.version, hdr.dcid, hdr.scid, hdr.token, byte(pn), frames, initialEnd)
 	if err != nil {
 		return nil, false
 	}
+	if initialEnd == len(datagram) {
+		return rewritten, true
+	}
+	out := make([]byte, len(datagram))
+	copy(out, rewritten)
+	copy(out[initialEnd:], datagram[initialEnd:])
 	return out, true
+}
+
+// sniSliceOffset вычисляет смещение подсреза sub внутри buf по данным или
+// байтовому поиску.
+func sniSliceOffset(buf, sub []byte) int {
+	if len(sub) == 0 || len(sub) > len(buf) {
+		return -1
+	}
+	for i := 0; i <= len(buf)-len(sub); i++ {
+		if &buf[i] == &sub[0] {
+			return i
+		}
+	}
+	return -1
 }
 
 // cryptoFrame собирает CRYPTO-кадр QUIC (RFC 9000, 19.6): тип, смещение в
@@ -229,7 +273,11 @@ func cryptoFrame(offset int, data []byte) []byte {
 // Номер пакета берём однобайтовым: в первом полёте клиента их единицы, 256
 // значений с запасом хватает, а короткий номер упрощает защиту заголовка.
 func sealClientInitial(dcid, scid, token []byte, pn byte, frames []byte, target int) ([]byte, error) {
-	key, iv, hp, ok := deriveClientKeys(dcid)
+	return sealClientInitialForVersion(quicVersion1, dcid, scid, token, pn, frames, target)
+}
+
+func sealClientInitialForVersion(version uint32, dcid, scid, token []byte, pn byte, frames []byte, target int) ([]byte, error) {
+	key, iv, hp, ok := deriveClientKeysForVersion(dcid, version)
 	if !ok {
 		return nil, errors.New("quic: вывод ключей для сборки Initial не удался")
 	}
@@ -239,8 +287,11 @@ func sealClientInitial(dcid, scid, token []byte, pn byte, frames []byte, target 
 	// заголовка и не создавала обратной связи при расчёте добивки.
 	header := func(length int) []byte {
 		// Первый байт (до защиты): длинный заголовок (0x80), фиксированный бит
-		// (0x40), тип Initial (00), длина номера пакета 1 (младшие биты 00).
-		h := []byte{0xC0, 0x00, 0x00, 0x00, 0x01}
+		// (0x40), тип Initial (00 для v1 / 01 для v2), длина номера пакета 1.
+		h := []byte{
+			initialFirstByte(version, 1),
+			byte(version >> 24), byte(version >> 16), byte(version >> 8), byte(version),
+		}
 		h = append(h, byte(len(dcid)))
 		h = append(h, dcid...)
 		h = append(h, byte(len(scid)))

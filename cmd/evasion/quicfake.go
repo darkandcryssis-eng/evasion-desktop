@@ -7,6 +7,7 @@ import (
 
 	"github.com/fitting-1c/evasion/internal/capture"
 	"github.com/fitting-1c/evasion/internal/discordvoice"
+	"github.com/fitting-1c/evasion/internal/packet"
 	"github.com/fitting-1c/evasion/internal/quic"
 )
 
@@ -49,10 +50,10 @@ type quicFakeFlow struct {
 
 func newQUICFake() *quicFake { return &quicFake{flows: map[quicFlowID]*quicFakeFlow{}} }
 
-// quicInitial сообщает, что датаграмма начинается с пакета Initial QUIC v1.
+// quicInitial сообщает, что датаграмма начинается с пакета Initial QUIC v1 или v2.
 func quicInitial(payload []byte) bool {
-	return len(payload) >= 5 && payload[0]&0xf0 == 0xc0 &&
-		payload[1] == 0 && payload[2] == 0 && payload[3] == 0 && payload[4] == 1
+	_, ok := quic.IsClientInitial(payload)
+	return ok
 }
 
 // step решает судьбу датаграммы потока YouTube. failed — рукопожатие потока
@@ -94,8 +95,16 @@ func quicFakePacket(pkt capture.Packet) (capture.Packet, bool) {
 	if _, err := rand.Read(dcid); err != nil {
 		return capture.Packet{}, false
 	}
+	version := quic.Version1
+	if d, err := packet.Dissect(pkt.Data); err == nil {
+		if pl, ok := d.Payload(pkt.Data); ok {
+			if v, ok := quic.IsClientInitial(pl); ok {
+				version = v
+			}
+		}
+	}
 	variant, _ := rand.Int(rand.Reader, big.NewInt(int64(len(quicFakeHosts))))
-	initial, ok := quic.BuildClientInitial(quicFakeHosts[variant.Int64()], dcid)
+	initial, ok := quic.BuildClientInitialForVersion(version, quicFakeHosts[variant.Int64()], dcid)
 	if !ok {
 		return capture.Packet{}, false
 	}

@@ -143,7 +143,7 @@ func (r *Reassembler) Offer(datagram []byte, now time.Time) (string, bool) {
 		return "", false
 	}
 
-	k, iv, hp, ok := deriveClientKeys(hdr.dcid)
+	k, iv, hp, ok := deriveClientKeysForVersion(hdr.dcid, hdr.version)
 	if !ok {
 		a.failed = true
 		r.stats.Failed++
@@ -160,10 +160,10 @@ func (r *Reassembler) Offer(datagram []byte, now time.Time) (string, bool) {
 	for off < len(datagram) {
 		h, ok := parseInitialHeader(datagram[off:])
 		if !ok {
-			break // дальше не Initial v1 (паддинг/другой тип/хвост) — выходим
+			break // дальше не Initial v1/v2 (паддинг/другой тип/хвост) — выходим
 		}
-		if hex.EncodeToString(h.dcid) != key {
-			break // чужой DCID в склейке — не часть этого рукопожатия
+		if h.version != hdr.version || hex.EncodeToString(h.dcid) != key {
+			break // другая версия или чужой DCID в склейке — не часть этого рукопожатия
 		}
 		pt, _, ok := unprotect(datagram[off:], h, k, iv, hp)
 		if !ok {

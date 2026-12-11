@@ -11,7 +11,8 @@ import (
 	"github.com/fitting-1c/evasion/internal/tlsparse"
 )
 
-// Константы расшифровки клиентского Initial QUIC v1 (RFC 9001, раздел 5).
+// Константы расшифровки клиентского Initial QUIC v1 (RFC 9001, раздел 5) и
+// QUIC v2 (RFC 9369, раздел 5).
 var (
 	// initialSalt — фиксированная соль QUIC v1 для вывода начальных секретов
 	// (RFC 9001, раздел 5.2). Публичная: начальная защита скрывает не
@@ -21,12 +22,22 @@ var (
 		0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17,
 		0x9a, 0xe6, 0xa4, 0xc8, 0x0c, 0xad, 0xcc, 0xbb, 0x7f, 0x0a,
 	}
+	// initialSaltV2 — фиксированная соль QUIC v2 (RFC 9369, раздел 5.2).
+	initialSaltV2 = []byte{
+		0x0d, 0xed, 0xe3, 0xde, 0xf7, 0x00, 0xa6, 0xdb, 0x81, 0x93,
+		0x81, 0xbe, 0x6e, 0x26, 0x9d, 0xcb, 0xf9, 0xbd, 0x2e, 0xd9,
+	}
 )
 
 const (
-	// quicVersion1 — номер версии QUIC v1 (RFC 9000). Другие версии выводят
-	// ключи иначе; их не трогаем и честно отказываемся.
-	quicVersion1 = 0x00000001
+	// Version1 — номер версии QUIC v1 (RFC 9000).
+	Version1 uint32 = 0x00000001
+	// Version2 — номер версии QUIC v2 (RFC 9369).
+	Version2 uint32 = 0x6b3343cf
+	// quicVersion1 — внутренний псевдоним Version1.
+	quicVersion1 = Version1
+	// quicVersion2 — внутренний псевдоним Version2.
+	quicVersion2 = Version2
 	// maxCIDLen — предел длины Connection ID в QUIC v1 (RFC 9000, 17.2).
 	maxCIDLen = 20
 	// sampleLen — длина выборки для снятия защиты заголовка (RFC 9001, 5.4.2).
@@ -63,7 +74,7 @@ func ExtractSNI(datagram []byte) (string, bool) {
 		return "", false
 	}
 
-	key, iv, hp, ok := deriveClientKeys(hdr.dcid)
+	key, iv, hp, ok := deriveClientKeysForVersion(hdr.dcid, hdr.version)
 	if !ok {
 		return "", false
 	}
@@ -91,7 +102,9 @@ func ExtractSNI(datagram []byte) (string, bool) {
 
 // initialHeader — разобранный открытый заголовок клиентского Initial.
 type initialHeader struct {
-	dcid []byte
+	// version — версия QUIC (Version1 или Version2).
+	version uint32
+	dcid    []byte
 	// scid — Source Connection ID клиента. Сохраняется, чтобы при пересборке
 	// Initial (десинк) отдать его без изменений; ключи от него не зависят.
 	scid []byte
@@ -104,27 +117,53 @@ type initialHeader struct {
 	length int
 }
 
+// IsClientInitial сообщает, начинается ли датаграмма с заголовка клиентского
+// Initial QUIC v1 (тип 00) или QUIC v2 (тип 01), и возвращает номер версии.
+func IsClientInitial(b []byte) (uint32, bool) {
+	if len(b) < 5 {
+		return 0, false
+	}
+	first := b[0]
+	if first&0x80 == 0 || first&0x40 == 0 {
+		return 0, false
+	}
+	pktType := (first & 0x30) >> 4
+	ver := binary.BigEndian.Uint32(b[1:5])
+	switch ver {
+	case quicVersion1:
+		return ver, pktType == 0
+	case quicVersion2:
+		return ver, pktType == 1
+	default:
+		return 0, false
+	}
+}
+
+// initialFirstByte возвращает первый байт незащищённого длинного заголовка
+// Initial для заданной версии QUIC и длины номера пакета (1..4).
+func initialFirstByte(version uint32, pnLen int) byte {
+	// Long header (0x80) | Fixed bit (0x40) | Packet Type | (pnLen - 1).
+	base := byte(0xC0) // QUIC v1: Initial == 0b00
+	if version == quicVersion2 {
+		base = 0xD0 // QUIC v2 (RFC 9369 §3.2): Initial == 0b01
+	}
+	return base | byte(pnLen-1)
+}
+
 // parseInitialHeader разбирает открытую часть заголовка клиентского Initial
-// QUIC v1 (RFC 9000, 17.2 и 17.2.2). Возвращает false на всём, что не является
-// таким пакетом: короткий заголовок, не v1, порча длин.
+// QUIC v1 (RFC 9000) или QUIC v2 (RFC 9369). Возвращает false на всём, что не
+// является таким пакетом: короткий заголовок, неподдерживаемая версия, порча длин.
 func parseInitialHeader(b []byte) (initialHeader, bool) {
 	var h initialHeader
 	// Нужны хотя бы первый байт, версия (4) и две длины CID (по 1).
 	if len(b) < 7 {
 		return h, false
 	}
-	first := b[0]
-	// Длинный заголовок: старший бит 1. Фиксированный бит обязан быть 1.
-	if first&0x80 == 0 || first&0x40 == 0 {
+	ver, ok := IsClientInitial(b)
+	if !ok {
 		return h, false
 	}
-	// Тип пакета в битах 5–4; Initial == 00.
-	if (first&0x30)>>4 != 0 {
-		return h, false
-	}
-	if binary.BigEndian.Uint32(b[1:5]) != quicVersion1 {
-		return h, false
-	}
+	h.version = ver
 	off := 5
 	dcidLen := int(b[off])
 	off++
@@ -170,10 +209,26 @@ func parseInitialHeader(b []byte) (initialHeader, bool) {
 	return h, true
 }
 
-// deriveClientKeys выводит ключ, IV и ключ защиты заголовка клиента из DCID
-// (RFC 9001, 5.2). AEAD клиентского Initial — всегда AES-128-GCM.
+// deriveClientKeys выводит ключи QUIC v1 (обёртка для совместимости).
 func deriveClientKeys(dcid []byte) (key, iv, hp []byte, ok bool) {
-	initialSecret, err := hkdf.Extract(sha256.New, dcid, initialSalt)
+	return deriveClientKeysForVersion(dcid, quicVersion1)
+}
+
+// deriveClientKeysForVersion выводит ключ, IV и ключ защиты заголовка клиента
+// из DCID для QUIC v1 (RFC 9001 §5.2) или QUIC v2 (RFC 9369 §5.1).
+// AEAD клиентского Initial — всегда AES-128-GCM.
+func deriveClientKeysForVersion(dcid []byte, version uint32) (key, iv, hp []byte, ok bool) {
+	salt := initialSalt
+	keyLabel, ivLabel, hpLabel := "quic key", "quic iv", "quic hp"
+	switch version {
+	case quicVersion1:
+	case quicVersion2:
+		salt = initialSaltV2
+		keyLabel, ivLabel, hpLabel = "quicv2 key", "quicv2 iv", "quicv2 hp"
+	default:
+		return nil, nil, nil, false
+	}
+	initialSecret, err := hkdf.Extract(sha256.New, dcid, salt)
 	if err != nil {
 		return nil, nil, nil, false
 	}
@@ -181,13 +236,13 @@ func deriveClientKeys(dcid []byte) (key, iv, hp []byte, ok bool) {
 	if err != nil {
 		return nil, nil, nil, false
 	}
-	if key, err = expandLabel(clientSecret, "quic key", 16); err != nil {
+	if key, err = expandLabel(clientSecret, keyLabel, 16); err != nil {
 		return nil, nil, nil, false
 	}
-	if iv, err = expandLabel(clientSecret, "quic iv", 12); err != nil {
+	if iv, err = expandLabel(clientSecret, ivLabel, 12); err != nil {
 		return nil, nil, nil, false
 	}
-	if hp, err = expandLabel(clientSecret, "quic hp", 16); err != nil {
+	if hp, err = expandLabel(clientSecret, hpLabel, 16); err != nil {
 		return nil, nil, nil, false
 	}
 	return key, iv, hp, true

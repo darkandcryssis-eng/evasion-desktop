@@ -13,18 +13,32 @@ import (
 const initialDatagramSize = 1200
 
 // BuildClientInitial собирает настоящую клиентскую датаграмму QUIC v1 Initial с
-// ClientHello для имени sni: начальная защита наложена по RFC 9001, так что
-// любой разборщик (включая DPI) снимает её и видит имя. dcid — идентификатор
-// соединения назначения, 8–20 байт; от него зависят ключи.
-//
-// Нужна как подделка «постороннего QUIC» перед началом UDP-потока, который
-// DPI иначе опознал бы по первому пакету.
+// ClientHello для имени sni.
 func BuildClientInitial(sni string, dcid []byte) ([]byte, bool) {
+	return BuildClientInitialForVersion(Version1, sni, dcid)
+}
+
+// BuildClientInitialV2 собирает настоящую клиентскую датаграмму QUIC v2 Initial
+// (RFC 9369) с ClientHello для имени sni.
+func BuildClientInitialV2(sni string, dcid []byte) ([]byte, bool) {
+	return BuildClientInitialForVersion(Version2, sni, dcid)
+}
+
+// BuildClientInitialForVersion собирает клиентскую датаграмму Initial для
+// заданной версии QUIC (Version1 или Version2) с ClientHello для имени sni.
+func BuildClientInitialForVersion(version uint32, sni string, dcid []byte) ([]byte, bool) {
 	if len(dcid) < 8 || len(dcid) > 20 {
 		return nil, false
 	}
+	if version != Version1 && version != Version2 {
+		return nil, false
+	}
 	const pnLen = 4
-	header := []byte{0xc0 | (pnLen - 1), 0x00, 0x00, 0x00, 0x01, byte(len(dcid))}
+	header := []byte{
+		initialFirstByte(version, pnLen),
+		byte(version >> 24), byte(version >> 16), byte(version >> 8), byte(version),
+		byte(len(dcid)),
+	}
 	header = append(header, dcid...)
 	header = append(header, 0x00) // SCID пуст
 	header = append(header, 0x00) // токена нет
@@ -47,7 +61,7 @@ func BuildClientInitial(sni string, dcid []byte) ([]byte, bool) {
 	pnOffset := len(header)
 	header = append(header, 0, 0, 0, 0) // номер пакета 0
 
-	key, iv, hp, ok := deriveClientKeys(dcid)
+	key, iv, hp, ok := deriveClientKeysForVersion(dcid, version)
 	if !ok {
 		return nil, false
 	}

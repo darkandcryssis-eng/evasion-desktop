@@ -45,9 +45,13 @@ func TestQUICFakeFallsBackToBlock(t *testing.T) {
 func TestQUICInitial(t *testing.T) {
 	initial, ok := quic.BuildClientInitial("www.youtube.com", []byte{1, 2, 3, 4, 5, 6, 7, 8})
 	if !ok || !quicInitial(initial) {
-		t.Fatal("Initial не распознан")
+		t.Fatal("Initial v1 не распознан")
 	}
-	for _, p := range [][]byte{nil, {0x40, 0, 0, 0, 1}, {0xe0, 0, 0, 0, 1}, {0xc0, 0, 0, 0, 2}} {
+	initialV2, ok := quic.BuildClientInitialV2("www.youtube.com", []byte{1, 2, 3, 4, 5, 6, 7, 8})
+	if !ok || !quicInitial(initialV2) {
+		t.Fatal("Initial v2 не распознан")
+	}
+	for _, p := range [][]byte{nil, {0x40, 0, 0, 0, 1}, {0xe0, 0, 0, 0, 1}, {0xc0, 0, 0, 0, 2}, {0xc0, 0x6b, 0x33, 0x43, 0xcf}} {
 		if quicInitial(p) {
 			t.Fatalf("%x принят за Initial", p)
 		}
