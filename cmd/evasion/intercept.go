@@ -22,6 +22,7 @@ import (
 	"github.com/fitting-1c/evasion/internal/config"
 	"github.com/fitting-1c/evasion/internal/control"
 	"github.com/fitting-1c/evasion/internal/core"
+	"github.com/fitting-1c/evasion/internal/dnsproxy"
 	"github.com/fitting-1c/evasion/internal/flow"
 	"github.com/fitting-1c/evasion/internal/intercept"
 	"github.com/fitting-1c/evasion/internal/iplist"
@@ -675,6 +676,14 @@ func runIntercept(opts interceptOptions) error {
 	}
 	pipeline.add(startUnifiedInboundObserver(ctx, engine, youtube, logger, diag))
 	pipeline.add(startSynAckWSize(ctx, cfg.SynAckWSize, cfg.Observe, logger))
+	if runtime.GOOS == "darwin" {
+		if dp, derr := dnsproxy.Start(ctx, dnsproxy.Options{Listen: dnsproxy.DefaultListen, Logger: logger}); derr == nil {
+			pipeline.add(dp.Close)
+			logger.Info("macOS: запущен локальный DNS-прокси (dnsshield)", "listen", dp.Addr())
+		} else {
+			logger.Warn("macOS: локальный DNS-прокси недоступен", "ошибка", derr)
+		}
+	}
 
 	youtubeListen := ""
 	if youtube != nil {

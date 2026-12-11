@@ -34,13 +34,15 @@ import (
 // отправляет дальше без изменений.
 
 const (
-	pfAnchor  = "com.apple/evasion"
-	tokenFile = "/var/run/evasion-pf.token"
-	lockFile  = "/var/run/evasion-pf.lock"
-	utunLocal = "10.211.77.1"
-	utunPeer  = "10.211.77.2"
-	queueLen  = 4096
-	maxPacket = 0xffff
+	pfAnchor   = "com.apple/evasion"
+	tokenFile  = "/var/run/evasion-pf.token"
+	lockFile   = "/var/run/evasion-pf.lock"
+	utunLocal  = "10.211.77.1"
+	utunPeer   = "10.211.77.2"
+	utunLocal6 = "fd11:77::1"
+	utunPeer6  = "fd11:77::2"
+	queueLen   = 4096
+	maxPacket  = 0xffff
 )
 
 // ErrNoEthernet — маршрут по умолчанию идёт не через Ethernet/Wi-Fi (например,
@@ -59,6 +61,9 @@ type Handle struct {
 	stopped  atomic.Bool
 	once     sync.Once
 	last     []byte
+	inbound  bool
+	bpfFD    int
+	obsDone  chan struct{}
 }
 
 var (
@@ -69,11 +74,14 @@ var (
 var bufPool = sync.Pool{New: func() any { b := make([]byte, 0, 2048); return &b }}
 
 type link struct {
-	iface   string
-	gateway string
-	mtu     int
-	header  [14]byte
-	bpf     int
+	iface    string
+	gateway  string
+	gateway6 string
+	hasV6    bool
+	mtu      int
+	header   [14]byte
+	header6  [14]byte
+	bpf      int
 }
 
 type hub struct {
@@ -100,9 +108,12 @@ func OpenScopedPriority(filter string, priority int16) (*Handle, error) {
 	return OpenPriority(filter, priority)
 }
 
-// Observe на macOS не поддержан: копию пакета без задержки оригинала pf не даёт.
-func Observe(string) (*Handle, error) {
-	return nil, errors.New("windivert: режим наблюдения на macOS не поддержан")
+// Observe открывает лёгкий пассивный входящий BPF-наблюдатель (BIOCSSEESENT=0)
+// на физическом интерфейсе macOS: отдаёт копии входящих TCP-пакетов
+// (SYN-ACK для auto_ttl/MSS, RST для ротации стратегий, 443 для детектора
+// отсечки), не задерживая и не меняя оригинальный трафик.
+func Observe(filter string) (*Handle, error) {
+	return openInboundBPFObserver(filter)
 }
 
 func OpenPriority(filter string, priority int16) (*Handle, error) {
@@ -152,6 +163,9 @@ func (h *Handle) Recv() (capture.Packet, error) {
 	}
 	h.last = data
 	var addr Address
+	if h.inbound {
+		return capture.Packet{Data: data, Dir: core.DirectionInbound, Reinject: addr}, nil
+	}
 	addr[flagsOffset] = flagOutbound
 	return capture.Packet{Data: data, Dir: core.DirectionOutbound, Reinject: addr}, nil
 }
@@ -173,11 +187,18 @@ func (h *Handle) Send(p capture.Packet) error {
 
 func (h *Handle) ShutdownReceive() error {
 	if h.stopped.CompareAndSwap(false, true) {
-		hubMu.Lock()
-		if theHub != nil {
-			_ = theHub.remove(h)
+		if h.inbound {
+			if h.bpfFD >= 0 {
+				_ = unix.Close(h.bpfFD)
+				h.bpfFD = -1
+			}
+		} else {
+			hubMu.Lock()
+			if theHub != nil {
+				_ = theHub.remove(h)
+			}
+			hubMu.Unlock()
 		}
-		hubMu.Unlock()
 		close(h.done)
 	}
 	return nil
@@ -186,6 +207,12 @@ func (h *Handle) ShutdownReceive() error {
 func (h *Handle) Close() error {
 	_ = h.ShutdownReceive()
 	h.once.Do(func() {
+		if h.inbound {
+			if h.obsDone != nil {
+				<-h.obsDone
+			}
+			return
+		}
 		// Пакеты, оставшиеся в очереди, уходят в сеть нетронутыми.
 		for {
 			select {
@@ -228,6 +255,58 @@ func defaultRoute() (iface, gateway string) {
 		return "", ""
 	}
 	return field(out, "interface"), field(out, "gateway")
+}
+
+func defaultRoute6() (iface, gateway string) {
+	out, err := run("/sbin/route", "-n", "get", "-inet6", "default")
+	if err != nil {
+		return "", ""
+	}
+	return field(out, "interface"), field(out, "gateway")
+}
+
+func parseColonMAC(raw string) (net.HardwareAddr, bool) {
+	parts := strings.Split(strings.TrimSpace(raw), ":")
+	if len(parts) != 6 {
+		return nil, false
+	}
+	mac := make(net.HardwareAddr, 6)
+	for i, p := range parts {
+		x, err := strconv.ParseUint(p, 16, 8)
+		if err != nil {
+			return nil, false
+		}
+		mac[i] = byte(x)
+	}
+	return mac, true
+}
+
+func gatewayMAC6(gateway, iface string) (net.HardwareAddr, bool) {
+	if gateway == "" {
+		return nil, false
+	}
+	gwBase := strings.SplitN(gateway, "%", 2)[0]
+	for try := 0; try < 2; try++ {
+		out, _ := run("/usr/sbin/ndp", "-an")
+		for _, line := range strings.Split(out, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) < 3 {
+				continue
+			}
+			addr := strings.SplitN(fields[0], "%", 2)[0]
+			if !strings.EqualFold(addr, gwBase) {
+				continue
+			}
+			if iface != "" && fields[2] != iface {
+				continue
+			}
+			if mac, ok := parseColonMAC(fields[1]); ok {
+				return mac, true
+			}
+		}
+		_, _ = run("/sbin/ping6", "-c", "1", "-X", "1", gateway)
+	}
+	return nil, false
 }
 
 func gatewayMAC(gateway string) (net.HardwareAddr, bool) {
@@ -297,6 +376,17 @@ func openLink() (*link, error) {
 	copy(l.header[0:6], gw)
 	copy(l.header[6:12], ifi.HardwareAddr)
 	l.header[12], l.header[13] = 0x08, 0x00
+
+	// Поддержка IPv6 на том же физическом интерфейсе (если сеть отдаёт IPv6).
+	if iface6, gw6 := defaultRoute6(); iface6 == iface && gw6 != "" {
+		if mac6, ok := gatewayMAC6(gw6, iface); ok {
+			l.gateway6 = gw6
+			l.hasV6 = true
+			copy(l.header6[0:6], mac6)
+			copy(l.header6[6:12], ifi.HardwareAddr)
+			l.header6[12], l.header6[13] = 0x86, 0xdd
+		}
+	}
 	return l, nil
 }
 
@@ -351,6 +441,9 @@ func startHub() (*hub, error) {
 	if _, err := run("/sbin/ifconfig", name, utunLocal, utunPeer, "netmask", "255.255.255.255", "mtu", strconv.Itoa(l.mtu), "up"); err != nil {
 		hb.close()
 		return nil, err
+	}
+	if l.hasV6 {
+		_, _ = run("/sbin/ifconfig", name, "inet6", utunLocal6, utunPeer6, "prefixlen", "128", "up")
 	}
 	// Своя ссылка на включённый pf нужна всегда: если pf держит чужая программа
 	// и она его отпустит, без нашей ссылки правила перестали бы работать.
@@ -452,6 +545,10 @@ func (hb *hub) reload() error {
 				// Адреса локальной сети не трогаем: кадр ушёл бы шлюзу, а не соседу.
 				fmt.Fprintf(&b, "pass out quick on %s route-to (%s %s) inet proto %s from any to ! (%s:network) port { %s } no state\n",
 					l.iface, hb.utunIf, utunPeer, proto, l.iface, ports)
+				if l.hasV6 {
+					fmt.Fprintf(&b, "pass out quick on %s route-to (%s %s) inet6 proto %s from any to ! (%s:network) port { %s } no state\n",
+						l.iface, hb.utunIf, utunPeer6, proto, l.iface, ports)
+				}
 			}
 		}
 	}
@@ -568,20 +665,33 @@ func (hb *hub) send(pkt []byte) error {
 	if l == nil {
 		return ErrNoEthernet
 	}
-	if len(pkt) < 20 || pkt[0]>>4 != 4 {
-		return errors.New("windivert: на macOS отправляется только IPv4")
+	if len(pkt) < 20 {
+		return errors.New("windivert: пакет слишком короток")
+	}
+	ver := pkt[0] >> 4
+	if ver != 4 && ver != 6 {
+		return errors.New("windivert: неподдерживаемая версия IP на macOS")
+	}
+	if ver == 6 && (!l.hasV6 || len(pkt) < 40) {
+		return errors.New("windivert: IPv6-шлюз на macOS недоступен")
 	}
 	if len(pkt) > l.mtu {
 		return fmt.Errorf("windivert: пакет %d байт больше MTU %d", len(pkt), l.mtu)
 	}
 	frame := make([]byte, 14+len(pkt))
-	copy(frame, l.header[:])
+	if ver == 6 {
+		copy(frame, l.header6[:])
+	} else {
+		copy(frame, l.header[:])
+	}
 	copy(frame[14:], pkt)
-	ip := frame[14:]
-	ihl := int(ip[0]&0x0f) * 4
-	if ihl >= 20 && ihl <= len(ip) {
-		ip[10], ip[11] = 0, 0
-		binary.BigEndian.PutUint16(ip[10:], ipChecksum(ip[:ihl]))
+	if ver == 4 {
+		ip := frame[14:]
+		ihl := int(ip[0]&0x0f) * 4
+		if ihl >= 20 && ihl <= len(ip) {
+			ip[10], ip[11] = 0, 0
+			binary.BigEndian.PutUint16(ip[10:], ipChecksum(ip[:ihl]))
+		}
 	}
 	_, err := unix.Write(l.bpf, frame)
 	return err

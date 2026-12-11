@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/fitting-1c/evasion/platforminfo"
 	"github.com/fitting-1c/evasion-ui/internal/tgproxy"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -82,6 +83,11 @@ func NewApp() *App {
 		rules:       newRulesManager(""),
 		windowReady: make(chan struct{}),
 	}
+}
+
+// PlatformFeatures returns the honest OS capability matrix for diagnostics and UI.
+func (a *App) PlatformFeatures() []platforminfo.Feature {
+	return platforminfo.Matrix(runtime.GOOS)
 }
 
 func (a *App) startup(ctx context.Context) {
