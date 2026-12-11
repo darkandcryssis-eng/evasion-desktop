@@ -94,6 +94,7 @@ func TestTelegramOnlyDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer r.db.Close()
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 	r.now = func() time.Time { return now }
 	h := r.routes()
@@ -159,6 +160,7 @@ func TestManualReportsAreNeverMerged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer r.db.Close()
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 	r.now = func() time.Time { return now }
 	h := r.routes()
@@ -198,6 +200,7 @@ func TestManualReportsAreNeverMerged(t *testing.T) {
 func TestTelegramFailureAsksClientToRetry(t *testing.T) {
 	ft, tg := newFakeTelegram(t)
 	r, _ := newRelay(nil, tg, t.TempDir(), false)
+	defer r.db.Close()
 	h := r.routes()
 	ft.fail = true
 	if w := post(h, reportWithLogs("engine_gave_up", "движок падает", "aaaaaaaaaaaaaaaa")); w.Code != http.StatusBadGateway {
@@ -212,6 +215,7 @@ func TestTelegramFailureAsksClientToRetry(t *testing.T) {
 func TestUnknownKindAndHugeLogsRejected(t *testing.T) {
 	_, tg := newFakeTelegram(t)
 	r, _ := newRelay(nil, tg, t.TempDir(), false)
+	defer r.db.Close()
 	h := r.routes()
 	if w := post(h, reportWithLogs("rm_rf", "x", "aaaaaaaaaaaaaaaa")); w.Code != http.StatusBadRequest {
 		t.Fatalf("kind: %d", w.Code)
