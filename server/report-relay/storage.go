@@ -55,6 +55,21 @@ CREATE TABLE IF NOT EXISTS heartbeats (
 	install_hash BLOB PRIMARY KEY NOT NULL, last_seen INTEGER NOT NULL, version TEXT NOT NULL, os TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS heartbeats_last_seen ON heartbeats(last_seen);
+CREATE TABLE IF NOT EXISTS report_events (
+	event_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, received INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS report_events_received ON report_events(received);
+CREATE TABLE IF NOT EXISTS asn_strategy_hints (
+	asn INTEGER NOT NULL,
+	region TEXT NOT NULL,
+	service TEXT NOT NULL,
+	strategy TEXT NOT NULL,
+	ok_count INTEGER NOT NULL DEFAULT 0,
+	fail_count INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (asn, region, service, strategy)
+);
+CREATE INDEX IF NOT EXISTS asn_hints_lookup ON asn_strategy_hints(asn, region, service);
 `
 
 func openReports(dir string) (*sql.DB, error) {

@@ -110,6 +110,8 @@ func (r *relay) routes() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	mux.HandleFunc("POST /v1/report", r.checkOrigin(r.handleReport, false))
 	mux.HandleFunc("POST /v1/heartbeat", r.checkOrigin(r.handleHeartbeat, false))
+	mux.HandleFunc("POST /v1/hints", r.checkOrigin(r.handleHintSubmit, false))
+	mux.HandleFunc("GET /v1/hints", r.checkOrigin(r.handleHintQuery, false))
 	mux.HandleFunc("POST /v1/telegram/start", r.checkOrigin(r.startLink, false))
 	mux.HandleFunc("POST /v1/telegram/claim", r.checkOrigin(r.claimLink, false))
 	mux.HandleFunc("POST /v1/telegram/unlink", r.checkOrigin(r.unlink, false))
@@ -284,6 +286,11 @@ func (r *relay) accept(ctx context.Context, rep *Report) (string, error) {
 	var state signedDelivery
 	var err error
 	signatureKey := ""
+	if rep.EventID != "" {
+		if existingFP, ok := r.lookupEventID(ctx, rep.EventID); ok {
+			return "fp_" + existingFP, nil
+		}
+	}
 	if rep.signature != "" {
 		signatureKey = "signature:" + rep.signature
 		state, err = r.signedDelivery(ctx, rep.signature)
@@ -326,6 +333,11 @@ func (r *relay) accept(ctx context.Context, rep *Report) (string, error) {
 	}()
 
 	now := r.now().UTC()
+	if rep.EventID != "" {
+		if existingFP, ok := r.lookupEventID(ctx, rep.EventID); ok {
+			return "fp_" + existingFP, nil
+		}
+	}
 	if rep.signature != "" {
 		state, err = r.signedDelivery(ctx, rep.signature)
 		if err != nil {
@@ -374,6 +386,9 @@ func (r *relay) accept(ctx context.Context, rep *Report) (string, error) {
 	defer cancelSave()
 	if err := r.finishReport(saveCtx, rep, id, fp, e, digest); err != nil {
 		return "", err
+	}
+	if rep.EventID != "" {
+		r.recordEventID(saveCtx, rep.EventID, fp)
 	}
 	if rep.Kind == "manual" {
 		r.mu.Lock()

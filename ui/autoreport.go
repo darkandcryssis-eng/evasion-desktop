@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"github.com/fitting-1c/evasion/dnsshield"
 )
 
 // Автоотправка отчётов об ошибках разработчикам.
@@ -37,6 +38,10 @@ import (
 // -ldflags "-X main.reportEndpoint=https://reports.example.com/v1/report".
 // Пустой — автоотправка недоступна (локальные сборки).
 var reportEndpoint string
+
+// reportFallbackEndpoints — необязательный список запасных HTTPS-зеркал через
+// запятую (-ldflags "-X main.reportFallbackEndpoints=https://mirror.example/v1/report").
+var reportFallbackEndpoints string
 
 const (
 	reportKindAppCrash    = "app_crash"
@@ -68,6 +73,7 @@ type autoReportSettings struct {
 // autoReportPayload — контракт с server/report-relay (Report).
 type autoReportPayload struct {
 	Schema   int         `json:"schema"`
+	EventID  string      `json:"event_id,omitempty"`
 	Kind     string      `json:"kind"`
 	At       string      `json:"at"`
 	Version  string      `json:"version"`
@@ -101,7 +107,9 @@ type autoReporter struct {
 	linkMu          sync.Mutex
 	dir             string // <data>/reports: settings.json и очередь outbox/
 	endpoint        string
+	fallbacks       []string
 	client          *http.Client
+	reserveClient   *http.Client
 	now             func() time.Time
 	settings        autoReportSettings
 	link            reportTelegramLink
@@ -115,10 +123,39 @@ func validReportEndpoint(raw string) bool {
 	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
 }
 
+func parseFallbackEndpoints(raw, primary string) []string {
+	if raw == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" || part == primary || !validReportEndpoint(part) || slices.Contains(out, part) {
+			continue
+		}
+		out = append(out, part)
+	}
+	return out
+}
+
+func newReserveHTTPClient() *http.Client {
+	proxyURL, _ := url.Parse("http://" + dnsshield.ReserveProxyAddress)
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = http.ProxyURL(proxyURL)
+	return &http.Client{Timeout: 20 * time.Second, Transport: tr}
+}
+
 func newAutoReporter(dir, endpoint string) *autoReporter {
-	r := &autoReporter{dir: dir, client: &http.Client{Timeout: 30 * time.Second}, now: time.Now, wake: make(chan struct{}, 1)}
+	r := &autoReporter{
+		dir:           dir,
+		client:        &http.Client{Timeout: 30 * time.Second},
+		reserveClient: newReserveHTTPClient(),
+		now:           time.Now,
+		wake:          make(chan struct{}, 1),
+	}
 	if validReportEndpoint(endpoint) {
 		r.endpoint = endpoint
+		r.fallbacks = parseFallbackEndpoints(reportFallbackEndpoints, endpoint)
 	}
 	if b, err := os.ReadFile(r.settingsPath()); err == nil && len(b) < 1<<20 {
 		_ = json.Unmarshal(b, &r.settings)
@@ -209,6 +246,11 @@ func (r *autoReporter) enqueue(p autoReportPayload, auto bool) (bool, error) {
 		}
 		r.settings.Sent[fp] = now.UTC().Format(time.RFC3339)
 		_ = r.saveLocked()
+	}
+	if p.EventID == "" {
+		var id [16]byte
+		_, _ = rand.Read(id[:])
+		p.EventID = hex.EncodeToString(id[:])
 	}
 	p.Schema = 1
 	p.Install = r.settings.Install
@@ -306,7 +348,41 @@ func (r *autoReporter) flush(ctx context.Context) error {
 }
 
 func (r *autoReporter) post(ctx context.Context, body []byte) (int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.endpoint, bytes.NewReader(body))
+	targets := make([]string, 0, 1+len(r.fallbacks))
+	if r.endpoint != "" {
+		targets = append(targets, r.endpoint)
+	}
+	targets = append(targets, r.fallbacks...)
+
+	var lastStatus int
+	var lastErr error
+	for _, ep := range targets {
+		status, err := r.postTo(ctx, r.client, ep, body)
+		if err == nil && status >= 200 && status < 300 {
+			return status, nil
+		}
+		if err == nil && status >= 400 && status < 500 && status != http.StatusTooManyRequests && status != http.StatusRequestTimeout {
+			return status, nil
+		}
+		lastStatus, lastErr = status, err
+	}
+	// Fallback through local reserve proxy if direct endpoints failed on transport error.
+	if lastErr != nil && r.reserveClient != nil {
+		for _, ep := range targets {
+			status, err := r.postTo(ctx, r.reserveClient, ep, body)
+			if err == nil && status >= 200 && status < 300 {
+				return status, nil
+			}
+			if err == nil {
+				lastStatus, lastErr = status, nil
+			}
+		}
+	}
+	return lastStatus, lastErr
+}
+
+func (r *autoReporter) postTo(ctx context.Context, client *http.Client, endpoint string, body []byte) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return 0, err
 	}
@@ -318,7 +394,7 @@ func (r *autoReporter) post(ctx context.Context, body []byte) (int, error) {
 	if token != "" {
 		req.Header.Set("X-Evasion-Signature", reportSignature(token, r.now(), body))
 	}
-	resp, err := noRedirect(r.client).Do(req)
+	resp, err := noRedirect(client).Do(req)
 	if err != nil {
 		return 0, err
 	}

@@ -21,6 +21,7 @@ import (
 // сервер не доверяет клиенту, даже своему.
 type Report struct {
 	Schema   int             `json:"schema"`
+	EventID  string          `json:"event_id,omitempty"`
 	Kind     string          `json:"kind"`
 	At       string          `json:"at"`
 	Version  string          `json:"version"`
@@ -64,11 +65,15 @@ var (
 	buildRe    = regexp.MustCompile(`^([0-9a-f]{12}|[0-9a-f]{40})?$`)
 	platformRe = regexp.MustCompile(`^(windows|darwin|linux)/(amd64|arm64|386)$`)
 	installRe  = regexp.MustCompile(`^[0-9a-f]{16}$`)
+	eventIDRe  = regexp.MustCompile(`^[0-9a-zA-Z_-]{8,64}$`)
 )
 
 func (r *Report) validate() error {
 	if r.Schema != 1 {
 		return errors.New("schema")
+	}
+	if r.EventID != "" && !eventIDRe.MatchString(r.EventID) {
+		return errors.New("event_id")
 	}
 	if _, ok := kinds[r.Kind]; !ok {
 		return errors.New("kind")
