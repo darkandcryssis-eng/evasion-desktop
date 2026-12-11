@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -634,6 +635,11 @@ func runIntercept(opts interceptOptions) error {
 		// Трекер SNI, хук QUIC-only и детектор дёрганья голоса — все слушают
 		// один поток ClientHello.
 		OnClientHello: composeHooks(composeHooks(sniTrack.Observe, quicClientHelloHook(quicTracker)), churn.Observe),
+		OnClientHelloAddr: func(sni string, remote netip.AddrPort) {
+			if warpReserve != nil {
+				warpReserve.ObserveHostIP(sni, remote.Addr())
+			}
+		},
 		Observer:      diagObserver{next: observer, diag: diag},
 		// Два источника блокировки: статистика rtctrack и живой детектор
 		// дёрганья голоса. SNI обходится, если его помечает любой из них.

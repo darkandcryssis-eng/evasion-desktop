@@ -20,6 +20,7 @@ import (
 const (
 	pipelinePriorityYouTubeDNS   int16 = 900
 	pipelinePrioritySynAckWSize  int16 = 200
+	pipelinePriorityTCPRedirect  int16 = 150
 	pipelinePriorityTCPIntercept int16 = 0
 	pipelinePriorityUDPQUIC      int16 = -100
 	pipelinePriorityUDPVoice     int16 = -200

@@ -230,7 +230,12 @@ func runQUICBlock(ctx context.Context, conn quicConn, domainSet *config.DomainSe
 			now := time.Now()
 			selectedSNI, selectedScope = flows.shouldBlock(pkt, domainSet, reasm, now)
 			youtube := selectedScope && youtubetune.IsYouTube(selectedSNI)
-			if youtube && len(youtubeMode) > 0 {
+			if selectedSNI != "" && metaTunneled(selectedSNI) {
+				// Домен уведён в прозрачный TCP-резерв (gvisor -> WARP/BYO):
+				// сбрасываем прямой QUIC, чтобы браузер перешёл на TCP/443.
+				packetMode = config.QUICBlock
+				selectedScope = true
+			} else if youtube && len(youtubeMode) > 0 {
 				packetMode = youtubeMode[0]
 			}
 			if packetMode == config.QUICFake {
@@ -284,6 +289,11 @@ func runQUICBlock(ctx context.Context, conn quicConn, domainSet *config.DomainSe
 		if packetMode == config.QUICDesync {
 			dgrams++ // фильтр пропускает только исходящий UDP/443
 			out, sni, done := quicDesyncPacket(pkt, domainSet)
+			if sni != "" && metaTunneled(sni) {
+				// Домен уведён в прозрачный TCP-резерв: сбрасываем прямой QUIC.
+				acted++
+				continue
+			}
 			if sni != "" {
 				radiusN++ // имя непусто только для радиусного Initial
 			}

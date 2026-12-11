@@ -66,6 +66,10 @@ type Options struct {
 	// не меняет. Вешается только на продуктовый путь: трафик песочницы
 	// синтетический и к признаку QUIC-only отношения не имеет.
 	OnClientHello func(sni string)
+	// OnClientHelloAddr — необязательный наблюдатель (SNI + адрес назначения)
+	// на каждом распознанном исходящем TCP ClientHello. Используется для
+	// пополнения таблицы соответствия домен→IP прозрачного TCP-редиректа.
+	OnClientHelloAddr func(sni string, remote netip.AddrPort)
 	// OnPassive — необязательный приёмник пассивных наблюдений срыва (5.10):
 	// вызывается при повторной отправке ClientHello на уже решённом потоке.
 	// Повтор означает, что первая попытка осталась без ответа, — бесплатный
@@ -165,6 +169,7 @@ type Engine struct {
 	log                   *slog.Logger
 	now                   func() time.Time
 	onCH                  func(sni string)
+	onCHAddr              func(sni string, remote netip.AddrPort)
 	onPsv                 func(PassiveEvent)
 	onStall               func(sni string, desynced bool)
 	ignoreFailure         func(localPort uint16) bool
@@ -318,6 +323,7 @@ func New(opts Options) (*Engine, error) {
 		log:                   opts.Logger,
 		now:                   opts.Now,
 		onCH:                  opts.OnClientHello,
+		onCHAddr:              opts.OnClientHelloAddr,
 		onPsv:                 opts.OnPassive,
 		onStall:               opts.OnStall,
 		ignoreFailure:         opts.IgnoreFailure,
@@ -1030,6 +1036,11 @@ func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []
 	// которым QUIC не блокировался. onCH — дешёвый hook без аллокаций.
 	if e.onCH != nil {
 		e.onCH(sni)
+	}
+	if e.onCHAddr != nil {
+		if dk, ok := desyncKeyForPacket(tmpl); ok {
+			e.onCHAddr(sni, dk.remote)
+		}
 	}
 
 	// Blocklist: SNI, которые автопилот признал бесполезными для десинка

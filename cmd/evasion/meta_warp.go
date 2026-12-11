@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
@@ -61,6 +62,9 @@ func startSiteReserve(parent context.Context, listen, dir string, metaDomains, y
 	direct := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	reserve := newMetaReserve(ctx, dir, metaDomains, dnsshield.Default.Dial(direct), settings, ln.Addr().String(), logger)
 	reserve.allowYouTube(youtubeDomains)
+	if tr := startSiteTransparentRedirect(ctx, reserve, settings, logger); tr != nil {
+		reserve.setTransparent(tr)
+	}
 	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if dnsshield.IsReserveTarget(addr) {
 			return reserve.dialDNS(ctx, network, addr)
@@ -155,6 +159,32 @@ type metaReserve struct {
 	youtubePublished bool
 	gateway          tunnel.TunnelDialer
 	youtubeGateway   bool
+	transparent      transparentRedirector
+}
+
+func (r *metaReserve) setTransparent(tr transparentRedirector) {
+	r.mu.Lock()
+	r.transparent = tr
+	active := r.installed
+	hosts := r.pacHostsLocked()
+	r.mu.Unlock()
+	if tr != nil && active && len(hosts) > 0 {
+		tr.SetDomains(hosts)
+	}
+}
+
+// ObserveHostIP feeds observed (SNI -> dstIP) associations from intercept.Engine
+// into the transparent TCP redirector's domain table.
+func (r *metaReserve) ObserveHostIP(host string, ip netip.Addr) {
+	if r == nil || !ip.IsValid() || host == "" {
+		return
+	}
+	r.mu.Lock()
+	tr := r.transparent
+	r.mu.Unlock()
+	if tr != nil {
+		tr.Observe(host, ip, 10*time.Minute)
+	}
 }
 
 // metaForeignRetry — как часто проверяется, убран ли чужой прокси из Windows.
@@ -275,6 +305,9 @@ func (r *metaReserve) YouTubePACActive() bool {
 	defer r.mu.Unlock()
 	if r.closed || !r.youtubeOn || !r.youtubePublished || (r.tunnel == nil && !r.youtubeGateway) {
 		return false
+	}
+	if r.transparent != nil && r.transparent.Active() {
+		return true
 	}
 	current, err := r.settings.Snapshot()
 	return err == nil && strings.HasPrefix(current.AutoConfigURL, r.prefix) && !foreignSettings(current, r.prefix)
@@ -425,7 +458,15 @@ func foreignSettings(current internetSettings, prefix string) bool {
 }
 
 // held — в Windows стоит чужой прокси; резерв ждёт, пока его уберут.
+// При активном прозрачном TCP-редиректе (gvisor) настройки WinINET PAC не
+// используются, поэтому чужой PAC/прокси резерв не блокирует.
 func (r *metaReserve) held() bool {
+	r.mu.Lock()
+	tr := r.transparent
+	r.mu.Unlock()
+	if tr != nil && tr.Active() {
+		return false
+	}
 	current, err := r.settings.Snapshot()
 	if err != nil || !foreignSettings(current, r.prefix) {
 		return false
@@ -650,7 +691,7 @@ func (r *metaReserve) watch() {
 // его месте чужой прокси, publish не трогает его и ждёт, пока прокси уберут.
 func (r *metaReserve) guardPAC() {
 	r.mu.Lock()
-	skip := !r.installed || r.closed || r.blocked || r.refused
+	skip := !r.installed || r.closed || r.blocked || r.refused || (r.transparent != nil && r.transparent.Active())
 	r.mu.Unlock()
 	if skip {
 		return
@@ -725,6 +766,20 @@ func (r *metaReserve) publish() bool {
 	if r.refused || r.closed {
 		return false
 	}
+	hosts := r.pacHostsLocked()
+	if r.transparent != nil && r.transparent.Active() {
+		r.transparent.SetDomains(hosts)
+		wasInstalled := r.installed
+		r.installed = len(hosts) > 0
+		r.youtubePublished = r.installed && r.youtubeOn && len(r.youtube) > 0
+		r.blocked = false
+		if r.installed && !wasInstalled {
+			r.log.Info("резерв сайтов: включён прозрачный TCP-редирект (WinDivert <-> gvisor) без изменения системного PAC Windows", "доменов", len(hosts))
+		} else if !r.installed && wasInstalled {
+			r.log.Info("резерв сайтов: прозрачный TCP-редирект очищен, все домены снова идут напрямую")
+		}
+		return r.installed
+	}
 	current, err := r.settings.Snapshot()
 	if err != nil {
 		r.refused = true
@@ -742,7 +797,6 @@ func (r *metaReserve) publish() bool {
 		return false
 	}
 	r.blocked = false
-	hosts := r.pacHostsLocked()
 	url := ""
 	if len(hosts) > 0 {
 		r.version++
@@ -814,19 +868,26 @@ func (r *metaReserve) PAC() string {
 	return b.String()
 }
 
-// Close опускает туннель и убирает сценарий из Windows, если он всё ещё наш.
+// Close опускает туннель, останавливает прозрачный TCP-редирект и убирает
+// сценарий из Windows, если он всё ещё наш.
 func (r *metaReserve) Close() {
 	r.mu.Lock()
 	r.closed = true
 	tn := r.tunnel
 	r.tunnel = nil
+	tr := r.transparent
+	r.transparent = nil
 	installed := r.installed
 	r.installed = false
 	r.mu.Unlock()
+	if tr != nil {
+		tr.SetDomains(nil)
+		tr.Close()
+	}
 	if tn != nil {
 		_ = tn.Close()
 	}
-	if !installed {
+	if !installed || tr != nil {
 		return
 	}
 	if current, err := r.settings.Snapshot(); err == nil && strings.HasPrefix(current.AutoConfigURL, r.prefix) {

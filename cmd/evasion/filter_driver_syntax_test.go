@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/fitting-1c/evasion/internal/iplist"
+	"github.com/fitting-1c/evasion/internal/tcpredirect"
 	"github.com/fitting-1c/evasion/internal/windivert"
 )
 
@@ -22,6 +23,8 @@ func TestFiltersUseOnlyDriverSyntax(t *testing.T) {
 		"inboundObserveFilter":          inboundObserveFilter,
 		"unifiedInboundWithMediaFilter": unifiedInboundWithMediaFilter,
 		"synAckWSizeFilter":             synAckWSizeFilter,
+		"tcpRedirectFilter":             tcpredirect.RedirectFilter,
+		"tcpRedirectDNSObserveFilter":   tcpredirect.DNSObserveFilter,
 		"youtubeMediaFilter":            youtubeMediaFilter,
 		"youtubeDNSFilter":          youtubeDNSFilter,
 		"quicFilter":                quicFilter,
