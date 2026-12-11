@@ -31,6 +31,9 @@ type Server struct {
 	// сторонние узлы (капча, вложения, встраиваемые плееры) идут обычным
 	// маршрутом, а не обрываются.
 	Passthrough DialContextFunc
+	// ExtraPassthrough, если задан и вернул true, пускает в Passthrough
+	// точный адрес и на другом порту (например, DoT :853 резерва DNS).
+	ExtraPassthrough func(address string) bool
 	// Reroute, если задан и вернул true, ведёт узел Discord через Passthrough:
 	// так вызывающий переводит узел на другой маршрут, когда прямой не работает.
 	Reroute func(host string) bool
@@ -367,6 +370,9 @@ func (s *Server) handle(ctx context.Context, client net.Conn) {
 	if err != nil {
 		own = false
 		target, err = passthroughTarget(req.Host)
+		if err != nil && s.ExtraPassthrough != nil && s.ExtraPassthrough(req.Host) {
+			target, err = req.Host, nil
+		}
 		if err != nil || s.Passthrough == nil {
 			s.warn("прокси Discord: адрес отклонён", "адрес", req.Host)
 			writeError(client, http.StatusForbidden)
