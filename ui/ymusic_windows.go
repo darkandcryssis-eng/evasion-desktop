@@ -1,4 +1,4 @@
-//go:build windows && ymusic
+//go:build windows
 
 package main
 
