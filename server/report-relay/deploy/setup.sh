@@ -25,7 +25,7 @@ BIN_DIR=/opt/evasion-report-relay
 ENV_FILE=/etc/evasion-report-relay.env
 UNIT=/etc/systemd/system/evasion-report-relay.service
 PORT=8087
-GO_VERSION=1.27.4
+GO_VERSION=1.27.5
 
 say()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*"; }

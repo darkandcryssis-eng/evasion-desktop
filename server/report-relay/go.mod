@@ -1,6 +1,6 @@
 module github.com/fitting-1c/evasion/server/report-relay
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/oschwald/maxminddb-golang v1.13.1
