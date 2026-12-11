@@ -61,6 +61,7 @@ func voiceProbeServer(t *testing.T, limit int, open func(port int) bool) netip.A
 	if err != nil {
 		t.Fatal(err)
 	}
+	_ = pc.SetReadBuffer(1 << 20)
 	t.Cleanup(func() { pc.Close() })
 	go func() {
 		seen := map[int]int{}
