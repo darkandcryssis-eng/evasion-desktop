@@ -19,8 +19,10 @@ func TestFiltersUseOnlyDriverSyntax(t *testing.T) {
 	for name, filter := range map[string]string{
 		"interceptFilter":           interceptFilter,
 		"interceptFilterRedirect":   interceptFilterRedirect,
-		"inboundObserveFilter":      inboundObserveFilter,
-		"youtubeMediaFilter":        youtubeMediaFilter,
+		"inboundObserveFilter":          inboundObserveFilter,
+		"unifiedInboundWithMediaFilter": unifiedInboundWithMediaFilter,
+		"synAckWSizeFilter":             synAckWSizeFilter,
+		"youtubeMediaFilter":            youtubeMediaFilter,
 		"youtubeDNSFilter":          youtubeDNSFilter,
 		"quicFilter":                quicFilter,
 		"voiceFilter":               voiceFilter,

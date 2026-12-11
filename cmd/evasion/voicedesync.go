@@ -555,7 +555,7 @@ func startVoiceDesync(ctx context.Context, mode voiceMode, observe bool, logger 
 	if !mode.enabled || observe {
 		return func() {}, false, nil
 	}
-	handle, err := windivert.Open(voiceFilter)
+	handle, err := windivert.OpenScopedPriority(voiceFilter, pipelinePriorityUDPVoice)
 	if err != nil {
 		return nil, false, err
 	}

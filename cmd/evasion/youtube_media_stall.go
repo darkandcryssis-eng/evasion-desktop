@@ -10,7 +10,6 @@ import (
 	"github.com/fitting-1c/evasion/internal/core"
 	"github.com/fitting-1c/evasion/internal/packet"
 	"github.com/fitting-1c/evasion/internal/proxy"
-	"github.com/fitting-1c/evasion/internal/windivert"
 )
 
 const (
@@ -220,63 +219,5 @@ func (p *youtubeMux) observeMediaPacket(pkt capture.Packet) {
 }
 
 func startYouTubeMediaObserver(ctx context.Context, p *youtubeMux, log *slog.Logger) func() {
-	handle, err := windivert.Observe(youtubeMediaFilter)
-	if err != nil {
-		log.Warn("YouTube: наблюдение за потоками видео недоступно", "ошибка", err)
-		return func() {}
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	closed := make(chan struct{})
-	context.AfterFunc(ctx, func() {
-		_ = handle.Close()
-		close(closed)
-	})
-	p.mu.Lock()
-	p.mediaStalls.enabled = true
-	p.mu.Unlock()
-	received, swept := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(received)
-		defer cancel()
-		defer func() {
-			p.mu.Lock()
-			p.mediaStalls.enabled = false
-			p.mediaStalls.reset()
-			p.mu.Unlock()
-		}()
-		for ctx.Err() == nil {
-			pkt, err := handle.Recv()
-			if err != nil {
-				if ctx.Err() == nil {
-					log.Warn("YouTube: наблюдение за потоками видео остановлено", "ошибка", err)
-				}
-				return
-			}
-			p.observeMediaPacket(pkt)
-		}
-	}()
-	go func() {
-		defer close(swept)
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				p.mu.Lock()
-				wake := p.mediaStalls.sweep(time.Now())
-				p.mu.Unlock()
-				if wake {
-					p.wakeForMediaStall()
-				}
-			}
-		}
-	}()
-	return func() {
-		cancel()
-		<-closed
-		<-received
-		<-swept
-	}
+	return startUnifiedInboundObserver(ctx, nil, p, log, nil)
 }

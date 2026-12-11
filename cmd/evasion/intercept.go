@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,8 +22,6 @@ import (
 	"github.com/fitting-1c/evasion/internal/control"
 	"github.com/fitting-1c/evasion/internal/core"
 	"github.com/fitting-1c/evasion/internal/flow"
-	"github.com/fitting-1c/evasion/internal/hops"
-	"github.com/fitting-1c/evasion/internal/inbound"
 	"github.com/fitting-1c/evasion/internal/intercept"
 	"github.com/fitting-1c/evasion/internal/iplist"
 	"github.com/fitting-1c/evasion/internal/netbind"
@@ -73,7 +70,7 @@ func (s youtubePacketSink) Send(p capture.Packet) error {
 func openYouTubePacketSender(logger *slog.Logger) (func(string) capture.PacketSink, func()) {
 	// Separate capture and injection stages so later filters do not reprocess
 	// the deliberately reordered ClientHello segments.
-	h, err := windivert.OpenPriority("false", -3000)
+	h, err := windivert.OpenPriority("false", pipelinePriorityYouTubeSend)
 	if err != nil {
 		logger.Warn("отдельный канал отправки YouTube недоступен; используется обычный", "err", err)
 		return nil, func() {}
@@ -530,6 +527,10 @@ func runIntercept(opts interceptOptions) error {
 	// SNI (не в радиусе) в лог не попадают: только счётчик, без имён.
 	sniTrack := newSNITracker(domainSet, logger)
 
+	// Единый владелец жизненного цикла всех WinDivert-дескрипторов перехвата.
+	var pipeline packetPipeline
+	defer pipeline.close()
+
 	// Блокировка QUIC к радиусу (3.3): без неё фиксированная стратегия чинит
 	// TCP, а приложение всё равно уходит в QUIC мимо обхода. Поднимаем до
 	// движка: её трекер QUIC-only нужно повесить наблюдателем на движок.
@@ -537,7 +538,7 @@ func runIntercept(opts interceptOptions) error {
 	if err != nil {
 		return err
 	}
-	defer quicStop()
+	pipeline.add(quicStop)
 
 	// Десинк голоса Discord по UDP (эксперимент, 1.6): отдельный дескриптор на
 	// высокие UDP-порты, непересекающийся с QUIC и TCP. По умолчанию выключен.
@@ -545,7 +546,7 @@ func runIntercept(opts interceptOptions) error {
 	if err != nil {
 		return err
 	}
-	defer voiceStop()
+	pipeline.add(voiceStop)
 
 	// Переклейка душимых RTC-портов (--rtc-redirect): при включении фильтр
 	// расширяется входящими с живого порта, а источник оборачивается
@@ -556,13 +557,13 @@ func runIntercept(opts interceptOptions) error {
 		filter = interceptFilterRedirect
 	}
 
-	handle, err := windivert.Open(filter)
+	handle, err := windivert.OpenScopedPriority(filter, pipelinePriorityTCPIntercept)
 	if err != nil {
 		return err
 	}
-	defer handle.Close()
+	pipeline.add(func() { _ = handle.Close() })
 	sendYouTube, closeYouTubeSender := openYouTubePacketSender(logger)
-	defer closeYouTubeSender()
+	pipeline.add(closeYouTubeSender)
 
 	var source capture.PacketSource = handle
 	if redirect {
@@ -666,13 +667,11 @@ func runIntercept(opts interceptOptions) error {
 			}
 		}
 	}
-	stopInbound := startInboundObserver(ctx, engine, logger, diag)
-	defer stopInbound()
+	pipeline.add(startUnifiedInboundObserver(ctx, engine, youtube, logger, diag))
+	pipeline.add(startSynAckWSize(ctx, cfg.SynAckWSize, cfg.Observe, logger))
 
 	youtubeListen := ""
 	if youtube != nil {
-		stopMediaObserver := startYouTubeMediaObserver(ctx, youtube, logger)
-		defer stopMediaObserver()
 		autoCtx, autoCancel := context.WithCancel(ctx)
 		autoDone := make(chan struct{})
 		monitor := newYouTubeRecovery(youtube, cfg, defaultStateDir)
@@ -789,49 +788,7 @@ func runIntercept(opts interceptOptions) error {
 }
 
 func startInboundObserver(ctx context.Context, engine *intercept.Engine, logger *slog.Logger, diag *connDiag) func() {
-	handle, err := windivert.Observe(inboundObserveFilter)
-	if err != nil {
-		logger.Warn("наблюдение входящих TCP недоступно; TTL останется резервным", "ошибка", err)
-		return func() {}
-	}
-
-	observerCtx, cancel := context.WithCancel(ctx)
-	var closeOnce sync.Once
-	closeHandle := func() {
-		closeOnce.Do(func() { _ = handle.Close() })
-	}
-	done := make(chan struct{})
-	go func() {
-		defer closeHandle()
-		defer close(done)
-		loopDone := make(chan struct{})
-		watcherDone := make(chan struct{})
-		go func() {
-			defer close(watcherDone)
-			select {
-			case <-observerCtx.Done():
-				closeHandle()
-			case <-loopDone:
-			}
-		}()
-		onRST := func(remote netip.AddrPort, localPort uint16, ttl uint8) {
-			if sni, strategy, ok := engine.DesyncSNI(remote, localPort); ok {
-				diag.reset(sni, strategy, remote.Addr(), ttl)
-			}
-			engine.OnInboundRST(remote, localPort)
-		}
-		err := inbound.RunObserved(observerCtx, handle, hops.Default, onRST, diag.synAck)
-		close(loopDone)
-		<-watcherDone
-		if err != nil {
-			logger.Warn("наблюдение входящих TCP остановлено", "ошибка", err)
-		}
-	}()
-	return func() {
-		cancel()
-		closeHandle()
-		<-done
-	}
+	return startUnifiedInboundObserver(ctx, engine, nil, logger, diag)
 }
 
 // interceptReplan — период пересчёта снимка контуром в режиме перехвата.

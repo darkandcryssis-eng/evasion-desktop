@@ -38,3 +38,5 @@ func (*Handle) ShutdownReceive() error { return ErrUnsupported }
 func Observe(string) (*Handle, error) { return nil, ErrUnsupported }
 
 func OpenPriority(string, int16) (*Handle, error) { return nil, ErrUnsupported }
+
+func OpenScopedPriority(string, int16) (*Handle, error) { return nil, ErrUnsupported }

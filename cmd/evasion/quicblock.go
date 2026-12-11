@@ -53,7 +53,7 @@ func startQUICBlock(ctx context.Context, cfg *config.Config, domainSet *config.D
 	if (cfg.QUICMode == config.QUICOff && (cfg.YouTubeQUICMode == nil || *cfg.YouTubeQUICMode == config.QUICOff)) || cfg.Observe || domainSet.Empty() {
 		return func() {}, nil, false, nil
 	}
-	handle, err := windivert.Open(quicFilter)
+	handle, err := windivert.OpenScopedPriority(quicFilter, pipelinePriorityUDPQUIC)
 	if err != nil {
 		return nil, nil, false, err
 	}

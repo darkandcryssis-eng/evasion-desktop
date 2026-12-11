@@ -105,6 +105,12 @@ func OpenPriority(filter string, priority int16) (*Handle, error) {
 	return openNetwork(filter, priority, 0)
 }
 
+// OpenScopedPriority открывает дескриптор WinDivert с исключением VPN-интерфейсов
+// (как Open) и явным приоритетом, чтобы хендлы единого конвейера не сталкивались.
+func OpenScopedPriority(filter string, priority int16) (*Handle, error) {
+	return openNetwork(scopeFilter(filter), priority, 0)
+}
+
 // Observe copies packets without delaying or suppressing originals.
 func Observe(filter string) (*Handle, error) { return openNetwork(filter, 100, 1) }
 

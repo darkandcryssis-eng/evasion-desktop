@@ -96,6 +96,10 @@ var (
 
 func Open(filter string) (*Handle, error) { return OpenPriority(filter, 0) }
 
+func OpenScopedPriority(filter string, priority int16) (*Handle, error) {
+	return OpenPriority(filter, priority)
+}
+
 // Observe на macOS не поддержан: копию пакета без задержки оригинала pf не даёт.
 func Observe(string) (*Handle, error) {
 	return nil, errors.New("windivert: режим наблюдения на macOS не поддержан")
