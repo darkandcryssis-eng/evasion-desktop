@@ -1,3 +1,4 @@
+import type { SessionEdits } from "../SessionEdits";
 import { useEffect, useMemo, useState } from "react";
 import { api, type EnginePhase, type NetworkTuningView, type StartOptions } from "../api";
 import type { EngineController } from "../useEngine";
@@ -9,11 +10,11 @@ import { ServicesScreen } from "./Pages";
 import type { Page } from "../types";
 import { Picker, Phrase } from "../Prism";
 import { startVisibleLoop } from "../windowActivity";
-import { Dialog, Feed, Icon, Note, Row, Segmented, Toggle } from "../ui";
+import { Button, Dialog, Feed, Note, Row, Toggle } from "../ui";
 
 const voiceOptions = [
-  { id: "ttl", label: "Обычный (TTL)" },
-  { id: "badsum", label: "Запасной (checksum)" },
+  { id: "ttl", label: "Обычный", hint: "TTL" },
+  { id: "badsum", label: "Запасной", hint: "Checksum" },
   { id: "ttl-quic", label: "TTL + QUIC" },
   { id: "badsum-quic", label: "Checksum + QUIC" },
   { id: "off", label: "Без обработки" },
@@ -37,12 +38,12 @@ export function telegramMode(): TelegramMode {
 
 const titles: Record<EnginePhase, string> = {
   stopped: "Всё готово к запуску", starting: "Секунду, соединяем", running: "Вы подключены",
-  stopping: "Возвращаем сеть", failed: "Сбой подключения",
+  stopping: "Возвращаем сеть", failed: "Не удалось подключиться",
 };
 
-type Props = { presentation?: EnginePhase; engine: EngineController; onConnect: (o: StartOptions) => void; onOpen: (p: Page) => void };
+type Props = { applying?: boolean; edits?: SessionEdits; presentation?: EnginePhase; engine: EngineController; onConnect: (o: StartOptions) => void; onOpen: (p: Page) => void };
 
-export function HomeScreen({ engine, onConnect, onOpen, presentation }: Props) {
+export function HomeScreen({ engine, onConnect, onOpen, presentation, edits, applying }: Props) {
   const { state, busy, error, stop } = engine;
   const [panel, setPanel] = useState<"settings" | "log" | null>(null);
   const [options, patchOptions] = useConnectionOptions();
@@ -54,7 +55,8 @@ export function HomeScreen({ engine, onConnect, onOpen, presentation }: Props) {
   const active = running || phase === "starting" || phase === "stopping";
   const ready = !!state && state.elevated && state.payload.engine && (state.payload.config || state.userConfig);
   const locked = busy || phase === "starting" || phase === "stopping" || (!active && !ready);
-  const tuning = usePoll<NetworkTuningView>(() => api.getNetworkTuning(loadOptions()), 3000).value;
+  const network = usePoll<NetworkTuningView>(() => api.getNetworkTuning(loadOptions()), 3000);
+  const tuning = network.value;
   const hello = state?.engine.hello;
   const label = phase === "starting" || phase === "stopping" ? "Подождите" :
     running ? "Отключить" : phase === "failed" ? "Повторить" : "Подключить";
@@ -67,7 +69,7 @@ export function HomeScreen({ engine, onConnect, onOpen, presentation }: Props) {
 
   return <div className="dashboard" data-phase={phase}>
     <div className="home-heading">
-      <h1 aria-live="polite"><Phrase value={state ? titles[phase] : "Загрузка…"} /></h1>
+      <h1 aria-live="polite"><Phrase value={state ? phase==="starting" && applying ? "Переподключаемся" : titles[phase] : "Загрузка…"} /></h1>
       <button type="button" className="pr-power" data-tip="Ctrl + Enter" aria-pressed={running}
         aria-disabled={locked} onClick={press}>
         <svg className="powerGlyph" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" aria-hidden="true"><g transform="rotate(-90 12 12)"><circle cx="12" cy="12" r="8.6" pathLength="100" strokeDasharray="78 22" strokeDashoffset="-11"/></g><path d="M12 2.3V11"/></svg><Phrase value={label} />
@@ -75,7 +77,7 @@ export function HomeScreen({ engine, onConnect, onOpen, presentation }: Props) {
       <button type="button" className="params" data-tip="Параметры подключения" aria-label="Параметры подключения"
         onClick={() => setPanel("settings")}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true"><path d="M3 7H9M15 7H21M3 17H5M11 17H21M15 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0M11 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/></svg></button>
     </div>
-    <section className={"prism " + phase} aria-label="Сессия">
+    <section className={"prism " + (phase==="starting" && applying ? "restarting" : phase)} aria-label="Сессия">
       <div className="heat ember" /><div className="flame"><div className="heat" /></div><div className="reed" />
       {wave}
       <div className="metrics"><span>Время сессии</span>
@@ -95,30 +97,34 @@ export function HomeScreen({ engine, onConnect, onOpen, presentation }: Props) {
         {running && state?.engine.notice && <Note icon="info">{state.engine.notice}</Note>}
       </div>
 
-    <ServicesScreen state={displayed} onOpen={onOpen} compact tuningData={tuning} journal={() => setPanel("log")} />
+    <ServicesScreen edits={edits} state={displayed} onOpen={onOpen} compact tuningData={tuning} refreshTuning={network.refresh} journal={() => setPanel("log")} />
     {state?.engine.discord && <footer className="home__foot">{state.engine.discord}</footer>}
     <Dialog open={panel === "settings"} onClose={() => setPanel(null)} title="Параметры подключения" icon="settings">
       <div className="connect-options">
-        {active && <Note icon="info">Изменения применятся при следующем подключении.</Note>}
-            <Row title="Звонки Discord" note="Обычно подходит TTL">
+
+            <Row title={<span data-tip="Обычно подходит TTL">Звонки Discord</span>}>
               <Picker label="Голос Discord" value={options.voice} options={voiceOptions} onChange={voice => update({ voice })} />
             </Row>
             <Row title="QUIC">
               <Picker label="QUIC" value={options.quic} options={quicOptions} onChange={(quic) => update({ quic })} />
             </Row>
             <Row title="Включать Telegram вместе с обходом">
-              <Segmented label="Telegram-прокси" value={tgMode} options={telegramModes} onChange={(v) => { setTgMode(v); savePreference("evasion-connect-telegram", v); }} />
+              <Picker label="Telegram-прокси" value={tgMode} options={telegramModes} onChange={(v) => { setTgMode(v as TelegramMode); savePreference("evasion-connect-telegram", v); }} />
             </Row>
-            <Row title="Сильный обход сразу" note="YouTube — с усиленным обходом, QUIC выключен">
+            <Row title={<span data-tip="YouTube — с усиленным обходом, QUIC выключен">Сильный обход сразу</span>}>
               <Toggle label="Сильный обход сразу" checked={options.boost} onChange={(v) => update({ boost: v })} />
             </Row>
-            <Row title="Перезапускать Discord" note="При включении обхода"><Toggle label="Перезапускать Discord" checked={options.restartDiscord} onChange={(v) => update({ restartDiscord: v })} /></Row>
-            <Row title="Только наблюдать" note="Записывать события, не меняя соединения"><Toggle label="Только наблюдать" checked={options.observe} onChange={(v) => update({ observe: v })} /></Row>
-
+            <Row title={<span data-tip="При включении обхода">Перезапускать Discord</span>}><Toggle label="Перезапускать Discord" checked={options.restartDiscord} onChange={(v) => update({ restartDiscord: v })} /></Row>
+            <Row title={<span data-tip="Записывать события, не меняя соединения">Только наблюдать</span>}><Toggle label="Только наблюдать" checked={options.observe} onChange={(v) => update({ observe: v })} /></Row>
+        <div className="dialog-foot">{active && <small>Изменения применятся при следующем подключении</small>}<Button kind="solid" onClick={()=>setPanel(null)}>Готово</Button></div>
       </div>
     </Dialog>
     <Dialog open={panel === "log"} onClose={() => setPanel(null)} title="Журнал подключения" icon="layers">
       <Journal state={state} running={running} />
+      <div className="dialog-foot">
+        <Button onClick={()=>{setPanel(null);onOpen("diagnostics");}} icon="pulse">Проверка связи</Button>
+        <Button kind="solid" onClick={()=>setPanel(null)}>Готово</Button>
+      </div>
     </Dialog>
   </div>;
 }

@@ -8,6 +8,7 @@ export function useEngine() {
   const [pollError, setPollError] = useState("");
   const [actionError, setActionError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
   const mounted = useRef(false);
   const acting = useRef(false);
   const version = useRef(0);
@@ -67,9 +68,19 @@ export function useEngine() {
       await api.openTelegramProxy();
     }
   }), [run]);
+  // Change only the main session. StopConnection would also stop Telegram.
+  const reconnect = useCallback((opts: StartOptions) => run(async () => {
+    setReconnecting(true);
+    try {
+      await api.stopEngine();
+      await api.startEngine(opts);
+    } finally {
+      if (mounted.current) setReconnecting(false);
+    }
+  }), [run]);
   const restartDiscord = useCallback(() => run(() => api.restartDiscord()), [run]);
 
-  return { state, error: actionError || pollError || state?.engine.error || "", busy, start, connect, stop, restartDiscord, refresh };
+  return { state, error: actionError || pollError || state?.engine.error || "", busy, start, connect, stop, reconnect, reconnecting, restartDiscord, refresh };
 }
 
 export type EngineController = ReturnType<typeof useEngine>;

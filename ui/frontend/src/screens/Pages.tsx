@@ -1,3 +1,4 @@
+import type { SessionEdits } from "../SessionEdits";
 import { keys, plane } from "../toolArt";
 import { speedChart } from "../speedChart";
 import { Phrase } from "../Prism";
@@ -12,7 +13,7 @@ import {
   api, errorText, type AppState, type CustomIPs, type DiagnosticItem, type DiagnosticTone, type DiscordPresenceState, type ErrorReportsState, type GameFilterSettings, type GameFilterView, type GameProcess,
   type BrowserMusicView, type NetworkTuningView, type ReportTelegramState, type ProblemVerdict, type TargetGroup, type TelegramRoute, type TelegramState,
 } from "../api";
-import { loadOptions, savePreference, servicesOff, type ServiceId } from "../preferences";
+import { loadOptions, servicesOff, type ServiceId } from "../preferences";
 import { gameConnectionNote, gameStatus } from "../gameStatus";
 import { copyAddressAndOpenMusicBrowser, musicBrowsers, type MusicBrowser } from "../musicBrowserSetup";
 import { telegramBadge } from "../telegramBadge";
@@ -141,26 +142,29 @@ function ServiceLive({ status, tone, rows, compact = false }: { status: string; 
   );
 }
 
-export function ServicesScreen({ state, onOpen, compact = false, journal, tuningData, summary = false }: {
-  state: AppState | null; onOpen: (page: Page) => void; compact?: boolean; summary?: boolean; journal?: () => void; tuningData?: NetworkTuningView;
+export function ServicesScreen({ state, onOpen, compact = false, journal, tuningData, refreshTuning, summary = false, edits }: {
+  state: AppState | null; onOpen: (page: Page) => void; compact?: boolean; summary?: boolean; edits?: SessionEdits; journal?: () => void; tuningData?: NetworkTuningView; refreshTuning?: () => Promise<void>;
 }) {
   const targets = usePoll<TargetGroup[]>(() => api.getTargets(), 4000);
   const [ips, setIPs] = useState<CustomIPs | null>(null);
   const [editing, setEditing] = useState(false);
   const [detailsId, setDetailsId] = useState<string | null>(null);
   const [ipError, setIPError] = useState("");
-  useEffect(() => { if (!summary) api.getCustomIPs().then(setIPs).catch((e) => setIPError(String(e))); }, [summary]);
+  useEffect(() => {
+    if (summary) return;
+    let disposed = false;
+    api.getCustomIPs().then(v=>{ if (!disposed) {setIPs(v); setIPError("");} }).catch(e=>{ if (!disposed) setIPError(String(e)); });
+    return () => { disposed=true; };
+  }, [summary, edits?.revision]);
   const services = useMemo(() => groupServices(targets.value ?? []), [targets.value]);
   // Выключенные сервисы хранятся в параметрах подключения: движок не получает
   // их группы и не запускает их части.
-  const [off, setOff] = useState<ServiceId[]>(() => servicesOff(loadOptions()));
+  const off = edits?.off ?? servicesOff(loadOptions());
   const applied = state?.engine.options?.servicesOff;
   const removed = state?.ruGuard ?? [];
-  const dirty = applied !== undefined && applied.split(",").sort().join(",") !== [...off].sort().join(",");
   const setService = (id: ServiceId, on: boolean) => {
     const next = on ? off.filter((x) => x !== id) : [...off.filter((x) => x !== id), id];
-    setOff(next);
-    savePreference("evasion-connection-options", JSON.stringify({ ...loadOptions(), servicesOff: next.join(",") }));
+    edits?.save(next);
   };
   const isOn = (id: string) => !off.includes(id as ServiceId);
   const canToggle = (kind: ServiceKey): kind is "discord" | "youtube" | "instagram" => kind === "discord" || kind === "youtube" || kind === "instagram";
@@ -169,6 +173,12 @@ export function ServicesScreen({ state, onOpen, compact = false, journal, tuning
   const telegram = state?.telegram;
   const tuning = usePoll<NetworkTuningView>(() => api.getNetworkTuning(loadOptions()), 3000, !compact);
   const health = (compact ? tuningData : tuning.value)?.health;
+  const [reading, setReading] = useState(false);
+  const refreshHealth = async () => {
+    setReading(true);
+    try { await (refreshTuning ?? tuning.refresh)(); }
+    finally { setReading(false); }
+  };
   const liveOf = (x: Service, compact = false) => {
     const changed = (id: string) => applied !== undefined && applied.split(",").includes(id) === isOn(id);
     if (running && (changed(x.kind) || (x.kind === "discord" && changed("voice-warp"))))
@@ -234,7 +244,7 @@ export function ServicesScreen({ state, onOpen, compact = false, journal, tuning
   const guard = <div className="direct-card" tabIndex={0} data-tip={`Банки, Госуслуги, Яндекс, VK и зоны ${RU_ZONES.slice(0, 3).join(", ")} исключены заранее${removed.length ? `. Из config.json убрано: ${removed.join(", ")}` : ""}`}>
     <Icon name="shield" size={22} /><strong>Российские сервисы</strong><span>Напрямую, без обхода</span>
   </div>;
-  const ipButton = <Button kind={compact ? "ghost" : "solid"} icon="plus" disabled={!ips}
+  const ipButton = <Button kind={compact ? "ghost" : "solid"} icon="plus" disabled={!ips || edits?.restoring}
     onClick={() => setEditing(true)}>{compact ? "Свои IP-адреса" : entries.length ? "Изменить список · " + entries.length : "Добавить"}</Button>;
   return <div className={compact ? "pr-quick" : "page-body pr-services"}>
     {compact ? <div className="home-label"><h2>Сервисы</h2><button onClick={() => onOpen("services")}>Все сервисы <Icon name="right" size={16} /></button></div>
@@ -254,21 +264,26 @@ export function ServicesScreen({ state, onOpen, compact = false, journal, tuning
                 {tg ? telegramLive(true) : liveOf(x, true)}
                 <Icon name="chevron" size={15} />
               </button>
-              {canToggle(x.kind) ? <Toggle label={x.name} checked={isOn(x.kind)}
+              {canToggle(x.kind) ? <Toggle label={x.name} checked={isOn(x.kind)} disabled={edits?.restoring}
                 onChange={v => canToggle(x.kind) && setService(x.kind, v)} /> :
                 <div className="service-end">{tg && !compact && <button aria-label="Открыть настройки Telegram" onClick={() => onOpen("telegram")}><Icon name="external" size={16} /></button>}</div>}
             </div>
             {!compact && x.kind === "discord" && voice}
-            <Collapse open={expanded}><div className="service-details">
+            <Collapse open={expanded}><div className="service-details" data-service={x.kind}>
               {compact && x.kind === "discord" && voice}
-              {tg ? telegramLive() : liveOf(x)}
+              {x.kind !== "discord" && (tg ? telegramLive() : liveOf(x))}
               {x.groups.length > 0 && <ul className="svcparts">
                 {x.groups.map(group => <li key={group.name} tabIndex={expanded ? 0 : -1} data-tip={groupTip(group, live && isOn(x.kind))}>
                   <PartGlyph name={group.name} /><span>{discordParts[group.name] ?? group.name}</span>
-                  <Sig kind={live && isOn(x.kind) ? "live" : "off"} />
+                  {x.kind==="discord" && live && isOn(x.kind) ?
+                    <small>{group.name==="discord_voice" ? (isOn("voice-warp") ? "WARP" : "Напрямую") : group.active || "Автоматически"}</small> :
+                    <Sig kind={live && isOn(x.kind) ? "live" : "off"} />}
                 </li>)}
               </ul>}
-              <Button kind="ghost" icon="right" onClick={() => onOpen(tg ? "telegram" : "diagnostics")}>{tg ? "Открыть Telegram" : "Проверка связи"}</Button>
+              <div className="service-links">
+                {x.kind==="youtube" && <Button icon="refresh" disabled={reading} onClick={()=>void refreshHealth()} data-tip="Обновить результаты проверки YouTube">{reading ? "Обновляем…" : "Проверить снова"}</Button>}
+                <Button kind="ghost" icon="right" onClick={() => onOpen(tg ? "telegram" : "diagnostics")}>{tg ? "Открыть Telegram" : "Проверка связи"}</Button>
+              </div>
             </div></Collapse>
           </div>;
         })}
@@ -278,9 +293,8 @@ export function ServicesScreen({ state, onOpen, compact = false, journal, tuning
           <div className="layers" aria-hidden="true"><i /><i /><i><svg width="48" height="48" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2C6 7 6 17 12 22M12 2C18 7 18 17 12 22"/></svg></i></div>
           {ipButton}</section>{guard}</div>}
     </div>
-    {dirty && running && <Note tone="warn" icon="alert">Изменения вступят в силу после переподключения.</Note>}
     <Dialog open={editing} onClose={() => setEditing(false)} title="Свои IP-адреса" icon="plus">
-      <CustomIPEditor running={running} initial={ips} onClose={v => { if (v) setIPs(v); setEditing(false); }} />
+      <CustomIPEditor running={running} initial={ips} onClose={v => { if (v) { edits?.remember(ips, v); setIPs(v); } setEditing(false); }} />
     </Dialog>
   </div>;
 }
@@ -303,13 +317,13 @@ function CustomIPEditor({ running, initial, onClose }: { running: boolean; initi
   return (
     <Glass className="card ipeditor">
       <header className="card-head"><span className="kicker">Свои IP-адреса</span>{initial?.count ? <Badge tone="accent">Записей: {initial.count}</Badge> : null}</header>
-      <p className="ipeditor__hint">По одному IP-адресу или подсети на строку: <span className="mono">203.0.113.7</span> или <span className="mono">203.0.113.0/24</span></p>
+      <p className="ipeditor__hint">По одному адресу или подсети в строке. Можно добавить IPv4 и IPv6. Комментарии начинаются с #.</p>
       <textarea className="field field--area mono" aria-label="Свои IP-адреса и подсети" spellCheck={false} rows={9} value={text} disabled={busy} autoFocus
         placeholder={"# комментарий\n203.0.113.7\n203.0.113.0/24\n2001:db8::/48"} onChange={(e) => { setText(e.target.value); setError(""); }} />
-      {error ? <Note tone="warn" icon="alert">{error}</Note> : running && <Note icon="info">Переподключитесь, чтобы применить список</Note>}
-      <div className="inline">
-        <Button kind="solid" disabled={busy || text === (initial?.text ?? "")} onClick={() => void save()}>{busy ? "Сохраняем…" : "Сохранить"}</Button>
+      {error ? <Note tone="warn" icon="alert">{error}</Note> : <small>{running ? "Изменения вступят в силу после переподключения." : "Изменения вступят в силу при запуске обхода."}</small>}
+      <div className="dialog-foot">
         <Button kind="ghost" disabled={busy} onClick={() => onClose()}>Отмена</Button>
+        <Button kind="solid" disabled={busy || text === (initial?.text ?? "")} onClick={() => void save()}>{busy ? "Сохраняем…" : "Сохранить"}</Button>
       </div>
     </Glass>
   );
@@ -720,7 +734,7 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, 
           {reports?.available && <div className="setrow" data-tip="Если обход не помогает или приложение падает, отправлять разработчику отчёт с журналом. IP-адреса, ключи и личные пути вырезаются."><strong>Отчёты об ошибках</strong><Toggle label="Отправлять отчёты об ошибках" checked={reports.enabled} disabled={busy} onChange={(v) => void change(async () => setReports(await api.setErrorReports(v)))} /></div>}
           {reports?.available && <ReportTelegramRow />}
           <button type="button" className="settile__folder" data-tip={baseDir || "%LOCALAPPDATA%\\Evasion"} onClick={() => void api.openDataFolder()}><Icon name="folder" size={15} />Папка данных</button>
-          {!isMac && <button type="button" className="settile__folder settile__folder--danger" data-tip="Остановить обход, убрать все изменения в системе и удалить программу" onClick={() => setRemoving(true)}><Icon name="power" size={15} />Удалить Evasion</button>}
+          {!isMac && <button type="button" className="settile__folder settile__folder--danger" data-tip="Остановить обход, убрать все изменения в системе и удалить программу" onClick={() => setRemoving(true)}><Icon name="trash" size={15} />Удалить Evasion</button>}
         </section>
       </div>
       {(error || tuning.error) && <Note tone="warn" icon="alert">{error || tuning.error}</Note>}
