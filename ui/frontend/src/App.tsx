@@ -28,6 +28,7 @@ export default function App() {
   const [motion, setMotion] = useState(() => storedFlag("evasion-ui-motion", true));
   const [booting, setBooting] = useState(() => startup && motion && !matchMedia("(prefers-reduced-motion: reduce)").matches);
   const [page, setPage] = useState<Page>("home");
+  const [toolHint, setToolHint] = useState("");
   const [shown, showPage] = useState<Page>(page);
   const [theme, setTheme] = useState<Theme>(() => readPreference("evasion-ui-theme") === "light" ? "light" : "black");
   const [closing, setClosing] = useState(false);
@@ -68,6 +69,7 @@ export default function App() {
     const unwatch = watchWindowFocus((active) => {
       if (!active) {
         endReveal();
+        setBooting(false);
         if (leaving.current) { leaving.current.cancel(); leaving.current=null; showPage(targetPage.current); }
         document.querySelectorAll(".phrase span, .rail-marker, .stage__page").forEach(el=>{
           for (const a of el.getAnimations()) if (!("animationName" in a)) a.finish();
@@ -99,6 +101,25 @@ export default function App() {
     savePreference("evasion-ui-motion", String(motion));
     savePreference("evasion-ui-startup", String(startup));
   }, [motion, startup, theme]);
+  useLayoutEffect(() => {
+    const stage = viewport.current;
+    const splash = stage?.parentElement?.querySelector<HTMLElement>(".prism-boot");
+    const hero = stage?.querySelector<HTMLElement>(".prism");
+    if (!booting || !stage || !splash || !hero) return;
+    const align = () => {
+      const area = hero.getBoundingClientRect(), box = splash.getBoundingClientRect();
+      splash.style.setProperty("--lx", (area.left-box.left)+"px");
+      splash.style.setProperty("--ly", (area.top-box.top)+"px");
+      splash.style.setProperty("--lw", area.width+"px");
+      splash.style.setProperty("--lh", area.height+"px");
+    };
+    align();
+    const observer = new ResizeObserver(align);
+    observer.observe(stage);
+    observer.observe(hero);
+    stage.inert = true;
+    return () => { observer.disconnect(); stage.inert = false; };
+  }, [booting, shown]);
   useEffect(() => {
     if (!booting) return;
     const timer = window.setTimeout(() => setBooting(false), 2320);
@@ -118,7 +139,14 @@ export default function App() {
     const pane=viewport.current?.firstElementChild as HTMLElement | null;
     if (!pane) return;
     if (page===shown || !canMove() || booting || !pane.animate) {
-      leaving.current?.cancel(); leaving.current=null;
+      if (leaving.current && page===shown && canMove() && !booting) {
+        const {opacity,transform}=getComputedStyle(pane);
+        leaving.current.cancel();
+        entrance.current="";
+        pane.animate([{opacity,transform},{opacity:1,transform:"none"}],
+          {duration:215,easing:"cubic-bezier(.16,.71,.24,1)"});
+      } else leaving.current?.cancel();
+      leaving.current=null;
       pane.inert=false;
       if (page!==shown) showPage(page);
       return;
@@ -208,10 +236,10 @@ export default function App() {
     switch (shown) {
       case "services": return <ServicesScreen edits={edits} state={engine.state} onOpen={setPage} />;
       case "tools": return <ToolsScreen state={engine.state} onOpen={setPage} />;
-      case "games": return <ToolPage onBack={() => setPage("tools")}><GamesScreen onNavigate={setPage} /></ToolPage>;
-      case "music": return <ToolPage onBack={() => setPage("tools")}><MusicScreen /></ToolPage>;
+      case "games": return <ToolPage onBack={() => setPage("tools")}><GamesScreen onNavigate={setPage} onHint={setToolHint} /></ToolPage>;
+      case "music": return <ToolPage onBack={() => setPage("tools")}><MusicScreen onHint={setToolHint} /></ToolPage>;
       case "telegram": return <ToolPage onBack={() => setPage("tools")}><TelegramScreen state={engine.state?.telegram} onRefresh={engine.refresh} /></ToolPage>;
-      case "diagnostics": return <ToolPage onBack={() => setPage("tools")}><DiagnosticsScreen state={engine.state} /></ToolPage>;
+      case "diagnostics": return <ToolPage onBack={() => setPage("tools")}><DiagnosticsScreen state={engine.state} onHint={setToolHint} /></ToolPage>;
       case "settings": return <SettingsScreen motion={motion} startup={startup} onMotion={setMotion} onStartup={setStartup} baseDir={engine.state?.baseDir} theme={theme} onTheme={changeTheme} />;
       default: return <HomeScreen edits={edits} applying={applying} presentation={sessionPhase} engine={engine} onOpen={setPage} onConnect={requestConnect} />;
     }
@@ -219,7 +247,7 @@ export default function App() {
   return (
     <main className={theme === "black" ? "shell dark" : "shell"} data-palette={theme} data-phase={phase} data-page={shown} data-launch={booting || undefined}>
       <header className="bar">
-        <button type="button" className="brand" aria-label="Повторить запуск Evasion" data-tip="Повторить запуск"
+        <button type="button" className="brand" aria-label="Повторить запуск Evasion" data-tip="Повторить заставку"
           onClick={()=>{ if (!booting && canMove()) { setPage("home"); setBooting(true); } }}>
           <img className="brand__mark" src={appLogo} width="41" height="23" alt="" aria-hidden="true" /><span className="brand__name">evasion</span>
         </button>
@@ -229,13 +257,14 @@ export default function App() {
           setApplying(true);
           void engine.reconnect(loadOptions());
         }} />
-        <Navigation page={page} onChange={setPage} phase={phase} motion={motion} booting={booting} />
+        <Navigation hint={page==="services" && edits.pending ? "Есть изменения" :
+          shown===page && toolPages.includes(page) ? toolHint : ""} page={page} onChange={setPage} phase={phase} motion={motion} booting={booting} />
       </header>
       <div className="window-strip">
         <div className="bar__tools">
           <div className="window-actions">
             <button type="button" className="tool" data-tip="Свернуть" aria-label="Свернуть" onClick={() => minimise.current()}><Icon name="minus" size={16} /></button>
-            <button type="button" className="tool tool--close" data-tip="Закрыть" aria-label="Закрыть" onClick={() => setClosing(true)}><Icon name="x" size={16} /></button>
+            <button type="button" className="tool tool--close" data-tip="Закрыть Evasion" aria-label="Закрыть" onClick={() => setClosing(true)}><Icon name="x" size={16} /></button>
           </div>
         </div>
       </div>
@@ -244,7 +273,7 @@ export default function App() {
         <div className="stage__page" key={shown}><Boundary resetKey={shown}>{renderPage()}</Boundary></div>
       </section>
       {booting && <div className="prism-boot" aria-live="polite">
-        <div className="veil" /><div className="splashword"><img src={appLogo} alt="" width="76" />evasion</div>
+        <div className="veil" /><div className="splashword"><img src={appLogo} alt="" width="63" />evasion</div>
         <div className="ribbon"><div className="heat" /><div className="reed" /></div>
       </div>}
       <Dialog open={closing} onClose={() => setClosing(false)} icon="power" title="Закрыть Evasion?"
@@ -259,7 +288,8 @@ export default function App() {
   );
 }
 
-function Navigation({ page, onChange, phase, motion, booting }: {
+function Navigation({ page, onChange, phase, motion, booting, hint }: {
+  hint:string;
   page: Page; onChange: (p:Page)=>void; phase:EnginePhase; motion:boolean; booting:boolean
 }) {
   const update = useUpdateAvailable();
@@ -287,12 +317,12 @@ function Navigation({ page, onChange, phase, motion, booting }: {
       {pages.map(p => (
         <button key={p.id} type="button" className="rail-tab" aria-label={p.title}
           data-tip={p.id === "settings" && update ? "Доступно обновление" : undefined}
-          aria-current={current === p.id ? "page" : undefined} onClick={() => onChange(p.id)}>
+          aria-current={current === p.id ? "page" : undefined} onClick={() => { if (!booting) onChange(p.id); }}>
           <Icon name={p.icon} size={19} />{p.title}
           {p.id === "settings" && update && <span className="nav__alert" aria-label="Доступно обновление">!</span>}
         </button>
       ))}
-      <Companion phase={phase} page={page} motion={motion} booting={booting} />
+      <Companion hint={hint} phase={phase} page={page} motion={motion} booting={booting} />
     </nav>
   );
 }

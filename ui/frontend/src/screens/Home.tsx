@@ -1,5 +1,5 @@
 import type { SessionEdits } from "../SessionEdits";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, type EnginePhase, type NetworkTuningView, type StartOptions } from "../api";
 import type { EngineController } from "../useEngine";
 import { loadOptions, useConnectionOptions, readPreference, savePreference } from "../preferences";
@@ -81,11 +81,10 @@ export function HomeScreen({ engine, onConnect, onOpen, presentation, edits, app
       <div className="heat ember" /><div className="flame"><div className="heat" /></div><div className="reed" />
       {wave}
       <div className="metrics"><span>Время сессии</span>
-        <SessionTimer startedAt={state?.engine.startedAt} running={running || phase === "stopping"} />
-        <div className="totals">
-          <span><b>{active && hello ? hello.complete + hello.assembled : 0}</b> соединений</span>
-          <span><b>{active && tuning?.health?.fresh ? tuning.health.switches : 0}</b> переключений</span>
-        </div>
+        <SessionReadout startedAt={state?.engine.startedAt} running={running}
+          holding={phase==="stopping" || (phase==="starting" && !!applying)}
+          connections={active && hello ? hello.complete + hello.assembled : 0}
+          switches={active && tuning?.health?.fresh ? tuning.health.switches : 0} />
       </div>
       <div className="ticks" />
     </section>
@@ -164,8 +163,26 @@ const wave = <div className="signal" aria-hidden="true">
 </div>;
 
 const faces: Record<string, number[]> = {'0':[14,17,17,17,17,17,14],'1':[4,12,4,4,4,4,14],'2':[14,17,1,2,4,8,31],'3':[30,1,1,14,1,1,30],'4':[2,6,10,18,31,2,2],'5':[31,16,16,30,1,1,30],'6':[14,16,16,30,17,17,14],'7':[31,1,2,4,8,8,8],'8':[14,17,17,14,17,17,14],'9':[14,17,17,15,1,1,14],':':[0,1,1,0,1,1,0],'–':[0,0,0,31,0,0,0]};
-function SessionTimer({ startedAt, running }: { startedAt?: string; running: boolean }) {
+// Keep the last sampled session visible until the orange ribbon has withdrawn.
+function SessionReadout({ startedAt, running, holding, connections, switches }: {
+  startedAt?: string; running: boolean; holding: boolean; connections: number; switches: number;
+}) {
   const elapsed = useElapsed(startedAt, running);
+  const last = useRef({ elapsed, connections, switches });
+  useLayoutEffect(() => {
+    if (!holding) last.current = { elapsed, connections, switches };
+  }, [holding, elapsed, connections, switches]);
+  const sample = holding ? last.current : { elapsed, connections, switches };
+  return <>
+    <SessionTimer elapsed={sample.elapsed} />
+    <div className="totals">
+      <span className="total"><b><Phrase value={String(sample.connections)} /></b> соединений</span>
+      <span className="total"><b><Phrase value={String(sample.switches)} /></b> переключений</span>
+    </div>
+  </>;
+}
+
+function SessionTimer({ elapsed }: { elapsed: string }) {
   let offset = 2;
   return <svg className="matrix" viewBox={`0 0 ${161 + (elapsed.length - 8) * 24} 28`} fill="currentColor" role="img" aria-label={elapsed}>
     {Array.from(elapsed, (char,index)=>{

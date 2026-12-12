@@ -1,13 +1,13 @@
 import type { SessionEdits } from "../SessionEdits";
 import { keys, plane } from "../toolArt";
 import { speedChart } from "../speedChart";
-import { Phrase } from "../Prism";
+import { canMove, Phrase } from "../Prism";
 // Остальные разделы: сервисы, игры, Telegram, диагностика, настройки.
 import { Picker } from "../Prism";
 import { Sig } from "../Sig";
 import { startVisibleLoop } from "../windowActivity";
 import { UpdateTile } from "../Update";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ClipboardSetText } from "../../wailsjs/runtime/runtime";
 import {
   api, errorText, type AppState, type CustomIPs, type DiagnosticItem, type DiagnosticTone, type DiscordPresenceState, type ErrorReportsState, type GameFilterSettings, type GameFilterView, type GameProcess,
@@ -129,11 +129,26 @@ const ipEntries = (text: string) => text.split("\n").map((l) => l.replace(/#.*/,
 // Живые строки карточки сервиса: что Evasion сейчас знает о нём.
 type LiveRow = { label: string; value: string; tone?: "ok" | "fail" | "idle" };
 function ServiceLive({ status, tone, rows, compact = false }: { status: string; tone: "ok" | "fail" | "idle" | "busy"; rows: LiveRow[]; compact?: boolean }) {
+  const badge=useRef<HTMLSpanElement>(null);
+  const previous=useRef(status);
+  useLayoutEffect(() => {
+    const node=badge.current;
+    const changed=previous.current!==status;
+    previous.current=status;
+    if (!changed || !node || !canMove() || !node.animate) return;
+    const row=node.closest(".service-item");
+    const lag=row ? 46+Array.prototype.indexOf.call(row.parentElement!.children,row)*32 : 0;
+    node.getAnimations().forEach(a=>a.cancel());
+    node.animate([{opacity:0,transform:"translateY(2px) scale(.75)"},{opacity:1,transform:"none"}],
+      {delay:lag+110,duration:316,fill:"backwards",easing:"cubic-bezier(.21,.6,.25,1)"});
+  },[status]);
   const shown = compact ? rows.filter((r) => r.tone !== "idle").slice(0, 2) : rows;
   return (
     <div className={`svclive${compact ? " svclive--compact" : ""}`}>
-      <div className={`svclive__status svclive__status--${tone}`} role="status" data-tip={status}>
-        <Sig kind={tone === "ok" ? "live" : tone === "busy" ? "sync" : tone === "fail" ? "danger" : status === "Без обхода" ? "direct" : status === "Готов к запуску" ? "ready" : /Ждём|видео|Подключ/.test(status) ? "wait" : "off"} />
+      <div className={`svclive__status svclive__status--${tone}`} role="status">
+        <span ref={badge} className="service-symbol">
+          <Sig kind={tone === "ok" ? "live" : tone === "busy" ? "sync" : tone === "fail" ? "danger" : status === "Без обхода" ? "direct" : status === "Готов к запуску" ? "ready" : /Ждём|видео|Подключ/.test(status) ? "wait" : "off"} />
+        </span>
         <Phrase value={status} /></div>
       {shown.length > 0 && <ul className="svclive__rows">{shown.map((r, i) => (
         <li key={r.label} style={{ animationDelay: `${i * 60}ms` }}><span>{r.label}</span><b className={r.tone ? `svclive__v--${r.tone}` : undefined}>{r.value}</b></li>
@@ -258,15 +273,16 @@ export function ServicesScreen({ state, onOpen, compact = false, journal, tuning
           return <div className="service-item" key={x.id}>
             <div className="service-top">
               <button type="button" className="service-open" aria-expanded={expanded}
+                data-tip={expanded ? "Свернуть подробности" : "Показать подробности"}
                 onClick={() => setDetailsId(expanded ? null : x.id)}>
                 <ServiceMark kind={x.kind} />
                 <strong>{x.name}</strong>
                 {tg ? telegramLive(true) : liveOf(x, true)}
                 <Icon name="chevron" size={15} />
               </button>
-              {canToggle(x.kind) ? <Toggle label={x.name} checked={isOn(x.kind)} disabled={edits?.restoring}
+              {canToggle(x.kind) ? <Toggle label={x.name} tip={(isOn(x.kind) ? "Отключить" : "Включить")+" обход для "+x.name} checked={isOn(x.kind)} disabled={edits?.restoring}
                 onChange={v => canToggle(x.kind) && setService(x.kind, v)} /> :
-                <div className="service-end">{tg && !compact && <button aria-label="Открыть настройки Telegram" onClick={() => onOpen("telegram")}><Icon name="external" size={16} /></button>}</div>}
+                <div className="service-end">{tg && !compact && <button aria-label="Открыть настройки Telegram" data-tip="Открыть настройки Telegram" onClick={() => onOpen("telegram")}><Icon name="external" size={16} /></button>}</div>}
             </div>
             {!compact && x.kind === "discord" && voice}
             <Collapse open={expanded}><div className="service-details" data-service={x.kind}>
@@ -339,7 +355,7 @@ const gameModes = [
 ];
 const protocols = [{ id: "both", label: "TCP + UDP" }, { id: "tcp", label: "TCP" }, { id: "udp", label: "UDP" }];
 
-export function GamesScreen({ onNavigate }: { onNavigate: (p: Page) => void }) {
+export function GamesScreen({ onNavigate, onHint }: { onHint?: (text:string)=>void; onNavigate: (p: Page) => void }) {
   const poll = usePoll<GameFilterView>(() => api.getGameFilter(), 1500);
   const view = poll.value;
   const [busy, setBusy] = useState(false);
@@ -352,6 +368,10 @@ export function GamesScreen({ onNavigate }: { onNavigate: (p: Page) => void }) {
   const status = armed && !active ? "Ждёт запуска игры" : gameStatus(view, busy);
   const note = gameConnectionNote(view);
   const anyGame = settings.executables.length > 0;
+  useEffect(() => {
+    onHint?.(!anyGame ? "" : on ? "Игровой режим включён" : "Можно включить обход");
+    return () => onHint?.("");
+  }, [anyGame,on,onHint]);
 
   const act = async (fn: () => Promise<unknown>) => {
     setBusy(true); setError("");
@@ -499,8 +519,8 @@ export function TelegramScreen({ state, onRefresh }: { state?: TelegramState; on
             <path d="M0 34h600M0 60h600M0 86h600" stroke="currentColor" opacity=".23" strokeDasharray="2 6" />
             {down && <>
               <polygon points={down.split(",")[0]+",104 "+down+" 600,104"} fill="url(#rx)"/>
-              <polyline points={down} fill="none" stroke="#4089ff" strokeWidth="2"/>
-              <polyline points={points(chart.up)} fill="none" stroke="#ff8035" strokeWidth="2"/>
+              <polyline pathLength="1" points={down} fill="none" stroke="#4089ff" strokeWidth="2"/>
+              <polyline pathLength="1" points={points(chart.up)} fill="none" stroke="#ff8035" strokeWidth="2"/>
             </>}
           </svg>
           {!down && <small>{state?.running ? "Измеряем скорость…" : "Включите Telegram"}</small>}
@@ -546,7 +566,7 @@ export function TelegramScreen({ state, onRefresh }: { state?: TelegramState; on
 
 const verdictBadge: Record<string, [Tone, string]> = { ok: ["success", "Работает"], fail: ["warning", "Сбой"], unknown: ["neutral", "Не проверено"], off: ["neutral", "Выключен"] };
 
-export function DiagnosticsScreen({ state }: { state: AppState | null }) {
+export function DiagnosticsScreen({ state, onHint }: { state: AppState | null; onHint?: (text:string)=>void }) {
   const logs = useMemo(() => connectionLogs(state), [state]);
   const hello = state?.engine.phase === "running" ? state.engine.hello : undefined;
   const [items, setItems] = useState<DiagnosticItem[]>([]);
@@ -555,6 +575,10 @@ export function DiagnosticsScreen({ state }: { state: AppState | null }) {
   const [busy, setBusy] = useState<"" | "check" | "save" | "copy" | "send">("");
   const [notice, setNotice] = useState("");
   const [canSend, setCanSend] = useState(false);
+  useEffect(() => {
+    onHint?.(busy==="check" ? "Проверяем связь…" : verdicts ? "Проверка завершена" : "");
+    return () => onHint?.("");
+  }, [busy,verdicts,onHint]);
   const load = async () => { try { setItems(await api.getDiagnostics()); } catch (e) { setNotice(String(e)); } };
   useEffect(() => { void load(); void api.getErrorReports().then((r) => setCanSend(r.available)).catch(() => {}); }, []);
   const run = async (kind: "check" | "save" | "copy" | "send", fn: () => Promise<void>) => { setBusy(kind); setNotice(""); try { await fn(); } catch (e) { setNotice(String(e)); } finally { setBusy(""); } };
@@ -703,8 +727,8 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, 
             </div>
           </div>
           <div className="settile__col settile__col--rows">
-            <div className="setrow"><div><strong>Анимации</strong></div><Toggle label="Анимации" checked={motion} onChange={onMotion} /></div>
-            <div className="setrow" data-tip="Со следующего запуска"><div><strong>Заставка</strong></div><Toggle label="Заставка" checked={startup} onChange={onStartup} /></div>
+            <div className="setrow"><div><strong>Анимации</strong></div><Toggle label="Анимации" tip="Движение Ви, подсветки и переходы" checked={motion} onChange={onMotion} /></div>
+            <div className="setrow" data-tip="Со следующего запуска"><div><strong>Заставка</strong></div><Toggle label="Заставка" tip="Показывать оранжевую полосу при запуске" checked={startup} onChange={onStartup} /></div>
           </div>
         </section>
         <UpdateTile />

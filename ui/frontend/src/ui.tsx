@@ -84,9 +84,9 @@ export function Glass({ className = "", children, as: Tag = "section", style, ..
   return <Tag className={`glass ${className}`} style={style} {...rest}>{children}</Tag>;
 }
 
-export function Toggle({ checked, onChange, label, disabled }: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
+export function Toggle({ checked, onChange, label, disabled, tip }: { tip?: string; checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
   return (
-    <button type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} className={`toggle${checked ? " toggle--on" : ""}`} onClick={() => onChange(!checked)}>
+    <button type="button" role="switch" data-tip={tip} aria-checked={checked} aria-label={label} disabled={disabled} className={`toggle${checked ? " toggle--on" : ""}`} onClick={() => onChange(!checked)}>
       <span className="toggle__drop" />
     </button>
   );
@@ -336,7 +336,9 @@ export class Boundary extends Component<{ children: ReactNode; resetKey?: string
 
 // Hover hints drawn by the app instead of the system tooltip: any element with data-tip gets one.
 export function Tips() {
-  const [tip, setTip] = useState<{ text: string; at: DOMRect } | null>(null);
+  const hintId = "evasion-hint";
+  const [above,setAbove]=useState(true);
+  const [tip, setTip] = useState<{ text: string; at: DOMRect; target: Element } | null>(null);
   const bubble = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState<CSSProperties>({ visibility: "hidden" });
   useEffect(() => {
@@ -353,10 +355,10 @@ export function Tips() {
         const text = el.getAttribute("data-tip");
         if (!text || !el.isConnected) return;
         shown = el.getBoundingClientRect();
-        setTip({ text, at: shown });
+        setTip({ text, at: shown, target:el });
       }, delay);
     };
-    const over = (e: PointerEvent) => show(e.target, 420);
+    const over = (e: PointerEvent) => show(e.target, 520);
     // Focus brings a hint up only when the keyboard moved it there, not when the app places focus itself.
     let tabbed = false;
     const focus = (e: FocusEvent) => { if (tabbed) show(e.target, 120); };
@@ -395,11 +397,21 @@ export function Tips() {
   useLayoutEffect(() => {
     const el = bubble.current;
     if (!tip || !el) { setPlace({ visibility: "hidden" }); return; }
-    const { width, height } = el.getBoundingClientRect(), gap = 8, edge = 8;
-    const below = tip.at.bottom + gap + height <= window.innerHeight - edge;
-    const left = Math.min(Math.max(tip.at.left + tip.at.width / 2 - width / 2, edge), window.innerWidth - width - edge);
-    setPlace({ left, top: below ? tip.at.bottom + gap : Math.max(edge, tip.at.top - gap - height) });
+    const width=el.offsetWidth, height=el.offsetHeight, gap=9, edge=12;
+    const center=tip.at.left+tip.at.width/2;
+    const above=tip.at.top-gap-height>=edge;
+    const left=Math.max(edge,Math.min(center-width/2,innerWidth-width-edge));
+    const top=above ? tip.at.top-height-gap : Math.min(innerHeight-height-edge,tip.at.bottom+gap);
+    setAbove(above);
+    el.style.setProperty("--pointer",Math.min(width-15,Math.max(15,center-left))+"px");
+    setPlace({left,top});
+    const old=tip.target.getAttribute("aria-describedby");
+    tip.target.setAttribute("aria-describedby",old ? old+" "+hintId : hintId);
+    return () => {
+      if (old) tip.target.setAttribute("aria-describedby",old);
+      else tip.target.removeAttribute("aria-describedby");
+    };
   }, [tip]);
   if (!tip) return null;
-  return createPortal(<div className="tip" role="tooltip" ref={bubble} style={place}>{tip.text}</div>, document.body);
+  return createPortal(<div id={hintId} className={above?"tip above":"tip below"} role="tooltip" ref={bubble} style={place}>{tip.text}</div>, document.body);
 }
