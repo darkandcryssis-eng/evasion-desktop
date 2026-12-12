@@ -3,25 +3,20 @@
     python -m pip install Pillow CairoSVG==2.7.1
     python ui/build/generate_icons.py
 
-Keep the outline in mark.svg; the tile, tray mask and multi-resolution ICOs
+Keep the outline in mark.svg; the transparent logo, tray mask and multi-resolution ICOs
 are generated from that one source. No glow or state-dependent geometry.
 """
 from io import BytesIO
 from pathlib import Path
-import re
 
 import cairosvg
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 SIZES = [16, 20, 24, 28, 32, 40, 48, 64, 128, 256]
-MARK = (ROOT / "assets/mark.svg").read_text()
-OUTLINE = re.search(r"<path\b[^>]+/>", MARK).group()
-LOGO = (
-    '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">\n'
-    '  <rect width="256" height="256" rx="64" fill="#0d0d0f"/>\n'
-    f'  {OUTLINE}\n</svg>\n'
-)
+MARK = (ROOT / "assets/mark.svg").read_text(encoding="utf-8")
+LOGO = MARK.replace('width="256" height="256" viewBox="0 -45 200 200"',
+                    'width="200" height="112" viewBox="0 0 200 112"')
 
 
 def render(source, size):
@@ -31,21 +26,9 @@ def render(source, size):
 
 
 if __name__ == "__main__":
-    (ROOT / "assets/logo.svg").write_text(LOGO)
+    (ROOT / "assets/logo.svg").write_text(LOGO, encoding="utf-8")
     render(MARK, 256).save(ROOT / "assets/mark.png")
-    render(LOGO, 512).save(ROOT / "build/appicon.png")
-    images = [render(LOGO, size) for size in SIZES]
+    render(MARK, 512).save(ROOT / "build/appicon.png")
+    images = [render(MARK, size) for size in SIZES]
     for target in (ROOT / "assets/tray.ico", ROOT / "build/windows/icon.ico"):
         images[-1].save(target, format="ICO", sizes=[(s, s) for s in SIZES], append_images=images[:-1])
-
-    # GitHub sanitizes SVGs with external image references, so embed the outline.
-    hero = ROOT.parent / "docs/readme/hero.svg"
-    art = hero.read_text()
-    art = re.sub(
-        r"<!-- evasion-mark -->.*?<!-- /evasion-mark -->",
-        f'<!-- evasion-mark -->\n      <g transform="scale(.1484375)">\n'
-        f'        <rect width="256" height="256" rx="64" fill="#0d0d0f"/>\n'
-        f'        {OUTLINE}\n      </g>\n      <!-- /evasion-mark -->',
-        art, flags=re.S,
-    )
-    hero.write_text(art)
