@@ -12,7 +12,8 @@ import { DiagnosticsScreen, GamesScreen, ServicesScreen, SettingsScreen, Telegra
 import { MusicScreen } from "./screens/MusicScreen";
 import { ToolPage, ToolsScreen, toolPages } from "./screens/ToolsScreen";
 import type { Page, Theme } from "./types";
-import { Vee, revealTheme, endReveal, canMove } from "./Prism";
+import { Companion } from "./Companion";
+import { revealTheme, endReveal, canMove } from "./Prism";
 import { setTrayHidden, watchWindowFocus, watchMinimise, setMinimised } from "./windowActivity";
 
 const pages: { id: Page; title: string; icon: IconName }[] = [
@@ -26,6 +27,7 @@ export default function App() {
   const [motion, setMotion] = useState(() => storedFlag("evasion-ui-motion", true));
   const [booting, setBooting] = useState(() => startup && motion && !matchMedia("(prefers-reduced-motion: reduce)").matches);
   const [page, setPage] = useState<Page>("home");
+  const [shown, showPage] = useState<Page>(page);
   const [theme, setTheme] = useState<Theme>(() => readPreference("evasion-ui-theme") === "light" ? "light" : "black");
   const [closing, setClosing] = useState(false);
   const [pending, setPending] = useState<StartOptions | null>(null);
@@ -33,6 +35,9 @@ export default function App() {
   const [askReports, setAskReports] = useState(false);
   const engine = useEngine();
   const viewport = useRef<HTMLElement>(null);
+  const targetPage = useRef(page);
+  const entrance = useRef("");
+  const leaving = useRef<Animation | null>(null);
   const minimise = useRef<() => void>(WindowMinimise);
   useLayoutEffect(() => {
     if (!navigator.userAgent.includes("Windows") || typeof ResizeObserverEntry === "undefined" || !("devicePixelContentBoxSize" in ResizeObserverEntry.prototype)) return;
@@ -54,7 +59,13 @@ export default function App() {
     });
     // Все CSS-анимации (живой фон, орбита, плитки) замирают, когда окно не в фокусе.
     const unwatch = watchWindowFocus((active) => {
-      if (!active) endReveal();
+      if (!active) {
+        endReveal();
+        if (leaving.current) { leaving.current.cancel(); leaving.current=null; showPage(targetPage.current); }
+        document.querySelectorAll(".phrase span, .rail-marker, .stage__page").forEach(el=>{
+          for (const a of el.getAnimations()) if (!("animationName" in a)) a.finish();
+        });
+      }
       document.documentElement.toggleAttribute("data-window-hidden", !active);
     });
     return () => { off(); unwatch(); watcher.stop(); endReveal(); };
@@ -83,7 +94,7 @@ export default function App() {
   }, [motion, startup, theme]);
   useEffect(() => {
     if (!booting) return;
-    const timer = window.setTimeout(() => setBooting(false), 2300);
+    const timer = window.setTimeout(() => setBooting(false), 2320);
     return () => window.clearTimeout(timer);
   }, [booting]);
   useEffect(() => {
@@ -93,7 +104,43 @@ export default function App() {
     return () => { alive = false; window.clearTimeout(timer); };
   }, [booting]);
   const answerReports = (enabled: boolean) => { setAskReports(false); void api.setErrorReports(enabled).catch(() => {}); };
-  useLayoutEffect(() => { if (viewport.current) viewport.current.scrollTop = 0; }, [page]);
+  // Commit one page at a time. During a quick sequence of clicks only the
+  // final destination mounts, and the marker and Vi react immediately.
+  useLayoutEffect(() => {
+    targetPage.current=page;
+    const pane=viewport.current?.firstElementChild as HTMLElement | null;
+    if (!pane) return;
+    if (page===shown || !canMove() || booting || !pane.animate) {
+      leaving.current?.cancel(); leaving.current=null;
+      pane.inert=false;
+      if (page!==shown) showPage(page);
+      return;
+    }
+    const deep=toolPages.includes(page), back=toolPages.includes(shown);
+    const dir=back || pages.findIndex(p=>p.id===page)<pages.findIndex(p=>p.id===shown) ? -1 : 1;
+    entrance.current=deep||back ? "translateX("+(deep?14:-14)+"px)" : "translateY("+7*dir+"px)";
+    if (leaving.current) return;
+    pane.inert=true;
+    const {opacity,transform}=getComputedStyle(pane);
+    pane.getAnimations().forEach(a=>a.cancel());
+    const exit=pane.animate([{opacity,transform},{opacity:0,transform:deep?"translateX(-5px)":back?"translateX(5px)":"translateY(-2px)"}],
+      {duration:110,fill:"forwards",easing:"cubic-bezier(.3,0,.7,1)"});
+    leaving.current=exit;
+    exit.onfinish=()=>{
+      if (leaving.current!==exit) return;
+      leaving.current=null;
+      showPage(targetPage.current);
+    };
+  },[page,shown,booting,motion]);
+  useLayoutEffect(()=>{
+    const stage=viewport.current;
+    if (!stage) return;
+    stage.scrollTop=0;
+    const pane=stage.firstElementChild, transform=entrance.current;
+    entrance.current="";
+    if (pane && canMove() && transform && !booting) pane.animate([{opacity:.06,transform},{opacity:1,transform:"none"}],
+      {duration:315,easing:"cubic-bezier(.16,.71,.24,1)"});
+  },[shown]);
   const requestConnect = useCallback((options: StartOptions) => {
     const mode = telegramMode();
     if (mode === "ask") { setPending(options); return; }
@@ -120,7 +167,7 @@ export default function App() {
   };
   useLayoutEffect(() => endReveal(), [page]);
   const renderPage = () => {
-    switch (page) {
+    switch (shown) {
       case "services": return <ServicesScreen state={engine.state} onOpen={setPage} />;
       case "tools": return <ToolsScreen state={engine.state} onOpen={setPage} />;
       case "games": return <ToolPage onBack={() => setPage("tools")}><GamesScreen onNavigate={setPage} /></ToolPage>;
@@ -132,10 +179,13 @@ export default function App() {
     }
   };
   return (
-    <main className={theme === "black" ? "shell dark" : "shell"} data-palette={theme} data-phase={phase} data-page={page}>
+    <main className={theme === "black" ? "shell dark" : "shell"} data-palette={theme} data-phase={phase} data-page={shown} data-launch={booting || undefined}>
       <header className="bar">
-        <div className="brand" aria-label="Evasion"><img className="brand__mark" src={appLogo} width="38" height="22" alt="" aria-hidden="true" /><span className="brand__name">evasion</span></div>
-        <Navigation page={page} onChange={setPage} phase={phase} />
+        <button type="button" className="brand" aria-label="Повторить запуск Evasion" data-tip="Повторить запуск"
+          onClick={()=>{ if (!booting && canMove()) { setPage("home"); setBooting(true); } }}>
+          <img className="brand__mark" src={appLogo} width="41" height="23" alt="" aria-hidden="true" /><span className="brand__name">evasion</span>
+        </button>
+        <Navigation page={page} onChange={setPage} phase={phase} motion={motion} booting={booting} />
       </header>
       <div className="window-strip">
         <div className="bar__tools">
@@ -147,10 +197,10 @@ export default function App() {
       </div>
       <UpdateBanner />
       <section className="stage" ref={viewport}>
-        <div className="stage__page" key={page}><Boundary resetKey={page}>{renderPage()}</Boundary></div>
+        <div className="stage__page" key={shown}><Boundary resetKey={shown}>{renderPage()}</Boundary></div>
       </section>
       {booting && <div className="prism-boot" aria-live="polite">
-        <div className="veil" /><div className="splashword"><img src={appLogo} alt="" width="68" />evasion</div>
+        <div className="veil" /><div className="splashword"><img src={appLogo} alt="" width="76" />evasion</div>
         <div className="ribbon"><div className="heat" /><div className="reed" /></div>
       </div>}
       <Dialog open={closing} onClose={() => setClosing(false)} icon="power" title="Закрыть Evasion?"><button type="button" className="choice" onClick={() => { setClosing(false); void api.minimiseToTray(); }}><Icon name="tray" size={20} /><span><strong>Свернуть в трей</strong><small>Обход продолжит работать</small></span></button><button type="button" className="choice choice--quit" onClick={() => void api.exitApplication()}><Icon name="power" size={20} /><span><strong>Выйти</strong><small>Выключить обход и закрыть Evasion</small></span></button></Dialog>
@@ -161,27 +211,28 @@ export default function App() {
   );
 }
 
-function Navigation({ page, onChange, phase }: { page: Page; onChange: (p: Page) => void; phase: EnginePhase }) {
+function Navigation({ page, onChange, phase, motion, booting }: {
+  page: Page; onChange: (p:Page)=>void; phase:EnginePhase; motion:boolean; booting:boolean
+}) {
   const update = useUpdateAvailable();
   const current = toolPages.includes(page) ? "tools" : page;
-  const index = pages.findIndex(p => p.id === current);
   const marker = useRef<HTMLSpanElement>(null);
-  const pet = useRef<HTMLSpanElement>(null);
-  const previous = useRef(index);
   useLayoutEffect(() => {
-    const target = marker.current, vi = pet.current;
-    if (!target || !vi) return;
-    const slide = index === 3 ? "calc(100% - 44px)" : index * 50 + "px";
-    target.style.top = slide;
-    if (previous.current !== index && canMove()) {
-      // One mascot, one flight. Rapid navigation simply redirects it.
-      vi.classList.remove("flying");
-      vi.style.setProperty("--lift", index === 3 ? "124px" : (index * 50 - 426) + "px");
-      void vi.offsetWidth;
-      vi.classList.add("flying");
-    }
-    previous.current = index;
-  }, [index]);
+    const bar=marker.current, tab=bar?.parentElement?.querySelector<HTMLElement>(".rail-tab[aria-current]");
+    if (!bar || !tab) return;
+    const y=tab.offsetTop, {transform,opacity}=getComputedStyle(bar);
+    const start=transform==="none"?y:new DOMMatrix(transform).m42;
+    const distance=y-start;
+    bar.getAnimations().forEach(a=>a.cancel());
+    bar.style.transform="translateY("+y+"px)";
+    if (!canMove() || !distance) return;
+    const pose=(top:number,o=1,s=1)=>({transform:"translateY("+top+"px) scale("+s+")",opacity:o});
+    const far=Math.abs(distance)>163, d=Math.sign(distance);
+    const frames=far?[pose(start,+opacity),{...pose(start+d*5,0,.958),offset:.36},{...pose(y-d*6,0,.964),offset:.37},pose(y)]:
+      [pose(start,+opacity),pose(y)];
+    bar.animate(frames,{duration:far?445:Math.min(450,310+Math.abs(distance)*1.1),
+      easing:far?"cubic-bezier(.36,.1,.25,1)":"cubic-bezier(.34,.04,.16,1)"});
+  },[current]);
   return (
     <nav className="rail" aria-label="Разделы приложения">
       <span className="rail-marker" ref={marker} aria-hidden="true" />
@@ -189,16 +240,11 @@ function Navigation({ page, onChange, phase }: { page: Page; onChange: (p: Page)
         <button key={p.id} type="button" className="rail-tab" aria-label={p.title}
           data-tip={p.id === "settings" && update ? "Доступно обновление" : undefined}
           aria-current={current === p.id ? "page" : undefined} onClick={() => onChange(p.id)}>
-          <Icon name={p.icon} size={18} />{p.title}
+          <Icon name={p.icon} size={19} />{p.title}
           {p.id === "settings" && update && <span className="nav__alert" aria-label="Доступно обновление">!</span>}
         </button>
       ))}
-      <div className="vi-dock">
-        <span className="vi-flight" ref={pet} onAnimationEnd={e => {
-          if (e.animationName === "vi-flight") e.currentTarget.classList.remove("flying");
-        }}><Vee /></span>
-        <span key={phase} className="copy-in">{phase === "running" ? "Всё работает" : phase === "starting" ? "Подключаемся…" : phase === "stopping" ? "Отключаемся…" : phase === "failed" ? "Проверьте связь" : "Готов к запуску"}</span>
-      </div>
+      <Companion phase={phase} page={page} motion={motion} booting={booting} />
     </nav>
   );
 }

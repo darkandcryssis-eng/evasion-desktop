@@ -16,9 +16,9 @@ import (
 )
 
 const (
-	mainWindowWidth  = 900
-	mainWindowHeight = 700
-	mainCornerRadius = 24 // logical pixels
+	mainWindowWidth  = 1032
+	mainWindowHeight = 738
+	mainCornerRadius = 29 // logical pixels
 )
 
 //go:embed all:frontend/dist

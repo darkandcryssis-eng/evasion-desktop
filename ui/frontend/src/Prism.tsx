@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useRef, useState } from "react";
+import { useLayoutEffect, useEffect, useId, useRef, useState } from "react";
 import { visible } from "./windowActivity";
 import { Sig } from "./Sig";
 import { Icon } from "./ui";
@@ -50,19 +50,30 @@ export function revealTheme(control: HTMLElement) {
   } catch { endReveal(); }
 }
 
-export const Vee = memo(function Vee() {
-  return <svg className="vi" role="img" aria-label="Ви" viewBox="0 0 240 160">
-    <g transform="translate(0 -2.01) rotate(0.9 120 88)">
-<path d="M123 71 Q133 37 160.8 20.58" fill="none" stroke="#fefbff" strokeWidth="5.3" strokeLinecap="round"/>
-<circle cx="160.8" cy="20.58" r="10" fill="rgb(255 121 61)"/>
-<path d="M120 45 C90 45 81 67 61 69 C38 71 18.45 44.54 10.45 65.54 C4.45 86.54 44 108 73 113 C95 118 92 131 120 131 C148 131 145 118 167 113 C196 108 235.57 80.59 230.57 54.59 C226.57 35.59 202 68 180 68 C159 68 150 45 120 45Z" fill="#b9acff"/><path d="M120 47 C90 47 81 68 61 70 C38 72 18.45 44.54 10.45 65.54 C4.45 85.54 52 102 73 105 C95 108 94 118 120 118 C146 118 145 108 167 105 C188 102 235.57 80.59 230.57 54.59 C226.57 35.59 202 68 180 68 C159 68 150 47 120 47Z" fill="#fffdf8"/>
-<g transform="translate(-1.16 1.23)" fill="#1b1933">
-<ellipse className="vi-eye" cx="97" cy="84" rx="5.6" ry="7.5"/><ellipse className="vi-eye" cx="143" cy="84" rx="5.6" ry="7.5"/>
-<path d="M114 91q6 7 12 0" stroke="#1b1933" strokeWidth="3.7" fill="none" strokeLinecap="round"/>
-<ellipse cx="83" cy="94" rx="6.5" ry="3.3" fill="#ffb098"/><ellipse cx="157" cy="94" rx="6.5" ry="3.3" fill="#ffb098"/>
-</g></g>
-  </svg>;
-});
+// Keep the outgoing text in the same slot while the next phrase settles in.
+export function Phrase({ value }: { value: string }) {
+  const box=useRef<HTMLSpanElement>(null);
+  const old=useRef(value);
+  useLayoutEffect(()=>{
+    const el=box.current!, label=el.firstElementChild as HTMLElement;
+    const before=old.current;
+    old.current=value;
+    if (value===before || !canMove() || !el.animate) return;
+    const large=!!el.closest("h1"), button=!!el.closest(".pr-power");
+    const row=el.closest(".service-item");
+    const delay=row ? 46+Array.prototype.indexOf.call(row.parentElement!.children,row)*32 : el.closest(".vi-dock") ? 60 : 0;
+    const last=document.createElement("span");
+    last.setAttribute("aria-hidden","true"); last.textContent=before; el.appendChild(last);
+    const dy=large ? 6 : 3;
+    const exit=last.animate([{opacity:1,transform:"none"},{opacity:0,transform:"translateY("+(-dy*.65)+"px)"}],
+      {duration:button?172:210,delay,fill:"both",easing:"cubic-bezier(.36,0,.68,1)"});
+    exit.onfinish=()=>last.remove();
+    const enter=label.animate([{opacity:0,transform:"translateY("+dy+"px)"},{opacity:1,transform:"none"}],
+      {duration:large?382:316,delay:delay+(button?112:145),fill:"backwards",easing:"cubic-bezier(.21,.6,.25,1)"});
+    return ()=>{ exit.cancel(); enter.cancel(); last.remove(); };
+  },[value]);
+  return <span className="phrase" ref={box}><span>{value}</span></span>;
+}
 
 type Option = { id: string; label: string; hint?: string };
 

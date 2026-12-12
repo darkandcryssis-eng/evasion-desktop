@@ -1,3 +1,4 @@
+import { Phrase } from "../Prism";
 // Остальные разделы: сервисы, игры, Telegram, диагностика, настройки.
 import { Picker } from "../Prism";
 import { Sig } from "../Sig";
@@ -130,7 +131,7 @@ function ServiceLive({ status, tone, rows, compact = false }: { status: string; 
     <div className={`svclive${compact ? " svclive--compact" : ""}`}>
       <div className={`svclive__status svclive__status--${tone}`} role="status" data-tip={status}>
         <Sig kind={tone === "ok" ? "live" : tone === "busy" ? "sync" : tone === "fail" ? "danger" : status === "Без обхода" ? "direct" : status === "Готов к запуску" ? "ready" : /Ждём|видео|Подключ/.test(status) ? "wait" : "off"} />
-        <span key={status} className="copy-in">{status}</span></div>
+        <Phrase value={status} /></div>
       {shown.length > 0 && <ul className="svclive__rows">{shown.map((r, i) => (
         <li key={r.label} style={{ animationDelay: `${i * 60}ms` }}><span>{r.label}</span><b className={r.tone ? `svclive__v--${r.tone}` : undefined}>{r.value}</b></li>
       ))}</ul>}
@@ -214,7 +215,7 @@ export function ServicesScreen({ state, onOpen, compact = false, journal, tuning
   const rows: Service[] = [...(compact || !targets.value ? shortcuts : listed),
     { id: "telegram", name: "Telegram", kind: "telegram", groups: [], note: "" }];
   const voice = <div className="svc-voice" data-tip="Звук, видео и демонстрация экрана Discord: напрямую или через Cloudflare WARP. Изменение применится при следующем подключении.">
-                      <span>Голос</span>
+                      <span>Голосовая связь</span>
                       <div className="svc-voice__options" role="radiogroup" aria-label="Маршрут голоса Discord" aria-disabled={!isOn("discord")}>
                         {([false, true] as const).map((warp) => <label className="svc-voice__option" key={String(warp)}>
                           <input type="radio" name="discord-voice-route" checked={isOn("voice-warp") === warp} disabled={!isOn("discord")} onChange={() => setService("voice-warp", warp)} />
@@ -266,7 +267,7 @@ export function ServicesScreen({ state, onOpen, compact = false, journal, tuning
       </div>
       {compact ? <div className="quick-foot">{ipButton}<Button kind="ghost" icon="layers" onClick={journal}>Журнал</Button></div> :
         <div className="pr-side"><section className="ipcard"><h2>Свои IP-адреса</h2><p>Для игр и приложений</p>
-          <div className="layers" aria-hidden="true"><i /><i /><i><Icon name="route" size={46} /></i></div>
+          <div className="layers" aria-hidden="true"><i /><i /><i><svg width="48" height="48" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2C6 7 6 17 12 22M12 2C18 7 18 17 12 22"/></svg></i></div>
           {ipButton}</section>{guard}</div>}
     </div>
     {dirty && running && <Note tone="warn" icon="alert">Изменения вступят в силу после переподключения.</Note>}
@@ -634,7 +635,7 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, 
             <div className="themes" role="radiogroup" aria-label="Тема">
               {themes.map((t) => (
                 <button key={t.id} type="button" role="radio" aria-checked={theme === t.id} className={`theme theme--${t.id}`} onClick={e => onTheme?.(t.id, e.currentTarget)}>
-                  <span className="theme__view" aria-hidden="true"><i /><b /></span>
+                  <svg width="14" height="14" aria-hidden="true" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.7" fill="none" strokeLinecap="round">{t.id==="light"?<><circle cx="12" cy="12" r="5"/><path d="M12 1V3M12 21V23M1 12H3M21 12H23M4 4L5.5 5.5M18.5 18.5L20 20M4 20L5.5 18.5M18.5 5.5L20 4"/></>:<path d="M21 14A9 9 0 0 1 10 3A9 9 0 1 0 21 14Z"/>}</svg>
                   <span className="theme__label">{t.label}</span>
                 </button>
               ))}
@@ -647,7 +648,7 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, 
         </section>
         <UpdateTile />
         <section className="settile settile--wide" aria-label="Связь">
-          <header className="settile__head"><span className="settile__kicker">YouTube</span><Badge tone={tone} pulse={phase === "checking" || phase === "recovering"}>Автоматически</Badge></header>
+          <header className="settile__head"><span className="settile__kicker"><BrandLogo name="youtube" size={23} />YouTube</span><Badge tone={tone} pulse={phase === "checking" || phase === "recovering"}>Автоматически</Badge></header>
           <strong className="settile__lead">{ytPhases[phase] ?? "Проверка недоступна"}</strong>
           {health?.fresh && phase !== "mobile_allowlist" && <div className="meta" tabIndex={0} data-tip={`${ytProfileName(health.profile) ?? "Способ проверяется"} · замен: ${health.switches} · откатов: ${health.rollbacks}`}><span>{health.checkedAt ? `Проверено в ${new Date(health.checkedAt).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}` : "Проверяем…"}</span></div>}
           {health?.fresh && health.checks.length > 0 && <div className="checks">{health.checks.map((c) => {
@@ -655,8 +656,11 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, 
             return <span key={c.target} className={`check check--${waitingMedia || c.outcome === "inconclusive" ? "idle" : c.ok ? "ok" : "fail"}`}><strong><Sig kind={waitingMedia ? "wait" : c.ok ? "done" : "danger"} />{ytTargets[c.target] ?? "Проверка"}</strong><small>{waitingMedia ? "ждём видео" : c.ok ? `${c.ms} мс` : ytCheckDetail(c)}</small></span>;
           })}</div>}
           <button type="button" className="settile__folder" disabled={busy} data-tip="Стереть способы обхода, выученные в этой сети, и подобрать их заново. Настройки, WARP и другие сети не затрагиваются" onClick={() => { setNotice(""); setRelearning(true); }}><Icon name="refresh" size={15} />Подобрать заново для этой сети</button>
+        </section>
+        <section className="settile telegram-pref">
+          <span className="settile__kicker">Telegram</span>
           <div className="settile__foot" data-tip="Сохранять проверенные подключения для следующего запуска Telegram">
-            <span className="settile__label">Помнить подключения Telegram</span>
+            <span className="settile__label">Помнить подключения</span>
             <Toggle label="Помнить подключения Telegram" checked={tuning.value?.telegram ?? true} disabled={!tuning.value || busy} onChange={(v) => void change(async () => { await api.setNetworkTuningSettings(true, v); await tuning.refresh(); })} />
           </div>
         </section>

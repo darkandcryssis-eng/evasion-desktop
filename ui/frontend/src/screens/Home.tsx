@@ -7,7 +7,7 @@ import { gameEvents, type Said } from "../logPhrases";
 import { useElapsed, usePoll } from "../hooks";
 import { ServicesScreen } from "./Pages";
 import type { Page } from "../types";
-import { Picker } from "../Prism";
+import { Picker, Phrase } from "../Prism";
 import { startVisibleLoop } from "../windowActivity";
 import { Dialog, Feed, Icon, Note, Row, Segmented, Toggle } from "../ui";
 
@@ -67,13 +67,13 @@ export function HomeScreen({ engine, onConnect, onOpen }: Props) {
 
   return <div className="dashboard" data-phase={phase}>
     <div className="home-heading">
-      <h1 aria-live="polite"><span className="copy-in" key={phase}>{state ? titles[phase] : "Загрузка…"}</span></h1>
+      <h1 aria-live="polite"><Phrase value={state ? titles[phase] : "Загрузка…"} /></h1>
       <button type="button" className="pr-power" data-tip="Ctrl + Enter" aria-pressed={running}
         aria-disabled={locked} onClick={press}>
-        <Icon name="power" size={18} /><span key={label} className="copy-in">{label}</span>
+        <svg className="powerGlyph" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" aria-hidden="true"><g transform="rotate(-90 12 12)"><circle cx="12" cy="12" r="8.6" pathLength="100" strokeDasharray="78 22" strokeDashoffset="-11"/></g><path d="M12 2.3V11"/></svg><Phrase value={label} />
       </button>
       <button type="button" className="params" data-tip="Параметры подключения" aria-label="Параметры подключения"
-        onClick={() => setPanel("settings")}><Icon name="settings" size={18} /></button>
+        onClick={() => setPanel("settings")}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true"><path d="M3 7H9M15 7H21M3 17H5M11 17H21M15 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0M11 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/></svg></button>
     </div>
     <section className={"prism " + phase} aria-label="Сессия">
       <div className="heat ember" /><div className="flame"><div className="heat" /></div><div className="reed" />
@@ -150,36 +150,23 @@ function Journal({ state, running }: { state: EngineController["state"]; running
   </div>;
 }
 
-// Static paths, five animated groups instead of a canvas or per-bar frame loop.
-const wave = <svg className="signal" viewBox="0 0 310 140" aria-hidden="true">
-  {Array.from({ length: 5 }, (_, group) =>
-    <path key={group} d={Array.from({ length: group === 4 ? 13 : 12 }, (_, n) => {
-      const i = group * 12 + n;
-      const h = 4 + Math.sin(i * .25) ** 2 * (8 + Math.sin(i * .074) ** 4 * 100)
-        + Math.sin(i * .113) ** 6 * 28 + Math.sin(i * 2.7) * 3;
-      return `M${5 + i * 5} ${70 - h / 2}v${h}`;
-    }).join(" ")} style={{ animationDelay: -group * .45 + "s" }} />)}
-</svg>;
+const wave = <div className="signal" aria-hidden="true">
+  {Array.from({ length: 60 }, (_,i) => {
+    const height=4+Math.sin(i*.25)**2*(7+Math.sin(i*.074)**4*100)+Math.sin(i*.113)**6*28+Math.sin(i*2.7)*3;
+    return <i key={i} style={{height, ["--i" as string]: i}} />;
+  })}
+</div>;
 
 const faces: Record<string, number[]> = {'0':[14,17,17,17,17,17,14],'1':[4,12,4,4,4,4,14],'2':[14,17,1,2,4,8,31],'3':[30,1,1,14,1,1,30],'4':[2,6,10,18,31,2,2],'5':[31,16,16,30,1,1,30],'6':[14,16,16,30,17,17,14],'7':[31,1,2,4,8,8,8],'8':[14,17,17,14,17,17,14],'9':[14,17,17,15,1,1,14],':':[0,1,1,0,1,1,0],'–':[0,0,0,31,0,0,0]};
-const dots = Object.fromEntries(Object.entries(faces).map(([key, rows]) => {
-  const cells: string[] = [];
-  rows.forEach((value, row) => {
-    for (let x = 0; x < (key === ":" ? 1 : 5); ++x) {
-      if (value & (1 << x)) cells.push(`M${(key === ":" ? 0 : 4-x)*4+2} ${row*4+2}h.01`);
-    }
-  });
-  return [key, cells.join("")];
-}));
-
 function SessionTimer({ startedAt, running }: { startedAt?: string; running: boolean }) {
   const elapsed = useElapsed(startedAt, running);
-  let offset = 0;
-  return <svg className="matrix" viewBox={`0 0 ${159 + (elapsed.length - 8) * 24} 28`} role="img" aria-label={elapsed}>
-    {Array.from(elapsed, (char, index) => {
-      const x = offset;
-      offset += char === ":" ? 10 : 24;
-      return <path key={index} transform={`translate(${x} 0)`} d={dots[char]} />;
+  let offset = 2;
+  return <svg className="matrix" viewBox={`0 0 ${161 + (elapsed.length - 8) * 24} 28`} fill="currentColor" role="img" aria-label={elapsed}>
+    {Array.from(elapsed, (char,index)=>{
+      const x=offset, cols=char===":"?1:5;
+      offset+=cols===1?10:24;
+      return <g key={index}>{faces[char]?.map((row,y)=>Array.from({length:cols},(_,i)=>
+        <circle key={i} cx={x+(cols-1-i)*4} cy={y*4+2} r={1.67} fillOpacity={row&(1<<i)?1:0} />))}</g>;
     })}
   </svg>;
 }

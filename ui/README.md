@@ -7,7 +7,7 @@ TypeScript). Отдельный Go-модуль `github.com/fitting-1c/evasion-u
 
 ## Интерфейс «Призма»
 
-Окно размером 900 × 700 логических пикселей задаётся в `main.go`. Навигация и
+Окно размером 1032 × 738 логических пикселей задаётся в `main.go`. Навигация и
 диалоги находятся в `frontend/src/App.tsx`, стили оболочки — в
 `frontend/src/prism.css`. Изображения главного экрана в
 [светлой](../docs/readme/app-light.png) и [чёрной](../docs/readme/app-on.png)
