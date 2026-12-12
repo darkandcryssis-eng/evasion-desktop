@@ -408,7 +408,7 @@ button .phrase,.powerGlyph{pointer-events:none}
 .settile[aria-label="Система"] .settile__kicker{margin-bottom:8px}
 .setrow{gap:7px;min-height:46px;padding:8px 0}
 .setrow strong,.settile__label{font-size:14px;font-weight:400;color:var(--ink)}
-.telegram-pref{grid-area:3/1/4/2}
+.telegram-pref{grid-area:3/1/4/2;gap:8px}
 .settile__foot {margin:0;justify-content:space-between;min-height:46px}
 .settile__lead{font-size:14px;font-weight:400;color:var(--ink-2)}
 .settile__head .badge{background:none;color:var(--muted);font-size:13px;font-weight:400;padding:0}
@@ -421,7 +421,7 @@ button .phrase,.powerGlyph{pointer-events:none}
 .settile__version{font-size:35px;margin-bottom:7px}
 .settile__folder{min-height:36px;font-size:13px;font-weight:400;background:var(--tile-lit)}
 .settile--wide .settile__folder{min-height:42px}
-.settile:not(.settile--wide) .settile__folder{margin-top:8px}
+.settile:not(.settile--wide) .settile__folder{margin-top:8px;height:36px}
 .settile__folder.settile__folder--danger{background:transparent;color:var(--warn)}
 .settile__note{overflow-wrap:anywhere;font-size:13px}
 .settile--lumen .lumen{display:none}
@@ -453,7 +453,7 @@ button .phrase,.powerGlyph{pointer-events:none}
 .tool-back + .page-body .hello>div>span{font-size:13px;color:var(--muted)}
 .tool-back + .page-body .hello>div>span:first-letter{text-transform:uppercase}
 .tool-back + .page-body .hello strong,.motif h2,.song .track__text strong{font-size:21px;letter-spacing:-.04em;font-weight:500}
-.tool-list{background:var(--card);border-radius:25px;box-shadow:var(--edge);padding:4px 24px}
+.tool-list{background:var(--card);border-radius:25px;box-shadow:var(--edge);padding:5px 24px}
 .tool-list>.disclosure{background:none;box-shadow:none;border:0;border-radius:0}
 .tool-list>.disclosure+.disclosure{border-top:1px solid var(--line)}
 .tool-list>.disclosure>.disclosure__head{padding:0;min-height:60px}
@@ -507,7 +507,7 @@ button .phrase,.powerGlyph{pointer-events:none}
 .segmented__drop{background:var(--card);border-radius:11px;box-shadow:var(--edge)}
 .segmented button{font-weight:400;font-size:13px}
 .segmented button[aria-checked=true]{color:var(--ink);font-weight:500}
-.tool-back + .page-body .motif.playzone{padding-right:33%}
+.tool-back + .page-body .motif.playzone{padding-right:33%;min-height:135px}
 .playzone .card-head{justify-content:flex-start}
 .playzone .note{font-size:13px;margin-top:10px}
 
@@ -523,7 +523,7 @@ button .phrase,.powerGlyph{pointer-events:none}
 .tool-back + .page-body .pagehead .inline{margin:0}
 .tool-back + .page-body .card-head .btn:not(.btn--solid,.btn--ghost){background:var(--tile-lit)}
 .shell .tool-back + .page-body .game-settings .row{padding-block:7px;min-height:53px}
-.shell .tool-back + .page-body .game-settings{padding-block:15px}
+.shell .tool-back + .page-body .game-settings{padding-block:15px;row-gap:1.5px}
 .motif.air{padding-bottom:10px}
 .tool-back + .page-body .telegram-card .hello{margin-top:0}
 .settings .settile__head{align-items:center}
@@ -539,12 +539,19 @@ button .phrase,.powerGlyph{pointer-events:none}
 .tracks .track__meta small::before{content:"·";padding-right:10px}
 .tracks .track__text strong{font-size:14px}
 .tracks .track__text span{font-size:13px}
-[data-page=music] .tool-back + .page-body .card:has(.tracks){padding-block:12px}
+[data-page=music] .tool-back + .page-body .card:has(.tracks){padding-block:9px;row-gap:1px}
 [data-page=music] .tool-back + .page-body .card:has(.tracks) .card-head{margin-bottom:3px}
 .song .track__state{display:none}
 .song .track{max-width:95%}
 .motif.song{padding-bottom:10px}
-.tool-back + .page-body .music-dashboard .hello{margin-top:11px}
+.tool-back + .page-body .music-dashboard .hello{margin-top:8px}
 
 .motif.playing:not(.inMotion) .string{animation:hum 2.4s calc(var(--j)*-.13s) ease-in-out infinite}
 .motif.playing:not(.inMotion) .melody{animation:sway 3s ease-in-out infinite}
+
+.tool-back + .page-body .telegram-card{row-gap:1px}
+.tool-back + .page-body .report-card{padding-block:23px;min-height:117px}
+.tool-back + .page-body .verdicts{padding-top:18px}
+[data-page=music] .tool-list{padding-block:3.5px}
+.settile[aria-label="Связь"]{gap:14px}
+.settile[aria-label="Связь"] .settile__lead{margin-top:4px}
