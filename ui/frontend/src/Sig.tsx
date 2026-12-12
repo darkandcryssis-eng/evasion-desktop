@@ -14,6 +14,7 @@ const marks = {
 export function Sig({ kind }: { kind: keyof typeof marks }) {
   return <svg className={"sig sig-" + kind} width="16" height="16" viewBox="0 0 18 18" aria-hidden="true"
     fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-    <path d={marks[kind]} />
+    {kind === "live" ? marks.live.split(" M").map((part,i) =>
+      <path key={i} style={{animationDelay:i*55+"ms"}} d={i ? "M"+part : part} />) : <path d={marks[kind]} />}
   </svg>;
 }

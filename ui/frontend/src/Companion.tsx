@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { EnginePhase } from "./api";
 import type { Page } from "./types";
-import { canMove, Phrase } from "./Prism";
+import { canMove, Phrase, previousPet } from "./Prism";
 import { watchWindowFocus } from "./windowActivity";
 
 const clamp = (v: number) => Math.max(0, Math.min(1, v));
@@ -54,7 +54,7 @@ const home: Record<EnginePhase,string> = {
 };
 type Flight = { x:number; y:number; fromX:number; fromY:number; fromAngle:number; fromScale:number; rate:number; start:number };
 
-export function Companion({ phase, page, motion, booting }: { phase: EnginePhase; page: Page; motion: boolean; booting: boolean }) {
+export function Companion({ phase, page, motion, booting, hint }: { hint?:string; phase: EnginePhase; page: Page; motion: boolean; booting: boolean }) {
   const ref = useRef<HTMLSpanElement>(null);
   const ops = useRef<{ fly: () => void; cheer: () => void; sync: () => void } | null>(null);
   const prev = useRef({page,phase,booting});
@@ -96,6 +96,11 @@ export function Companion({ phase, page, motion, booting }: { phase: EnginePhase
       awake+=((rest?0:1)-awake)*tau(dt,rest?196:158);
       time+=dt*(.34+.66*awake)/3300;
       pose(face,time,awake,gx,gy,cheer,mood);
+      const echo=previousPet();
+      if (echo?.wing && echo.face) {
+        echo.wing.style.transform=pet.style.transform;
+        pose(echo.face,time,awake,gx,gy,cheer,mood);
+      }
     };
     const sync = () => {
       cancelAnimationFrame(frame);
@@ -147,7 +152,7 @@ export function Companion({ phase, page, motion, booting }: { phase: EnginePhase
   },[page,phase,booting]);
   return <>
     <button type="button" className="vi-dock" onClick={()=>ops.current?.cheer()} aria-label="Поздороваться с Ви" data-tip="Поздороваться с Ви">
-      <Phrase value={hello ? "Привет! Я Ви" : page==="home"?home[phase]:hints[page]} />
+      <Phrase value={hello ? "Привет! Я Ви" : hint || (page==="home"?home[phase]:hints[page])} />
     </button>
     <span ref={ref} className="vi-flight" aria-hidden="true">
       <svg className="vi" viewBox="0 0 240 160">

@@ -10,7 +10,7 @@ import { Badge, Button, Disclosure, Glass, Icon, Note, PageHead, Row, Ticker, To
 
 const HOLDERS_URL = "https://fcensor-data.github.io/";
 
-export function MusicScreen() {
+export function MusicScreen({ onHint }: { onHint?: (text:string)=>void } = {}) {
   const poll = usePoll<YandexMusicView>(() => api.getYandexMusic(), 1500);
   const view = poll.value;
   const st = view?.state ?? null;
@@ -36,6 +36,11 @@ export function MusicScreen() {
   };
   const shown = error || view?.error || st?.error || "";
   const enabled = Boolean(view?.enabled && view.running);
+  const playing=enabled && st?.nowPlaying?.playing ? st.nowPlaying.title : "";
+  useEffect(() => {
+    onHint?.(playing ? "Сейчас играет «"+playing+"»" : "");
+    return () => onHint?.("");
+  }, [playing,onHint]);
   // папка видна и до включения модуля: её ищет Evasion, не дожидаясь ядра
   const ymDir = st?.ymDir || view?.ymDir || "";
 
