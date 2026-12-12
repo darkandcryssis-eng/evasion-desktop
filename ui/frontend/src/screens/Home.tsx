@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, type EnginePhase, type NetworkTuningView, type StartOptions } from "../api";
 import type { EngineController } from "../useEngine";
-import { useConnectionOptions, readPreference, savePreference } from "../preferences";
+import { loadOptions, useConnectionOptions, readPreference, savePreference } from "../preferences";
 import { connectionLogs } from "../logFlow";
 import { gameEvents, type Said } from "../logPhrases";
 import { useElapsed, usePoll } from "../hooks";
-import { PowerOrb, type OrbMode } from "../fx/PowerOrb";
-import { LogShowcase, LogStream } from "../components/LogShowcase";
-import { BrandLogo, Disclosure, Icon, Note, Row, Segmented, Ticker, Toggle, type BrandName } from "../ui";
+import { ServicesScreen } from "./Pages";
+import type { Page } from "../types";
+import { Picker } from "../Prism";
+import { startVisibleLoop } from "../windowActivity";
+import { Dialog, Feed, Icon, Note, Row, Segmented, Toggle } from "../ui";
 
 const voiceOptions = [
   { id: "ttl", label: "Обычный (TTL)" },
@@ -33,31 +35,95 @@ export function telegramMode(): TelegramMode {
   return v === "yes" || v === "no" ? v : "ask";
 }
 
-// Two-tone headline: a quiet lead-in and the word that matters.
-const headline: Record<EnginePhase, [string, string]> = { stopped: ["Всё готово", "к запуску"], starting: ["Секунду,", "соединяем"], running: ["Вы", "подключены"], stopping: ["Возвращаем", "сеть"], failed: ["Не удалось", "подключить"] };
-const hint: Record<EnginePhase, string> = {
-  stopped: "Discord, YouTube, Instagram и Threads",
-  starting: "Обычно несколько секунд",
-  running: "Можно свернуть окно",
-  stopping: "Отключаем обход",
-  failed: "Проверьте сообщение ниже",
+const titles: Record<EnginePhase, string> = {
+  stopped: "Всё готово к запуску", starting: "Секунду, соединяем", running: "Вы подключены",
+  stopping: "Возвращаем сеть", failed: "Сбой подключения",
 };
 
-type Props = { motion: boolean; engine: EngineController; onConnect: (o: StartOptions) => void };
+type Props = { engine: EngineController; onConnect: (o: StartOptions) => void; onOpen: (p: Page) => void };
 
-export function HomeScreen({ engine, motion, onConnect }: Props) {
+export function HomeScreen({ engine, onConnect, onOpen }: Props) {
   const { state, busy, error, stop } = engine;
-  const [options, update] = useConnectionOptions();
+  const [panel, setPanel] = useState<"settings" | "log" | null>(null);
+  const [options, patchOptions] = useConnectionOptions();
+  const update = (patch: Partial<StartOptions>) => patchOptions({ ...patch, servicesOff: loadOptions().servicesOff });
   const [tgMode, setTgMode] = useState<TelegramMode>(telegramMode);
-  const phase: EnginePhase = state?.engine.phase ?? "stopped";
+  const current = state?.engine.phase ?? "stopped";
+  const phase = busy && current !== "starting" && current !== "stopping"
+    ? current === "running" ? "stopping" : "starting" : current;
   const running = phase === "running";
   const active = running || phase === "starting" || phase === "stopping";
-  const transit = phase === "starting" || phase === "stopping";
-  // WinDivert may be installed in runtime even when it isn't embedded.
-  // The backend validates installed driver files when starting the engine.
   const ready = !!state && state.elevated && state.payload.engine && (state.payload.config || state.userConfig);
-  const tuning = usePoll<NetworkTuningView>(() => api.getNetworkTuning(options), 3000).value;
+  const locked = busy || phase === "starting" || phase === "stopping" || (!active && !ready);
+  const tuning = usePoll<NetworkTuningView>(() => api.getNetworkTuning(loadOptions()), 3000).value;
+  const hello = state?.engine.hello;
+  const label = phase === "starting" || phase === "stopping" ? "Подождите" :
+    running ? "Отключить" : phase === "failed" ? "Повторить" : "Подключить";
+  const press = () => {
+    if (locked) return;
+    if (running) void stop();
+    else onConnect(loadOptions());
+  };
 
+  return <div className="dashboard" data-phase={phase}>
+    <div className="home-heading">
+      <h1 aria-live="polite"><span className="copy-in" key={phase}>{state ? titles[phase] : "Загрузка…"}</span></h1>
+      <button type="button" className="pr-power" data-tip="Ctrl + Enter" aria-pressed={running}
+        aria-disabled={locked} onClick={press}>
+        <Icon name="power" size={18} /><span key={label} className="copy-in">{label}</span>
+      </button>
+      <button type="button" className="params" data-tip="Параметры подключения" aria-label="Параметры подключения"
+        onClick={() => setPanel("settings")}><Icon name="settings" size={18} /></button>
+    </div>
+    <section className={"prism " + phase} aria-label="Сессия">
+      <div className="heat ember" /><div className="flame"><div className="heat" /></div><div className="reed" />
+      {wave}
+      <div className="metrics"><span>Время сессии</span>
+        <SessionTimer startedAt={state?.engine.startedAt} running={running || phase === "stopping"} />
+        <div className="totals">
+          <span><b>{active && hello ? hello.complete + hello.assembled : 0}</b> соединений</span>
+          <span><b>{active && tuning?.health?.fresh ? tuning.health.switches : 0}</b> переключений</span>
+        </div>
+      </div>
+      <div className="ticks" />
+    </section>
+      <div className="connection-notices">
+        {state && !state.elevated && <Note tone="warn" icon="alert">Запустите Evasion от имени администратора</Note>}
+        {state && !state.payload.engine && <Note tone="warn" icon="alert">В сборке нет файлов обхода. Скачайте Evasion.exe заново.</Note>}
+        {state && !state.payload.config && !state.userConfig && <Note tone="warn" icon="alert">Нет настроек подключения. Откройте «Проверку связи».</Note>}
+        {error && <Note tone="warn" icon="alert">{error}</Note>}
+        {running && state?.engine.notice && <Note icon="info">{state.engine.notice}</Note>}
+      </div>
+
+    <ServicesScreen state={state} onOpen={onOpen} compact tuningData={tuning} journal={() => setPanel("log")} />
+    {state?.engine.discord && <footer className="home__foot">{state.engine.discord}</footer>}
+    <Dialog open={panel === "settings"} onClose={() => setPanel(null)} title="Параметры подключения" icon="settings">
+      <div className="connect-options">
+        {active && <Note icon="info">Изменения применятся при следующем подключении.</Note>}
+            <Row title="Звонки Discord" note="Обычно подходит TTL">
+              <Picker label="Голос Discord" value={options.voice} options={voiceOptions} onChange={voice => update({ voice })} />
+            </Row>
+            <Row title="QUIC">
+              <Picker label="QUIC" value={options.quic} options={quicOptions} onChange={(quic) => update({ quic })} />
+            </Row>
+            <Row title="Включать Telegram вместе с обходом">
+              <Segmented label="Telegram-прокси" value={tgMode} options={telegramModes} onChange={(v) => { setTgMode(v); savePreference("evasion-connect-telegram", v); }} />
+            </Row>
+            <Row title="Сильный обход сразу" note="YouTube — с усиленным обходом, QUIC выключен">
+              <Toggle label="Сильный обход сразу" checked={options.boost} onChange={(v) => update({ boost: v })} />
+            </Row>
+            <Row title="Перезапускать Discord" note="При включении обхода"><Toggle label="Перезапускать Discord" checked={options.restartDiscord} onChange={(v) => update({ restartDiscord: v })} /></Row>
+            <Row title="Только наблюдать" note="Записывать события, не меняя соединения"><Toggle label="Только наблюдать" checked={options.observe} onChange={(v) => update({ observe: v })} /></Row>
+
+      </div>
+    </Dialog>
+    <Dialog open={panel === "log"} onClose={() => setPanel(null)} title="Журнал подключения" icon="layers">
+      <Journal state={state} running={running} />
+    </Dialog>
+  </div>;
+}
+
+function Journal({ state, running }: { state: EngineController["state"]; running: boolean }) {
   const logs = useMemo(() => connectionLogs(state), [state]);
   // The feed names the games the user added: which are awaited and which are running.
   const [games, setGames] = useState<Said[]>([]);
@@ -74,103 +140,46 @@ export function HomeScreen({ engine, motion, onConnect }: Props) {
         if (!stopped) setGames(gameEvents(executables, live, round));
       } catch { /* the feed just says nothing about games */ }
     };
-    void check();
-    const timer = window.setInterval(() => void check(), 5000);
-    return () => { stopped = true; window.clearInterval(timer); };
+    const loop = startVisibleLoop(check, 5000);
+    return () => { stopped = true; loop.stop(); };
   }, [running]);
-  const hello = state?.engine.hello;
-  const yt = tuning?.health;
 
-  // The ring answers the press at once; the engine phase takes over when it arrives.
-  const [intent, setIntent] = useState<"on" | "off" | null>(null);
-  useEffect(() => { if (!busy) setIntent(null); }, [busy, phase]);
-  // aria-disabled instead of disabled: the ring keeps keyboard focus while the engine changes state.
-  const locked = busy || transit || (!active && !ready);
-  const press = () => {
-    if (locked) return;
-    if (active) { setIntent("off"); void stop(); return; }
-    setIntent("on"); onConnect(options);
-  };
-  const lit = intent === "off" && busy ? false : phase === "starting" || running || (busy && intent === "on");
-  const orb: OrbMode = lit ? (running ? "on" : "busy") : phase === "failed" ? "failed" : "off";
-  const action = transit ? (phase === "starting" ? "Подключаем…" : "Отключаем…") : running ? "Выключить обход" : phase === "failed" ? "Попробовать снова" : "Включить обход";
-  // The ring names itself until it is pressed: the hint goes the moment the bypass starts.
-  const invite = !!state && !locked && !active && !lit;
-  const [lead, strong] = headline[phase];
-
-  return (
-    <div className="home">
-      <div className="bento">
-        <section className="tile hero" aria-label="Управление подключением" data-phase={phase} data-lit={lit || undefined}>
-          <div className="hero__copy">
-            <h1 aria-live="polite" key={phase}>{state ? <><span>{lead}</span> <strong>{strong}</strong></> : <span>Получаем состояние…</span>}</h1>
-            <p key={`hint-${phase}`}>{hint[phase]}</p>
-          </div>
-          <div className="orbit" aria-hidden="true" data-on={(running && lit) || undefined}>
-            {orbit.map((name) => <span className="orbit__lane" key={name}><span className="orbit__mark" data-brand={name}><BrandLogo name={name} size={name === "discord" ? 30 : name === "instagram" ? 26 : 28} /></span></span>)}
-          </div>
-          <button type="button" className="power" aria-label={action} aria-pressed={active} aria-disabled={locked} onClick={press}>
-            <PowerOrb mode={orb} motion={motion} />
-            <span className="power__hint" aria-hidden="true" data-show={invite || undefined}><Icon name="power" size={22} /><span>{phase === "failed" ? "Повторить" : "Включить"}</span></span>
-          </button>
-          {!running && <div className="hero__foot">
-            {!invite && <span className="hero__action" key={action}>{action}</span>}
-            {!active && <span className="hero__keys"><kbd>Ctrl</kbd><kbd>Enter</kbd> подключить</span>}
-          </div>}
-        </section>
-
-        <section className="tile session" aria-label="Сессия" data-live={running || undefined}>
-          <div className="aurora" aria-hidden="true"><i /><i /><i /><i /><i /><i /></div>
-          <LogStream logs={logs} live={running} motion={motion} session={state?.engine.startedAt} extra={games} />
-          <LogShowcase>
-            <SessionTimer startedAt={state?.engine.startedAt} running={running} />
-            <div className="pane__meta">
-              <div><strong>{running && hello ? <Ticker value={hello.complete + hello.assembled} /> : "—"}</strong><span>соединений</span></div>
-              <div><strong>{yt?.fresh && active ? yt.switches : "—"}</strong><span>переключений</span></div>
-            </div>
-          </LogShowcase>
-        </section>
-      </div>
-
-      <div className="connection-notices">
-        {state && !state.elevated && <Note tone="warn" icon="alert">Запустите Evasion от имени администратора</Note>}
-        {state && !state.payload.engine && <Note tone="warn" icon="alert">В сборке нет файлов обхода. Скачайте Evasion.exe заново.</Note>}
-        {state && !state.payload.config && !state.userConfig && <Note tone="warn" icon="alert">Нет настроек подключения. Откройте «Проверку связи».</Note>}
-        {error && <Note tone="warn" icon="alert">{error}</Note>}
-        {running && state?.engine.notice && <Note icon="info">{state.engine.notice}</Note>}
-      </div>
-      <section className="dashboard-details" aria-label="Параметры подключения">
-        {!active && (
-          <Disclosure icon="settings" title="Параметры подключения" note="Обычно менять не нужно">
-            <Row title="Звонки Discord" note="Обычно подходит TTL">
-              <select className="field" aria-label="Голос Discord" value={options.voice} onChange={(e) => update({ voice: e.target.value })}>{voiceOptions.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}</select>
-            </Row>
-            <Row title="QUIC">
-              <Segmented label="QUIC" value={options.quic} options={quicOptions} onChange={(quic) => update({ quic })} />
-            </Row>
-            <Row title="Включать Telegram вместе с обходом">
-              <Segmented label="Telegram-прокси" value={tgMode} options={telegramModes} onChange={(v) => { setTgMode(v); savePreference("evasion-connect-telegram", v); }} />
-            </Row>
-            <Row title="Сильный обход сразу" note="YouTube — с усиленным обходом, QUIC выключен">
-              <Toggle label="Сильный обход сразу" checked={options.boost} onChange={(v) => update({ boost: v })} />
-            </Row>
-            <Row title="Перезапускать Discord" note="При включении обхода"><Toggle label="Перезапускать Discord" checked={options.restartDiscord} onChange={(v) => update({ restartDiscord: v })} /></Row>
-            <Row title="Только наблюдать" note="Записывать события, не меняя соединения"><Toggle label="Только наблюдать" checked={options.observe} onChange={(v) => update({ observe: v })} /></Row>
-          </Disclosure>
-        )}
-
-        {state?.engine.discord && <footer className="home__foot">{state.engine.discord}</footer>}
-      </section>
-    </div>
-  );
+  return <div className="session-log">
+    {games.map((item, index) => <p key={index}>{item.text}</p>)}
+    <Feed logs={logs} onSave={api.saveLogReport} onCopy={api.copyLogReport} />
+  </div>;
 }
 
-const orbit: BrandName[] = ["discord", "youtube", "telegram", "instagram"];
+// Static paths, five animated groups instead of a canvas or per-bar frame loop.
+const wave = <svg className="signal" viewBox="0 0 310 140" aria-hidden="true">
+  {Array.from({ length: 5 }, (_, group) =>
+    <path key={group} d={Array.from({ length: group === 4 ? 13 : 12 }, (_, n) => {
+      const i = group * 12 + n;
+      const h = 4 + Math.sin(i * .25) ** 2 * (8 + Math.sin(i * .074) ** 4 * 100)
+        + Math.sin(i * .113) ** 6 * 28 + Math.sin(i * 2.7) * 3;
+      return `M${5 + i * 5} ${70 - h / 2}v${h}`;
+    }).join(" ")} style={{ animationDelay: -group * .45 + "s" }} />)}
+</svg>;
+
+const faces: Record<string, number[]> = {'0':[14,17,17,17,17,17,14],'1':[4,12,4,4,4,4,14],'2':[14,17,1,2,4,8,31],'3':[30,1,1,14,1,1,30],'4':[2,6,10,18,31,2,2],'5':[31,16,16,30,1,1,30],'6':[14,16,16,30,17,17,14],'7':[31,1,2,4,8,8,8],'8':[14,17,17,14,17,17,14],'9':[14,17,17,15,1,1,14],':':[0,1,1,0,1,1,0],'–':[0,0,0,31,0,0,0]};
+const dots = Object.fromEntries(Object.entries(faces).map(([key, rows]) => {
+  const cells: string[] = [];
+  rows.forEach((value, row) => {
+    for (let x = 0; x < (key === ":" ? 1 : 5); ++x) {
+      if (value & (1 << x)) cells.push(`M${(key === ":" ? 0 : 4-x)*4+2} ${row*4+2}h.01`);
+    }
+  });
+  return [key, cells.join("")];
+}));
 
 function SessionTimer({ startedAt, running }: { startedAt?: string; running: boolean }) {
   const elapsed = useElapsed(startedAt, running);
-  const [hours, minutes, seconds] = elapsed.split(":");
-  return <div className="timer" aria-label={running ? `В сети ${elapsed}` : "Сессия не начата"}>
-    <b>{hours}</b><i>:</i><b>{minutes}</b><i>:</i><b>{seconds}</b>
-  </div>;
+  let offset = 0;
+  return <svg className="matrix" viewBox={`0 0 ${159 + (elapsed.length - 8) * 24} 28`} role="img" aria-label={elapsed}>
+    {Array.from(elapsed, (char, index) => {
+      const x = offset;
+      offset += char === ":" ? 10 : 24;
+      return <path key={index} transform={`translate(${x} 0)`} d={dots[char]} />;
+    })}
+  </svg>;
 }

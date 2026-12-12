@@ -1,4 +1,15 @@
 let trayHidden = false;
+let minimised = false;
+
+export function setMinimised(hidden: boolean) {
+  if (minimised === hidden) return;
+  minimised = hidden;
+  trayChanges.dispatchEvent(new Event("change"));
+}
+
+export function visible() {
+  return !minimised && !trayHidden && !document.hidden;
+}
 const trayChanges = new EventTarget();
 
 export function setTrayHidden(hidden: boolean) {
@@ -10,7 +21,7 @@ export function setTrayHidden(hidden: boolean) {
 export function watchWindowActivity(change: (active: boolean) => void) {
   let active: boolean | undefined;
   const sync = () => {
-    const next = !trayHidden && !document.hidden;
+    const next = visible();
     if (next === active) return;
     active = next;
     change(next);
@@ -36,18 +47,19 @@ export function watchWindowFocus(change: (active: boolean) => void) {
   // застал бы его на паузе. В полноэкранной игре мыши над Evasion нет.
   let hovered = false;
   const sync = () => {
-    const next = !trayHidden && !document.hidden && (document.hasFocus() || hovered);
+    if (!visible()) hovered = false;
+    const next = visible() && (document.hasFocus() || hovered);
     if (next === active) return;
     active = next;
     change(next);
   };
-  const over = () => { if (!hovered) { hovered = true; sync(); } };
+  const over = () => { if (visible() && !hovered) { hovered = true; sync(); } };
   const out = () => { hovered = false; sync(); };
   const root = document.documentElement;
   trayChanges.addEventListener("change", sync);
   document.addEventListener("visibilitychange", sync);
   window.addEventListener("focus", sync);
-  window.addEventListener("blur", sync);
+  window.addEventListener("blur", out);
   root.addEventListener("pointermove", over);
   root.addEventListener("pointerleave", out);
   sync();
@@ -55,7 +67,7 @@ export function watchWindowFocus(change: (active: boolean) => void) {
     trayChanges.removeEventListener("change", sync);
     document.removeEventListener("visibilitychange", sync);
     window.removeEventListener("focus", sync);
-    window.removeEventListener("blur", sync);
+    window.removeEventListener("blur", out);
     root.removeEventListener("pointermove", over);
     root.removeEventListener("pointerleave", out);
   };
@@ -96,4 +108,32 @@ export function startVisibleLoop(task: () => void | Promise<void>, delay: number
       unwatch();
     },
   };
+}
+
+// The WebView can stay "visible" while its native window is minimised.
+// Probe only on lifecycle events, never with an idle interval.
+export function watchMinimise(isMinimised: () => Promise<boolean>) {
+  let revision = 0;
+  let timer: number | undefined;
+  const cancel = () => { ++revision; window.clearTimeout(timer); };
+  const restore = () => { cancel(); setMinimised(false); };
+  const check = () => {
+    cancel();
+    const ticket = revision;
+    timer = window.setTimeout(() => {
+      void isMinimised().then((value) => {
+        if (revision === ticket) setMinimised(value);
+      }).catch(() => { if (revision === ticket && document.hasFocus()) restore(); });
+    }, 160);
+  };
+  const visibility = () => { if (!document.hidden) restore(); };
+  window.addEventListener("blur", check);
+  window.addEventListener("focus", restore);
+  document.addEventListener("visibilitychange", visibility);
+  return { check, restore, stop() {
+    cancel();
+    window.removeEventListener("blur", check);
+    window.removeEventListener("focus", restore);
+    document.removeEventListener("visibilitychange", visibility);
+  } };
 }

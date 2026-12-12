@@ -1,6 +1,7 @@
+import type { EnginePhase } from "./api";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import appLogo from "../../assets/logo.svg";
-import { EventsEmit, EventsOn, WindowMinimise } from "../wailsjs/runtime/runtime";
+import { EventsEmit, EventsOn, WindowMinimise, WindowIsMinimised } from "../wailsjs/runtime/runtime";
 import { api, type StartOptions } from "./api";
 import { useEngine } from "./useEngine";
 import { UpdateBanner, useUpdateAvailable } from "./Update";
@@ -11,7 +12,8 @@ import { DiagnosticsScreen, GamesScreen, ServicesScreen, SettingsScreen, Telegra
 import { MusicScreen } from "./screens/MusicScreen";
 import { ToolPage, ToolsScreen, toolPages } from "./screens/ToolsScreen";
 import type { Page, Theme } from "./types";
-import { setTrayHidden, watchWindowFocus } from "./windowActivity";
+import { Vee, revealTheme, endReveal, canMove } from "./Prism";
+import { setTrayHidden, watchWindowFocus, watchMinimise, setMinimised } from "./windowActivity";
 
 const pages: { id: Page; title: string; icon: IconName }[] = [
   { id: "home", title: "Главная", icon: "home" }, { id: "services", title: "Сервисы", icon: "layers" },
@@ -22,7 +24,7 @@ const storedFlag = (key: string, fallback: boolean) => { const value = readPrefe
 export default function App() {
   const [startup, setStartup] = useState(() => storedFlag("evasion-ui-startup", true));
   const [motion, setMotion] = useState(() => storedFlag("evasion-ui-motion", true));
-  const [booting, setBooting] = useState(startup);
+  const [booting, setBooting] = useState(() => startup && motion && !matchMedia("(prefers-reduced-motion: reduce)").matches);
   const [page, setPage] = useState<Page>("home");
   const [theme, setTheme] = useState<Theme>(() => readPreference("evasion-ui-theme") === "light" ? "light" : "black");
   const [closing, setClosing] = useState(false);
@@ -31,6 +33,7 @@ export default function App() {
   const [askReports, setAskReports] = useState(false);
   const engine = useEngine();
   const viewport = useRef<HTMLElement>(null);
+  const minimise = useRef<() => void>(WindowMinimise);
   useLayoutEffect(() => {
     if (!navigator.userAgent.includes("Windows") || typeof ResizeObserverEntry === "undefined" || !("devicePixelContentBoxSize" in ResizeObserverEntry.prototype)) return;
     // Moving a fixed-size window between monitors can change its physical bounds.
@@ -39,20 +42,29 @@ export default function App() {
     return () => observer.disconnect();
   }, []);
   useLayoutEffect(() => {
+    const watcher = watchMinimise(WindowIsMinimised);
+    minimise.current = () => {
+      setMinimised(true);
+      WindowMinimise();
+      watcher.check();
+    };
     const off = EventsOn("evasion:window", (state: unknown) => {
+      if (state === "shown") watcher.restore();
       if (state === "hidden" || state === "shown") setTrayHidden(state === "hidden");
     });
     // Все CSS-анимации (живой фон, орбита, плитки) замирают, когда окно не в фокусе.
     const unwatch = watchWindowFocus((active) => {
+      if (!active) endReveal();
       document.documentElement.toggleAttribute("data-window-hidden", !active);
     });
-    return () => { off(); unwatch(); };
+    return () => { off(); unwatch(); watcher.stop(); endReveal(); };
   }, []);
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
     document.documentElement.dataset.motion = motion ? "full" : "reduced";
     delete document.documentElement.dataset.skin;
-  }, [theme, motion]);
+    if (!motion) endReveal();
+  }, [theme, motion, page]);
   useEffect(() => {
     // Keep the native tray in sync; landscape selection is intentionally retired.
     const sync = () => { void api.setTrayPreferences(theme, loadOptions(), "minimal").catch(() => {}); };
@@ -70,9 +82,10 @@ export default function App() {
     savePreference("evasion-ui-startup", String(startup));
   }, [motion, startup, theme]);
   useEffect(() => {
-    const timer = window.setTimeout(() => setBooting(false), 1500);
+    if (!booting) return;
+    const timer = window.setTimeout(() => setBooting(false), 2300);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [booting]);
   useEffect(() => {
     if (booting) return;
     let alive = true;
@@ -89,7 +102,7 @@ export default function App() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
-      if (!event.ctrlKey || event.key !== "Enter" || event.repeat || event.altKey || event.shiftKey || closing || pending || booting || target?.closest("input, textarea, select, [contenteditable=true]")) return;
+      if (document.querySelector('[role="dialog"]') || !event.ctrlKey || event.key !== "Enter" || event.repeat || event.altKey || event.shiftKey || closing || pending || booting || target?.closest("input, textarea, select, [contenteditable=true]")) return;
       event.preventDefault();
       const state = engine.state, phase = state?.engine.phase;
       if (engine.busy || !phase || phase === "starting" || phase === "stopping") return;
@@ -100,6 +113,12 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [engine, closing, pending, booting, requestConnect]);
   const phase = engine.state?.engine.phase ?? "stopped";
+  const changeTheme = (next: Theme, source: HTMLElement) => {
+    if (next === theme) return;
+    if (canMove()) revealTheme(source);
+    setTheme(next);
+  };
+  useLayoutEffect(() => endReveal(), [page]);
   const renderPage = () => {
     switch (page) {
       case "services": return <ServicesScreen state={engine.state} onOpen={setPage} />;
@@ -108,27 +127,32 @@ export default function App() {
       case "music": return <ToolPage onBack={() => setPage("tools")}><MusicScreen /></ToolPage>;
       case "telegram": return <ToolPage onBack={() => setPage("tools")}><TelegramScreen state={engine.state?.telegram} onRefresh={engine.refresh} /></ToolPage>;
       case "diagnostics": return <ToolPage onBack={() => setPage("tools")}><DiagnosticsScreen state={engine.state} /></ToolPage>;
-      case "settings": return <SettingsScreen motion={motion} startup={startup} onMotion={setMotion} onStartup={setStartup} baseDir={engine.state?.baseDir} theme={theme} onTheme={setTheme} />;
-      default: return <HomeScreen engine={engine} motion={motion} onConnect={requestConnect} />;
+      case "settings": return <SettingsScreen motion={motion} startup={startup} onMotion={setMotion} onStartup={setStartup} baseDir={engine.state?.baseDir} theme={theme} onTheme={changeTheme} />;
+      default: return <HomeScreen engine={engine} onOpen={setPage} onConnect={requestConnect} />;
     }
   };
   return (
-    <main className="shell" data-phase={phase} data-page={page}>
+    <main className={theme === "black" ? "shell dark" : "shell"} data-palette={theme} data-phase={phase} data-page={page}>
       <header className="bar">
-        <div className="brand" aria-label="Evasion"><img className="brand__mark" src={appLogo} width="30" height="30" alt="" aria-hidden="true" /><span className="brand__name">evasion</span></div>
-        <Navigation page={page} onChange={setPage} />
+        <div className="brand" aria-label="Evasion"><img className="brand__mark" src={appLogo} width="38" height="22" alt="" aria-hidden="true" /><span className="brand__name">evasion</span></div>
+        <Navigation page={page} onChange={setPage} phase={phase} />
+      </header>
+      <div className="window-strip">
         <div className="bar__tools">
           <div className="window-actions">
-            <button type="button" className="tool" data-tip="Свернуть" aria-label="Свернуть" onClick={WindowMinimise}><Icon name="minus" size={16} /></button>
+            <button type="button" className="tool" data-tip="Свернуть" aria-label="Свернуть" onClick={() => minimise.current()}><Icon name="minus" size={16} /></button>
             <button type="button" className="tool tool--close" data-tip="Закрыть" aria-label="Закрыть" onClick={() => setClosing(true)}><Icon name="x" size={16} /></button>
           </div>
         </div>
-      </header>
+      </div>
       <UpdateBanner />
       <section className="stage" ref={viewport}>
         <div className="stage__page" key={page}><Boundary resetKey={page}>{renderPage()}</Boundary></div>
       </section>
-      {booting && <div className="boot" aria-live="polite"><svg viewBox="0 0 120 120" aria-hidden="true"><circle className="boot__ring" cx="60" cy="60" r="44" pathLength="1" /><circle className="boot__dot" cx="60" cy="60" r="5" /></svg><span>evasion</span></div>}
+      {booting && <div className="prism-boot" aria-live="polite">
+        <div className="veil" /><div className="splashword"><img src={appLogo} alt="" width="68" />evasion</div>
+        <div className="ribbon"><div className="heat" /><div className="reed" /></div>
+      </div>}
       <Dialog open={closing} onClose={() => setClosing(false)} icon="power" title="Закрыть Evasion?"><button type="button" className="choice" onClick={() => { setClosing(false); void api.minimiseToTray(); }}><Icon name="tray" size={20} /><span><strong>Свернуть в трей</strong><small>Обход продолжит работать</small></span></button><button type="button" className="choice choice--quit" onClick={() => void api.exitApplication()}><Icon name="power" size={20} /><span><strong>Выйти</strong><small>Выключить обход и закрыть Evasion</small></span></button></Dialog>
       <Dialog open={pending !== null} onClose={() => setPending(null)} icon="send" title="Подключить Telegram?" text="При первом запуске подтвердите подключение в Telegram."><Button kind="ghost" onClick={() => { const options = pending; setPending(null); if (options) void engine.connect(options, false); }}>Без Telegram</Button><Button kind="solid" data-autofocus onClick={() => { const options = pending; setPending(null); if (options) void engine.connect(options, true); }}>Подключить</Button></Dialog>
       <Dialog open={askReports && !closing && pending === null} onClose={() => setAskReports(false)} icon="shield" title="Отправлять отчёты о сбоях?" text="При сбое отправляются версия приложения, тип ошибки, журнал и результаты проверок. IP-адреса, ключи, ссылки и личные пути удаляются. Сервер сохраняет провайдера и примерный город, определённые по IP, но не сам IP. Telegram привязывается по желанию. Отправку можно отключить в «Настройках»."><Button kind="ghost" onClick={() => answerReports(false)}>Не отправлять</Button><Button kind="solid" data-autofocus onClick={() => answerReports(true)}>Отправлять</Button></Dialog>
@@ -137,32 +161,44 @@ export default function App() {
   );
 }
 
-// Pill navigation: the active marker glides between sections and the active label unfolds.
-function Navigation({ page, onChange }: { page: Page; onChange: (p: Page) => void }) {
-  const root = useRef<HTMLElement>(null);
-  const [box, setBox] = useState<{ left: number; width: number } | null>(null);
+function Navigation({ page, onChange, phase }: { page: Page; onChange: (p: Page) => void; phase: EnginePhase }) {
   const update = useUpdateAvailable();
+  const current = toolPages.includes(page) ? "tools" : page;
+  const index = pages.findIndex(p => p.id === current);
+  const marker = useRef<HTMLSpanElement>(null);
+  const pet = useRef<HTMLSpanElement>(null);
+  const previous = useRef(index);
   useLayoutEffect(() => {
-    const el = root.current;
-    if (!el) return;
-    const measure = () => {
-      const active = el.querySelector<HTMLElement>("[aria-current=page]");
-      if (active) setBox({ left: active.offsetLeft, width: active.offsetWidth });
-    };
-    measure();
-    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    el.querySelectorAll("button").forEach((b) => ro?.observe(b));
-    return () => ro?.disconnect();
-  }, [page]);
+    const target = marker.current, vi = pet.current;
+    if (!target || !vi) return;
+    const slide = index === 3 ? "calc(100% - 44px)" : index * 50 + "px";
+    target.style.top = slide;
+    if (previous.current !== index && canMove()) {
+      // One mascot, one flight. Rapid navigation simply redirects it.
+      vi.classList.remove("flying");
+      vi.style.setProperty("--lift", index === 3 ? "124px" : (index * 50 - 426) + "px");
+      void vi.offsetWidth;
+      vi.classList.add("flying");
+    }
+    previous.current = index;
+  }, [index]);
   return (
-    <nav className="nav" aria-label="Разделы приложения" ref={root}>
-      {box && <span className="nav__marker" style={{ transform: `translateX(${box.left}px)`, width: box.width }} aria-hidden="true" />}
-      {pages.map((p) => (
-        <button key={p.id} type="button" className="nav__item" aria-label={p.title} data-tip={p.id === "settings" && update ? "Настройки · доступно обновление" : p.title} aria-current={page === p.id || (p.id === "tools" && toolPages.includes(page)) ? "page" : undefined} onClick={() => onChange(p.id)}>
-          <Icon name={p.icon} size={18} fill={page === p.id} /><span className="nav__label">{p.title}</span>
+    <nav className="rail" aria-label="Разделы приложения">
+      <span className="rail-marker" ref={marker} aria-hidden="true" />
+      {pages.map(p => (
+        <button key={p.id} type="button" className="rail-tab" aria-label={p.title}
+          data-tip={p.id === "settings" && update ? "Доступно обновление" : undefined}
+          aria-current={current === p.id ? "page" : undefined} onClick={() => onChange(p.id)}>
+          <Icon name={p.icon} size={18} />{p.title}
           {p.id === "settings" && update && <span className="nav__alert" aria-label="Доступно обновление">!</span>}
         </button>
       ))}
+      <div className="vi-dock">
+        <span className="vi-flight" ref={pet} onAnimationEnd={e => {
+          if (e.animationName === "vi-flight") e.currentTarget.classList.remove("flying");
+        }}><Vee /></span>
+        <span key={phase} className="copy-in">{phase === "running" ? "Всё работает" : phase === "starting" ? "Подключаемся…" : phase === "stopping" ? "Отключаемся…" : phase === "failed" ? "Проверьте связь" : "Готов к запуску"}</span>
+      </div>
     </nav>
   );
 }
