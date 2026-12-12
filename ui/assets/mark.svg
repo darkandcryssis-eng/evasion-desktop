@@ -1,4 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <!-- D «Лигатура»: the selected ev monogram, redrawn as a single outline. -->
-  <path fill="#f7f7f5" fill-rule="evenodd" transform="translate(25.6 71.68) scale(1.024)" d="M58 14H80C103 14 111 28 122 47L132 63Q135 68 138 62L163 24Q168 14 177 14Q188 14 188 23Q188 27 184 33L154 80Q144 96 134 96Q123 96 116 84L105 66Q102 62 94 62H41Q44 75 58 75H91Q100 75 100 81Q100 96 83 96H58C33 96 16 80 16 56C16 31 34 14 58 14ZM58 33C48 33 42 38 41 48H93C91 37 87 33 78 33Z"/>
+<svg role="img" aria-label="Evasion" xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 -45 200 200">
+<defs>
+<linearGradient id="prism-core" x1="0.07" y1="0.06" x2="0.72" y2="0.89">
+<stop stop-color="#ffad38"/>
+<stop offset=".37" stop-color="#ff751c"/>
+<stop offset=".76" stop-color="#ff5011"/>
+<stop offset="1" stop-color="#e6320b"/>
+</linearGradient>
+<linearGradient id="prism-fold" x1="0.28" y1=".95" x2=".89" y2=".06">
+<stop stop-color="#f6480f"/>
+<stop offset=".44" stop-color="#ff8828"/>
+<stop offset="1" stop-color="#ffb535"/>
+</linearGradient>
+</defs>
+<path fill="url(#prism-core)" fill-rule="evenodd" d="M56 10H76C100.5 10 110 23 122 44L134.4 65.5 162.8 19.5Q168.4 10 178.6 10C189.1 10 193.1 18.5 187.4 27.9L153.4 84.4Q144.9 99 134.2 99C124.3 99 119 92.4 113.8 83.3L105.4 68.7Q102.7 64 96.2 64H36.6Q40.3 76.9 56.9 76.9H90.2C104.3 76.9 101.6 99 81.7 99H56C28 99 10 81.4 10 54.8C10 28.5 28 10 56 10ZM56.8 30.3C45.4 30.3 38.3 35.9 36.3 46H94C89.5 35 84.5 30.3 74.4 30.3Z"/>
+<path fill="url(#prism-fold)" d="M118 90.1Q126 80.4 134.4 65.5L162.8 19.5Q168.4 10 178.6 10C189.1 10 193.1 18.5 187.4 27.9L153.4 84.4Q144.9 99 134.2 99Q124.6 99 118 90.1Z"/>
 </svg>
