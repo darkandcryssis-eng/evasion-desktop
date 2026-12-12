@@ -273,7 +273,7 @@ export function ServicesScreen({ state, onOpen, compact = false, journal, tuning
           </div>;
         })}
       </div>
-      {compact ? <div className="quick-foot">{ipButton}<Button kind="ghost" icon="layers" onClick={journal}>Журнал</Button></div> :
+      {compact ? <div className="quick-foot">{ipButton}<Button kind="ghost" onClick={journal}><svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" fill="none" strokeLinecap="round" strokeWidth="1.25" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h8" /></svg>Журнал</Button></div> :
         <div className="pr-side"><section className="ipcard"><h2>Свои IP-адреса</h2><p>Для игр и приложений</p>
           <div className="layers" aria-hidden="true"><i /><i /><i><svg width="48" height="48" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2C6 7 6 17 12 22M12 2C18 7 18 17 12 22"/></svg></i></div>
           {ipButton}</section>{guard}</div>}
@@ -645,7 +645,7 @@ function ReportTelegramRow() {
   };
   return <>
     <div className="setrow">
-      <div><strong>Telegram для отчётов</strong><small role="status">{link.name || (link.pending ? "Нажмите Start в Telegram" : "Подписывать отчёты своим именем")}</small></div>
+      <div><strong data-tip="Подписывать отчёты своим именем">Telegram для отчётов</strong>{(link.name || link.pending) && <small role="status">{link.name || "Нажмите Start в Telegram"}</small>}</div>
       {link.name ? <Button kind="ghost" disabled={busy} onClick={() => void change(api.unlinkReportTelegram)}>Отвязать</Button>
         : link.pending ? <Button kind="ghost" disabled={busy} onClick={() => void change(api.unlinkReportTelegram)}>Отменить</Button>
         : <Button kind="ghost" disabled={busy} onClick={() => void change(api.startReportTelegram)}>Привязать</Button>}
@@ -696,8 +696,10 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, 
         <UpdateTile />
         <section className="settile settile--wide" aria-label="Связь">
           <header className="settile__head"><span className="settile__kicker"><BrandLogo name="youtube" size={23} />YouTube</span><Badge tone={tone} pulse={phase === "checking" || phase === "recovering"}>Автоматически</Badge></header>
-          <strong className="settile__lead">{ytPhases[phase] ?? "Проверка недоступна"}</strong>
-          {health?.fresh && phase !== "mobile_allowlist" && <div className="meta" tabIndex={0} data-tip={`${ytProfileName(health.profile) ?? "Способ проверяется"} · замен: ${health.switches} · откатов: ${health.rollbacks}`}><span>{health.checkedAt ? `Проверено в ${new Date(health.checkedAt).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}` : "Проверяем…"}</span></div>}
+          <strong className="settile__lead" tabIndex={0} data-tip={health?.fresh && phase !== "mobile_allowlist" ? [
+            health.checkedAt ? `Проверено в ${new Date(health.checkedAt).toLocaleTimeString("ru", { hour:"2-digit", minute:"2-digit" })}` : "Проверяем…",
+            ytProfileName(health.profile) ?? "Способ проверяется", `Замен: ${health.switches ?? 0}`, `Откатов: ${health.rollbacks ?? 0}`,
+          ].join(" · ") : undefined}>{ytPhases[phase] ?? "Проверка недоступна"}</strong>
           {health?.fresh && health.checks.length > 0 && <div className="checks">{health.checks.map((c) => {
             const waitingMedia = c.target === "media_transport" && !health.mediaObserved;
             return <span key={c.target} className={`check check--${waitingMedia || c.outcome === "inconclusive" ? "idle" : c.ok ? "ok" : "fail"}`}><strong><Sig kind={waitingMedia ? "wait" : c.ok ? "done" : "danger"} />{ytTargets[c.target] ?? "Проверка"}</strong><small>{waitingMedia ? "ждём видео" : c.ok ? `${c.ms} мс` : ytCheckDetail(c)}</small></span>;

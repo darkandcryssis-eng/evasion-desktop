@@ -170,7 +170,7 @@ export function Ticker({ value, format }: { value: number; format?: (n: number) 
     if (a === b || document.documentElement.dataset.motion === "reduced" || matchMedia("(prefers-reduced-motion: reduce)").matches) { from.current = b; setShown(b); return; }
     let raf = 0;
     const step = (now: number) => {
-      const p = Math.min(1, (now - start) / 520), e = 1 - Math.pow(1 - p, 3);
+      const p = Math.max(0, Math.min(1, (now - start) / 520)), e = 1 - Math.pow(1 - p, 3);
       const v = a + (b - a) * e;
       from.current = v; setShown(v);
       if (p < 1) raf = requestAnimationFrame(step);

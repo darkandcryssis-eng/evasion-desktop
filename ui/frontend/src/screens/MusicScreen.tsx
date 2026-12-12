@@ -59,7 +59,7 @@ export function MusicScreen() {
           <div className="art" aria-hidden="true">{notes}</div>
           <Badge tone={status.tone}>{status.badge}</Badge>
           {enabled && st?.nowPlaying ? (
-            <div className="track track--big">
+            <div className="track track--big" data-tip={st.nowPlaying.playing ? st.nowPlaying.replaced ? "Без цензуры" : "Играет" : "На паузе"}>
               <Cover src={st.nowPlaying.artwork} />
               <div className="track__text"><strong>{st.nowPlaying.title || "Без названия"}</strong><span>{st.nowPlaying.artist}</span></div>
               <small className="track__state">{st.nowPlaying.playing ? st.nowPlaying.replaced ? "без цензуры" : "играет" : "на паузе"}</small>

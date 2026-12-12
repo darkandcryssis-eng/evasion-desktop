@@ -40,17 +40,16 @@ const titles: Record<EnginePhase, string> = {
   stopping: "Возвращаем сеть", failed: "Сбой подключения",
 };
 
-type Props = { engine: EngineController; onConnect: (o: StartOptions) => void; onOpen: (p: Page) => void };
+type Props = { presentation?: EnginePhase; engine: EngineController; onConnect: (o: StartOptions) => void; onOpen: (p: Page) => void };
 
-export function HomeScreen({ engine, onConnect, onOpen }: Props) {
+export function HomeScreen({ engine, onConnect, onOpen, presentation }: Props) {
   const { state, busy, error, stop } = engine;
   const [panel, setPanel] = useState<"settings" | "log" | null>(null);
   const [options, patchOptions] = useConnectionOptions();
   const update = (patch: Partial<StartOptions>) => patchOptions({ ...patch, servicesOff: loadOptions().servicesOff });
   const [tgMode, setTgMode] = useState<TelegramMode>(telegramMode);
   const current = state?.engine.phase ?? "stopped";
-  const phase = busy && current !== "starting" && current !== "stopping"
-    ? current === "running" ? "stopping" : "starting" : current;
+  const phase = presentation ?? current;
   const running = phase === "running";
   const active = running || phase === "starting" || phase === "stopping";
   const ready = !!state && state.elevated && state.payload.engine && (state.payload.config || state.userConfig);
@@ -59,6 +58,7 @@ export function HomeScreen({ engine, onConnect, onOpen }: Props) {
   const hello = state?.engine.hello;
   const label = phase === "starting" || phase === "stopping" ? "Подождите" :
     running ? "Отключить" : phase === "failed" ? "Повторить" : "Подключить";
+  const displayed = state && phase !== current ? { ...state, engine: { ...state.engine, phase } } : state;
   const press = () => {
     if (locked) return;
     if (running) void stop();
@@ -95,7 +95,7 @@ export function HomeScreen({ engine, onConnect, onOpen }: Props) {
         {running && state?.engine.notice && <Note icon="info">{state.engine.notice}</Note>}
       </div>
 
-    <ServicesScreen state={state} onOpen={onOpen} compact tuningData={tuning} journal={() => setPanel("log")} />
+    <ServicesScreen state={displayed} onOpen={onOpen} compact tuningData={tuning} journal={() => setPanel("log")} />
     {state?.engine.discord && <footer className="home__foot">{state.engine.discord}</footer>}
     <Dialog open={panel === "settings"} onClose={() => setPanel(null)} title="Параметры подключения" icon="settings">
       <div className="connect-options">

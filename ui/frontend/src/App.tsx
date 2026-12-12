@@ -34,6 +34,7 @@ export default function App() {
   // Разовый вопрос про отчёты об ошибках: показывается, пока пользователь не ответил.
   const [askReports, setAskReports] = useState(false);
   const engine = useEngine();
+  const sessionPhase = useSessionPhase(engine, motion);
   const viewport = useRef<HTMLElement>(null);
   const targetPage = useRef(page);
   const entrance = useRef("");
@@ -141,6 +142,37 @@ export default function App() {
     if (pane && canMove() && transform && !booting) pane.animate([{opacity:.06,transform},{opacity:1,transform:"none"}],
       {duration:315,easing:"cubic-bezier(.16,.71,.24,1)"});
   },[shown]);
+  // The illustration finishes its gesture even when the pointer leaves early.
+  useEffect(() => {
+    const stage = viewport.current;
+    if (!stage || !motion || (shown!=="tools" && !toolPages.includes(shown))) return;
+    const art = Array.from(stage.querySelectorAll<HTMLElement>(".tile, .motif"));
+    const timers = new Map<HTMLElement, number>();
+    const play = (el: HTMLElement) => {
+      if (!canMove() || timers.has(el)) return;
+      el.classList.add("inMotion");
+      timers.set(el, window.setTimeout(() => {
+        el.classList.remove("inMotion");
+        timers.delete(el);
+      }, 1640));
+    };
+    const enter = (event: Event) => play(event.currentTarget as HTMLElement);
+    for (const el of art) {
+      el.addEventListener("pointerenter", enter);
+      el.addEventListener("focus", enter);
+    }
+    const intro = art.find(el => el.classList.contains("motif"));
+    const initial = intro ? window.setTimeout(() => play(intro), 285) : undefined;
+    return () => {
+      window.clearTimeout(initial);
+      for (const el of art) {
+        el.removeEventListener("pointerenter", enter);
+        el.removeEventListener("focus", enter);
+        window.clearTimeout(timers.get(el));
+        el.classList.remove("inMotion");
+      }
+    };
+  },[shown,motion]);
   const requestConnect = useCallback((options: StartOptions) => {
     const mode = telegramMode();
     if (mode === "ask") { setPending(options); return; }
@@ -152,14 +184,14 @@ export default function App() {
       if (document.querySelector('[role="dialog"]') || !event.ctrlKey || event.key !== "Enter" || event.repeat || event.altKey || event.shiftKey || closing || pending || booting || target?.closest("input, textarea, select, [contenteditable=true]")) return;
       event.preventDefault();
       const state = engine.state, phase = state?.engine.phase;
-      if (engine.busy || !phase || phase === "starting" || phase === "stopping") return;
+      if (engine.busy || sessionPhase==="starting" || sessionPhase==="stopping" || !phase || phase === "starting" || phase === "stopping") return;
       if (phase === "running") void engine.stop();
       else if (state?.elevated && state.payload.engine && (state.payload.config || state.userConfig)) requestConnect(loadOptions());
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [engine, closing, pending, booting, requestConnect]);
-  const phase = engine.state?.engine.phase ?? "stopped";
+  }, [engine, closing, pending, booting, requestConnect, sessionPhase]);
+  const phase = sessionPhase;
   const changeTheme = (next: Theme, source: HTMLElement) => {
     if (next === theme) return;
     if (canMove()) revealTheme(source);
@@ -175,7 +207,7 @@ export default function App() {
       case "telegram": return <ToolPage onBack={() => setPage("tools")}><TelegramScreen state={engine.state?.telegram} onRefresh={engine.refresh} /></ToolPage>;
       case "diagnostics": return <ToolPage onBack={() => setPage("tools")}><DiagnosticsScreen state={engine.state} /></ToolPage>;
       case "settings": return <SettingsScreen motion={motion} startup={startup} onMotion={setMotion} onStartup={setStartup} baseDir={engine.state?.baseDir} theme={theme} onTheme={changeTheme} />;
-      default: return <HomeScreen engine={engine} onOpen={setPage} onConnect={requestConnect} />;
+      default: return <HomeScreen presentation={sessionPhase} engine={engine} onOpen={setPage} onConnect={requestConnect} />;
     }
   };
   return (
@@ -247,4 +279,38 @@ function Navigation({ page, onChange, phase, motion, booting }: {
       <Companion phase={phase} page={page} motion={motion} booting={booting} />
     </nav>
   );
+}
+
+// Keep a short visual cycle independent of IPC latency. Only hold successful
+// transitions. Errors, focus loss and reduced motion always settle immediately.
+function useSessionPhase(engine: ReturnType<typeof useEngine>, motion: boolean): EnginePhase {
+  const phase = engine.state?.engine.phase ?? "stopped";
+  const [cycle, setCycle] = useState<"starting"|"stopping"|null>(null);
+  const wasBusy = useRef(false);
+  const direction = useRef<EnginePhase>("starting");
+  const timer = useRef(0);
+  useLayoutEffect(() => {
+    const cancel = () => { window.clearTimeout(timer.current); setCycle(null); };
+    const begun = engine.busy && !wasBusy.current;
+    wasBusy.current = engine.busy;
+    if (begun) direction.current = phase==="running" || phase==="stopping" ? "stopping" : "starting";
+    if (!motion || !canMove() || (!engine.busy && (engine.error || phase==="failed"))) {
+      cancel();
+    } else if (begun) {
+      const stop = direction.current==="stopping";
+      window.clearTimeout(timer.current);
+      setCycle(stop ? "stopping" : "starting");
+      timer.current = window.setTimeout(cancel, stop ? 1180 : 1430);
+    }
+  }, [engine.busy, engine.error, phase, motion]);
+  useLayoutEffect(() => {
+    const off = watchWindowFocus(on => {
+      if (!on) { window.clearTimeout(timer.current); setCycle(null); }
+    });
+    return () => { off(); window.clearTimeout(timer.current); };
+  }, []);
+  if (engine.busy && wasBusy.current) return direction.current;
+  if (engine.error || phase==="failed") return phase;
+  if (cycle && (engine.busy || phase===(cycle==="starting"?"running":"stopped"))) return cycle;
+  return phase;
 }
