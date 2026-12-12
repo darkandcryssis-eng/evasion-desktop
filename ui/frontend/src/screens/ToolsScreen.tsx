@@ -18,7 +18,7 @@ export function ToolsScreen({ state, onOpen }: { state: AppState | null; onOpen:
   const [busy, setBusy] = useState("");
 
   const tg = state?.telegram;
-  const phase = state?.engine?.phase ?? "stopped";
+  const count = games.value?.settings?.executables?.length ?? 0;
   const tgOn = Boolean(tg?.running);
   const ms = musicStatus(music.value);
   const gameOn = Boolean(games.value?.engineRunning && games.value.activeMode !== "off") || Boolean(games.value?.armed);
@@ -33,13 +33,13 @@ export function ToolsScreen({ state, onOpen }: { state: AppState | null; onOpen:
       <PageHead title="Инструменты" />
 
       <div className="tiles">
-        <Tool title="Telegram" sub="Сообщения и звонки" badge={tgOn ? "Включён" : "Выключен"} tone={tgOn ? "success" : "neutral"}
+        <Tool title="Telegram" sub="Сообщения и звонки" badge={tg?.phase === "online" ? "Подключён" : tgOn ? "Включён" : "Выключен"} tone={tgOn ? "success" : "neutral"}
           onOpen={() => onOpen("telegram")} className="t0">{plane}</Tool>
         <Tool title="Музыка" sub="Яндекс Музыка" badge={ms.badge} tone={ms.tone}
           onOpen={() => onOpen("music")} className="t1">{notes}</Tool>
-        <Tool title="Игры" sub="Только выбранные игры" badge={gameOn ? gameStatus(games.value, false) : "Выключен"} tone={gameOn ? "success" : "neutral"}
+        <Tool title="Игры" sub={count ? `Выбрано игр · ${count}` : "Только выбранные игры"} badge={gameOn ? gameStatus(games.value, false) : "Выключен"} tone={gameOn ? "success" : "neutral"}
           onOpen={() => onOpen("games")} className="t2">{keys}</Tool>
-        <Tool title="Проверка связи" sub="Журнал и отчёт" badge={phase === "running" ? "Обход включён" : "Диагностика"} tone={phase === "running" ? "success" : "neutral"}
+        <Tool title="Проверка связи" sub="Журнал и отчёт" badge="4 сервиса" tone="neutral"
           onOpen={() => onOpen("diagnostics")} className="t3">{relay}</Tool>
       </div>
       <h3 className="fast">Быстрые действия</h3>
@@ -65,8 +65,8 @@ function Tool({ title, sub, badge, tone, className, onOpen, children }: {
     <button type="button" className={"tile " + className} aria-label={`Открыть ${title}: ${badge}`} onClick={onOpen}>
       <span className="art" aria-hidden="true">{children}</span>
       <span className="name"><strong>{title}</strong><small>{sub}</small></span>
-      <span className="enter"><Icon name="external" size={15} /></span>
-      <Badge tone={tone}>{badge}</Badge>
+      <span className="enter"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4.6 15.4 15.4 4.6m-10 0h10v10"/></svg></span>
+      {className==="t3" ? <span className="badge"><svg width="15" height="15" viewBox="0 0 16 16" stroke="currentColor" fill="none" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true"><path d="M2 4h1M6 4h8M2 8h1M6 8h8M2 12h1M6 12h8" /></svg>{badge}</span> : <Badge tone={tone}>{badge}</Badge>}
     </button>
   );
 }
@@ -75,7 +75,7 @@ function Tool({ title, sub, badge, tone, className, onOpen, children }: {
 export function ToolPage({ onBack, children }: { onBack: () => void; children: ReactNode }) {
   return (
     <>
-      <div className="tool-back"><button type="button" className="tool-back__btn" onClick={onBack}><Icon name="right" size={14} />Инструменты</button></div>
+      <div className="tool-back"><button type="button" className="tool-back__btn" onClick={onBack}><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="M2 9h14m-5-5 5 5-5 5"/></svg>Инструменты</button></div>
       {children}
     </>
   );

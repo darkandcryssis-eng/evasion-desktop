@@ -1,3 +1,4 @@
+import type { SessionEdits } from "../SessionEdits";
 import { useEffect, useMemo, useState } from "react";
 import { api, type EnginePhase, type NetworkTuningView, type StartOptions } from "../api";
 import type { EngineController } from "../useEngine";
@@ -7,13 +8,13 @@ import { gameEvents, type Said } from "../logPhrases";
 import { useElapsed, usePoll } from "../hooks";
 import { ServicesScreen } from "./Pages";
 import type { Page } from "../types";
-import { Picker } from "../Prism";
+import { Picker, Phrase } from "../Prism";
 import { startVisibleLoop } from "../windowActivity";
-import { Dialog, Feed, Icon, Note, Row, Segmented, Toggle } from "../ui";
+import { Button, Dialog, Feed, Note, Row, Toggle } from "../ui";
 
 const voiceOptions = [
-  { id: "ttl", label: "Обычный (TTL)" },
-  { id: "badsum", label: "Запасной (checksum)" },
+  { id: "ttl", label: "Обычный", hint: "TTL" },
+  { id: "badsum", label: "Запасной", hint: "Checksum" },
   { id: "ttl-quic", label: "TTL + QUIC" },
   { id: "badsum-quic", label: "Checksum + QUIC" },
   { id: "off", label: "Без обработки" },
@@ -37,28 +38,29 @@ export function telegramMode(): TelegramMode {
 
 const titles: Record<EnginePhase, string> = {
   stopped: "Всё готово к запуску", starting: "Секунду, соединяем", running: "Вы подключены",
-  stopping: "Возвращаем сеть", failed: "Сбой подключения",
+  stopping: "Возвращаем сеть", failed: "Не удалось подключиться",
 };
 
-type Props = { engine: EngineController; onConnect: (o: StartOptions) => void; onOpen: (p: Page) => void };
+type Props = { applying?: boolean; edits?: SessionEdits; presentation?: EnginePhase; engine: EngineController; onConnect: (o: StartOptions) => void; onOpen: (p: Page) => void };
 
-export function HomeScreen({ engine, onConnect, onOpen }: Props) {
+export function HomeScreen({ engine, onConnect, onOpen, presentation, edits, applying }: Props) {
   const { state, busy, error, stop } = engine;
   const [panel, setPanel] = useState<"settings" | "log" | null>(null);
   const [options, patchOptions] = useConnectionOptions();
   const update = (patch: Partial<StartOptions>) => patchOptions({ ...patch, servicesOff: loadOptions().servicesOff });
   const [tgMode, setTgMode] = useState<TelegramMode>(telegramMode);
   const current = state?.engine.phase ?? "stopped";
-  const phase = busy && current !== "starting" && current !== "stopping"
-    ? current === "running" ? "stopping" : "starting" : current;
+  const phase = presentation ?? current;
   const running = phase === "running";
   const active = running || phase === "starting" || phase === "stopping";
   const ready = !!state && state.elevated && state.payload.engine && (state.payload.config || state.userConfig);
   const locked = busy || phase === "starting" || phase === "stopping" || (!active && !ready);
-  const tuning = usePoll<NetworkTuningView>(() => api.getNetworkTuning(loadOptions()), 3000).value;
+  const network = usePoll<NetworkTuningView>(() => api.getNetworkTuning(loadOptions()), 3000);
+  const tuning = network.value;
   const hello = state?.engine.hello;
   const label = phase === "starting" || phase === "stopping" ? "Подождите" :
     running ? "Отключить" : phase === "failed" ? "Повторить" : "Подключить";
+  const displayed = state && phase !== current ? { ...state, engine: { ...state.engine, phase } } : state;
   const press = () => {
     if (locked) return;
     if (running) void stop();
@@ -67,15 +69,15 @@ export function HomeScreen({ engine, onConnect, onOpen }: Props) {
 
   return <div className="dashboard" data-phase={phase}>
     <div className="home-heading">
-      <h1 aria-live="polite"><span className="copy-in" key={phase}>{state ? titles[phase] : "Загрузка…"}</span></h1>
+      <h1 aria-live="polite"><Phrase value={state ? phase==="starting" && applying ? "Переподключаемся" : titles[phase] : "Загрузка…"} /></h1>
       <button type="button" className="pr-power" data-tip="Ctrl + Enter" aria-pressed={running}
         aria-disabled={locked} onClick={press}>
-        <Icon name="power" size={18} /><span key={label} className="copy-in">{label}</span>
+        <svg className="powerGlyph" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" aria-hidden="true"><g transform="rotate(-90 12 12)"><circle cx="12" cy="12" r="8.6" pathLength="100" strokeDasharray="78 22" strokeDashoffset="-11"/></g><path d="M12 2.3V11"/></svg><Phrase value={label} />
       </button>
       <button type="button" className="params" data-tip="Параметры подключения" aria-label="Параметры подключения"
-        onClick={() => setPanel("settings")}><Icon name="settings" size={18} /></button>
+        onClick={() => setPanel("settings")}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true"><path d="M3 7H9M15 7H21M3 17H5M11 17H21M15 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0M11 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/></svg></button>
     </div>
-    <section className={"prism " + phase} aria-label="Сессия">
+    <section className={"prism " + (phase==="starting" && applying ? "restarting" : phase)} aria-label="Сессия">
       <div className="heat ember" /><div className="flame"><div className="heat" /></div><div className="reed" />
       {wave}
       <div className="metrics"><span>Время сессии</span>
@@ -95,30 +97,34 @@ export function HomeScreen({ engine, onConnect, onOpen }: Props) {
         {running && state?.engine.notice && <Note icon="info">{state.engine.notice}</Note>}
       </div>
 
-    <ServicesScreen state={state} onOpen={onOpen} compact tuningData={tuning} journal={() => setPanel("log")} />
+    <ServicesScreen edits={edits} state={displayed} onOpen={onOpen} compact tuningData={tuning} refreshTuning={network.refresh} journal={() => setPanel("log")} />
     {state?.engine.discord && <footer className="home__foot">{state.engine.discord}</footer>}
     <Dialog open={panel === "settings"} onClose={() => setPanel(null)} title="Параметры подключения" icon="settings">
       <div className="connect-options">
-        {active && <Note icon="info">Изменения применятся при следующем подключении.</Note>}
-            <Row title="Звонки Discord" note="Обычно подходит TTL">
+
+            <Row title={<span data-tip="Обычно подходит TTL">Звонки Discord</span>}>
               <Picker label="Голос Discord" value={options.voice} options={voiceOptions} onChange={voice => update({ voice })} />
             </Row>
             <Row title="QUIC">
               <Picker label="QUIC" value={options.quic} options={quicOptions} onChange={(quic) => update({ quic })} />
             </Row>
             <Row title="Включать Telegram вместе с обходом">
-              <Segmented label="Telegram-прокси" value={tgMode} options={telegramModes} onChange={(v) => { setTgMode(v); savePreference("evasion-connect-telegram", v); }} />
+              <Picker label="Telegram-прокси" value={tgMode} options={telegramModes} onChange={(v) => { setTgMode(v as TelegramMode); savePreference("evasion-connect-telegram", v); }} />
             </Row>
-            <Row title="Сильный обход сразу" note="YouTube — с усиленным обходом, QUIC выключен">
+            <Row title={<span data-tip="YouTube — с усиленным обходом, QUIC выключен">Сильный обход сразу</span>}>
               <Toggle label="Сильный обход сразу" checked={options.boost} onChange={(v) => update({ boost: v })} />
             </Row>
-            <Row title="Перезапускать Discord" note="При включении обхода"><Toggle label="Перезапускать Discord" checked={options.restartDiscord} onChange={(v) => update({ restartDiscord: v })} /></Row>
-            <Row title="Только наблюдать" note="Записывать события, не меняя соединения"><Toggle label="Только наблюдать" checked={options.observe} onChange={(v) => update({ observe: v })} /></Row>
-
+            <Row title={<span data-tip="При включении обхода">Перезапускать Discord</span>}><Toggle label="Перезапускать Discord" checked={options.restartDiscord} onChange={(v) => update({ restartDiscord: v })} /></Row>
+            <Row title={<span data-tip="Записывать события, не меняя соединения">Только наблюдать</span>}><Toggle label="Только наблюдать" checked={options.observe} onChange={(v) => update({ observe: v })} /></Row>
+        <div className="dialog-foot">{active && <small>Изменения применятся при следующем подключении</small>}<Button kind="solid" onClick={()=>setPanel(null)}>Готово</Button></div>
       </div>
     </Dialog>
     <Dialog open={panel === "log"} onClose={() => setPanel(null)} title="Журнал подключения" icon="layers">
       <Journal state={state} running={running} />
+      <div className="dialog-foot">
+        <Button onClick={()=>{setPanel(null);onOpen("diagnostics");}} icon="pulse">Проверка связи</Button>
+        <Button kind="solid" onClick={()=>setPanel(null)}>Готово</Button>
+      </div>
     </Dialog>
   </div>;
 }
@@ -150,36 +156,23 @@ function Journal({ state, running }: { state: EngineController["state"]; running
   </div>;
 }
 
-// Static paths, five animated groups instead of a canvas or per-bar frame loop.
-const wave = <svg className="signal" viewBox="0 0 310 140" aria-hidden="true">
-  {Array.from({ length: 5 }, (_, group) =>
-    <path key={group} d={Array.from({ length: group === 4 ? 13 : 12 }, (_, n) => {
-      const i = group * 12 + n;
-      const h = 4 + Math.sin(i * .25) ** 2 * (8 + Math.sin(i * .074) ** 4 * 100)
-        + Math.sin(i * .113) ** 6 * 28 + Math.sin(i * 2.7) * 3;
-      return `M${5 + i * 5} ${70 - h / 2}v${h}`;
-    }).join(" ")} style={{ animationDelay: -group * .45 + "s" }} />)}
-</svg>;
+const wave = <div className="signal" aria-hidden="true">
+  {Array.from({ length: 60 }, (_,i) => {
+    const height=4+Math.sin(i*.25)**2*(7+Math.sin(i*.074)**4*100)+Math.sin(i*.113)**6*28+Math.sin(i*2.7)*3;
+    return <i key={i} style={{height, ["--i" as string]: i}} />;
+  })}
+</div>;
 
 const faces: Record<string, number[]> = {'0':[14,17,17,17,17,17,14],'1':[4,12,4,4,4,4,14],'2':[14,17,1,2,4,8,31],'3':[30,1,1,14,1,1,30],'4':[2,6,10,18,31,2,2],'5':[31,16,16,30,1,1,30],'6':[14,16,16,30,17,17,14],'7':[31,1,2,4,8,8,8],'8':[14,17,17,14,17,17,14],'9':[14,17,17,15,1,1,14],':':[0,1,1,0,1,1,0],'–':[0,0,0,31,0,0,0]};
-const dots = Object.fromEntries(Object.entries(faces).map(([key, rows]) => {
-  const cells: string[] = [];
-  rows.forEach((value, row) => {
-    for (let x = 0; x < (key === ":" ? 1 : 5); ++x) {
-      if (value & (1 << x)) cells.push(`M${(key === ":" ? 0 : 4-x)*4+2} ${row*4+2}h.01`);
-    }
-  });
-  return [key, cells.join("")];
-}));
-
 function SessionTimer({ startedAt, running }: { startedAt?: string; running: boolean }) {
   const elapsed = useElapsed(startedAt, running);
-  let offset = 0;
-  return <svg className="matrix" viewBox={`0 0 ${159 + (elapsed.length - 8) * 24} 28`} role="img" aria-label={elapsed}>
-    {Array.from(elapsed, (char, index) => {
-      const x = offset;
-      offset += char === ":" ? 10 : 24;
-      return <path key={index} transform={`translate(${x} 0)`} d={dots[char]} />;
+  let offset = 2;
+  return <svg className="matrix" viewBox={`0 0 ${161 + (elapsed.length - 8) * 24} 28`} fill="currentColor" role="img" aria-label={elapsed}>
+    {Array.from(elapsed, (char,index)=>{
+      const x=offset, cols=char===":"?1:5;
+      offset+=cols===1?10:24;
+      return <g key={index}>{faces[char]?.map((row,y)=>Array.from({length:cols},(_,i)=>
+        <circle key={i} cx={x+(cols-1-i)*4} cy={y*4+2} r={1.67} fillOpacity={row&(1<<i)?1:0} />))}</g>;
     })}
   </svg>;
 }
