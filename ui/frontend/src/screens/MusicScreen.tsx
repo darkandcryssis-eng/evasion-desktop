@@ -1,3 +1,4 @@
+import { notes } from "../toolArt";
 // Вкладка «Музыка»: обход цензуры в Яндекс Музыке (встроенное ядро F_ckCensor).
 import { useEffect, useState } from "react";
 import { BrowserOpenURL } from "../../wailsjs/runtime/runtime";
@@ -40,17 +41,10 @@ export function MusicScreen() {
 
   return (
     <div className="page-body">
-      <PageHead title="Яндекс Музыка" note="Треки и альбомы без цензуры"
-        action={<Badge tone={status.tone} pulse={status.phase === "working" || status.phase === "busy"}>{status.badge}</Badge>} />
-
-      <Glass className="launch" aria-busy={working}>
-        <div className={`launch__pulse${status.phase === "working" ? " launch__pulse--on" : ""}`} aria-hidden="true"><i /><i /><i /><Icon name="music" size={20} /></div>
-        <div className="launch__text"><strong>{status.title}</strong><small>{status.note}</small></div>
-        <div className="launch__actions">
+      <PageHead title="Музыка без цензуры" action={<div className="inline">
           {status.action && <Button kind={status.phase === "working" ? "soft" : "solid"} icon={status.phase === "working" ? undefined : status.action === "selectFolder" ? "folder" : "power"} disabled={!view || working} onClick={() => void primary()}>{working ? "Подождите…" : status.label}</Button>}
-          {enabled && <Button kind="ghost" disabled={working} aria-label="Выключить музыку без цензуры" onClick={() => void act(() => api.setYandexMusicEnabled(false))}>Выключить</Button>}
-        </div>
-      </Glass>
+          {enabled && <Button kind="solid" icon="power" disabled={working} aria-label="Выключить музыку без цензуры" onClick={() => void act(() => api.setYandexMusicEnabled(false))}>Выключить</Button>}
+        </div>} />
 
       {shown && <Note tone="warn" icon="alert">{shown} {(st?.error || view?.error) && <button type="button" className="link" onClick={() => void run("dismissError")}>Скрыть</button>}</Note>}
       {st?.pulseSync && <Note tone="warn" icon="alert">PulseSync мешает замене треков. Если Яндекс Музыка не запускается, переустановите её без мода.</Note>}
@@ -60,38 +54,38 @@ export function MusicScreen() {
 
       {st?.thanks?.visible && <ThanksCard view={view!} onAction={run} onError={setError} />}
 
-      {st && enabled && (
-        <Glass className="card">
-          <header className="card-head"><span className="kicker">Сейчас играет</span>{st.nowPlaying?.replaced && <Badge tone="success">без цензуры</Badge>}</header>
-          {st.nowPlaying ? (
+      <Glass className="card music-dashboard" aria-busy={working}>
+        <div className={"motif song" + (st?.nowPlaying?.playing ? " playing" : "")}>
+          <div className="art" aria-hidden="true">{notes}</div>
+          <Badge tone={status.tone}>{status.badge}</Badge>
+          {enabled && st?.nowPlaying ? (
             <div className="track track--big">
               <Cover src={st.nowPlaying.artwork} />
               <div className="track__text"><strong>{st.nowPlaying.title || "Без названия"}</strong><span>{st.nowPlaying.artist}</span></div>
-              <small className="track__state">{st.nowPlaying.playing ? "играет" : "на паузе"}</small>
+              <small className="track__state">{st.nowPlaying.playing ? st.nowPlaying.replaced ? "без цензуры" : "играет" : "на паузе"}</small>
             </div>
-          ) : <Note icon="info">{st.connected ? "Включите трек в Яндекс Музыке" : "Яндекс Музыка не запущена"}</Note>}
-          <div className="hello">
+          ) : <><h2>{status.title}</h2><p>{status.note || (st?.connected ? "Включите трек в Яндекс Музыке" : "Яндекс Музыка")}</p></>}
+        </div>
+        {st && enabled && <div className="hello">
             <div><strong><Ticker value={st.stats?.today ?? 0} /></strong><span>замен сегодня</span></div>
             <div><strong><Ticker value={st.stats?.total ?? 0} /></strong><span>замен всего</span></div>
             <div className={(st.stats?.failed ?? 0) > 0 ? "hello--warn" : ""}><strong><Ticker value={st.stats?.failed ?? 0} /></strong><span>не загрузилось</span></div>
             <div><strong><Ticker value={st.listCount ?? 0} /></strong><span>треков в базе</span></div>
-          </div>
-        </Glass>
-      )}
+        </div>}
+      </Glass>
 
       {st && st.history.length > 0 && <History items={st.history} onClear={() => void run("clearHistory")} disabled={working} />}
 
-      <BrowserMusicSection />
-
-      <Glass className="card">
-        <header className="card-head"><span className="kicker">Как это работает</span></header>
+      <div className="tool-list">
+      <Disclosure icon="info" title="Как это работает">
         <Note icon="info">Evasion заменяет треки в Яндекс Музыке. Закроете Evasion — вернутся обычные версии.</Note>
         <Row title="Своя замена" note="В меню «⋯» трека или альбома выберите «Подменить»" />
         <Row title="Сообщить о цензуре" note="Нет трека в базе? Нажмите «Сообщить о цензуре» в окне подмены." />
         <Row title="Плейлист для телефона" note="Нажмите звёздочку в «Мне нравится» или в альбоме" />
-      </Glass>
-
-      <Disclosure icon="settings" title="Настройки музыки" note={ymDir || undefined}>
+        <Note>Нужна подписка Яндекс Плюс. Общая база замен обновляется каждые 10 минут. Свои замены хранятся только в вашей Яндекс Музыке.</Note>
+        <Note>Правообладателям — <button type="button" className="link" onClick={() => BrowserOpenURL(HOLDERS_URL)}>заявка на удаление из базы</button></Note>
+      </Disclosure>
+      <Disclosure icon="settings" title="Настройки музыки">
         <Row title="Папка Яндекс Музыки" note={<span className="path">{ymDir || (view ? "Установите Яндекс Музыку или укажите папку" : "Ищем…")}{st?.ymVersion ? ` · версия ${st.ymVersion}` : ""}</span>}>
           <div className="inline inline--tight">
             <Button kind="ghost" icon="folder" disabled={working} onClick={() => void act(() => api.yandexMusicSelectFolder())}>Указать</Button>
@@ -112,10 +106,8 @@ export function MusicScreen() {
         </Row>
       </Disclosure>
 
-      <Disclosure icon="info" title="О заменах">
-        <Note>Нужна подписка Яндекс Плюс. Общая база замен обновляется каждые 10 минут. Свои замены хранятся только в вашей Яндекс Музыке.</Note>
-        <Note>Правообладателям: <button type="button" className="link" onClick={() => BrowserOpenURL(HOLDERS_URL)}>заявка на удаление из базы</button></Note>
-      </Disclosure>
+      <Disclosure icon="music" title="Браузер"><BrowserMusicSection /></Disclosure>
+      </div>
     </div>
   );
 }
