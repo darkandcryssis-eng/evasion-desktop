@@ -63,7 +63,7 @@ export function RoutePanel() {
 
 export function DisconnectJournalPanel({ disconnects = [], switches = 0 }: { disconnects?: TelegramDisconnect[]; switches?: number }) {
   const recent = disconnects.slice(-12).reverse();
-  return <Disclosure icon="pulse" title="Журнал обрывов" note={`Переключений без обрыва: ${switches}`} defaultOpen>
+  return <Disclosure icon="pulse" title="Журнал обрывов" note={`Переключений без обрыва: ${switches}`}>
     {recent.length === 0 ? <p className="empty">Обрывов не было</p> :
       <div className="routes">{recent.map((d, i) => <div className="route" key={`${d.at}-${i}`}>
         <div><strong>{causeLabels[d.cause] || d.cause} · {d.routeLabel || d.route}</strong>

@@ -337,13 +337,23 @@ export class Boundary extends Component<{ children: ReactNode; resetKey?: string
 // Hover hints drawn by the app instead of the system tooltip: any element with data-tip gets one.
 export function Tips() {
   const hintId = "evasion-hint";
-  const [above,setAbove]=useState(true);
   const [tip, setTip] = useState<{ text: string; at: DOMRect; target: Element } | null>(null);
   const bubble = useRef<HTMLDivElement>(null);
-  const [place, setPlace] = useState<CSSProperties>({ visibility: "hidden" });
   useEffect(() => {
     let timer = 0, anchor: Element | null = null, shown: DOMRect | null = null;
-    const quiet = () => { window.clearTimeout(timer); shown = null; setTip(null); };
+    let retire = 0;
+    const quiet = () => {
+      window.clearTimeout(timer);
+      shown = null;
+      const el = bubble.current;
+      if (!el) { setTip(null); return; }
+      if (!el.hasAttribute("data-open")) return;
+      el.removeAttribute("data-open");
+      el.setAttribute("aria-hidden", "true");
+      // Keep the portal alive until its short exit transition finishes.
+      window.clearTimeout(retire);
+      retire = window.setTimeout(() => setTip(null), 165);
+    };
     const hide = () => { quiet(); anchor = null; };
     const show = (target: EventTarget | null, delay: number) => {
       const el = target instanceof Element ? target.closest("[data-tip]") : null;
@@ -354,11 +364,12 @@ export function Tips() {
       timer = window.setTimeout(() => {
         const text = el.getAttribute("data-tip");
         if (!text || !el.isConnected) return;
+        window.clearTimeout(retire);
         shown = el.getBoundingClientRect();
         setTip({ text, at: shown, target:el });
       }, delay);
     };
-    const over = (e: PointerEvent) => show(e.target, 520);
+    const over = (e: PointerEvent) => show(e.target, 420);
     // Focus brings a hint up only when the keyboard moved it there, not when the app places focus itself.
     let tabbed = false;
     const focus = (e: FocusEvent) => { if (tabbed) show(e.target, 120); };
@@ -366,7 +377,8 @@ export function Tips() {
     const press = () => { tabbed = false; quiet(); };
     // A hint does not follow its element: once that scrolls away under the pointer, the hint goes.
     const scroll = (e: Event) => {
-      if (!anchor || !shown || !(e.target instanceof Node) || !e.target.contains(anchor)) return;
+      if (!anchor || !(e.target instanceof Node) || !e.target.contains(anchor)) return;
+      if (!shown) { hide(); return; }
       const now = anchor.getBoundingClientRect();
       if (Math.abs(now.top - shown.top) > 6 || Math.abs(now.left - shown.left) > 6) hide();
     };
@@ -382,6 +394,7 @@ export function Tips() {
     window.addEventListener("resize", hide);
     return () => {
       window.clearTimeout(timer);
+      window.clearTimeout(retire);
       document.removeEventListener("pointerover", over);
       document.removeEventListener("pointermove", over);
       document.removeEventListener("focusin", focus);
@@ -396,15 +409,19 @@ export function Tips() {
   }, []);
   useLayoutEffect(() => {
     const el = bubble.current;
-    if (!tip || !el) { setPlace({ visibility: "hidden" }); return; }
+    if (!tip || !el) return;
     const width=el.offsetWidth, height=el.offsetHeight, gap=9, edge=12;
     const center=tip.at.left+tip.at.width/2;
     const above=tip.at.top-gap-height>=edge;
     const left=Math.max(edge,Math.min(center-width/2,innerWidth-width-edge));
     const top=above ? tip.at.top-height-gap : Math.min(innerHeight-height-edge,tip.at.bottom+gap);
-    setAbove(above);
+    el.dataset.side=above ? "above" : "below";
     el.style.setProperty("--pointer",Math.min(width-15,Math.max(15,center-left))+"px");
-    setPlace({left,top});
+    el.style.left=left+"px";
+    el.style.top=top+"px";
+    el.removeAttribute("aria-hidden");
+    // Measuring above resolves the initial, transparent frame before reveal.
+    el.setAttribute("data-open", "");
     const old=tip.target.getAttribute("aria-describedby");
     tip.target.setAttribute("aria-describedby",old ? old+" "+hintId : hintId);
     return () => {
@@ -413,5 +430,5 @@ export function Tips() {
     };
   }, [tip]);
   if (!tip) return null;
-  return createPortal(<div id={hintId} className={above?"tip above":"tip below"} role="tooltip" ref={bubble} style={place}>{tip.text}</div>, document.body);
+  return createPortal(<div id={hintId} className="tip" role="tooltip" ref={bubble}>{tip.text}</div>, document.body);
 }

@@ -247,8 +247,8 @@ export default function App() {
   return (
     <main className={theme === "black" ? "shell dark" : "shell"} data-palette={theme} data-phase={phase} data-page={shown} data-launch={booting || undefined}>
       <header className="bar">
-        <button type="button" className="brand" aria-label="Повторить запуск Evasion" data-tip="Повторить заставку"
-          onClick={()=>{ if (!booting && canMove()) { setPage("home"); setBooting(true); } }}>
+        <button type="button" className="brand" aria-label="Evasion · Главная" data-tip="На главную"
+          onClick={() => setPage("home")}>
           <img className="brand__mark" src={appLogo} width="41" height="23" alt="" aria-hidden="true" /><span className="brand__name">evasion</span>
         </button>
         <SessionNotice edits={edits} busy={engine.busy || phase!=="running"} onApply={() => {
