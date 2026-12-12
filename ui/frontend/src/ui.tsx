@@ -2,6 +2,8 @@
 import { Component, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { line as outline, solid as bold } from "./icons";
+import { Sig } from "./Sig";
+import { watchWindowFocus } from "./windowActivity";
 import { plain } from "./logPhrases";
 
 /* Service marks (paths: Simple Icons, CC0). */
@@ -75,7 +77,7 @@ export function FilterDefs() {
 export type Tone = "neutral" | "accent" | "success" | "warning";
 
 export function Badge({ tone = "neutral", children, pulse }: { tone?: Tone; children: ReactNode; pulse?: boolean }) {
-  return <span className={`badge badge--${tone}${pulse ? " badge--pulse" : ""}`} role="status"><i />{children}</span>;
+  return <span className={`badge badge--${tone}${pulse ? " badge--pulse" : ""}`} role="status"><Sig kind={pulse ? "sync" : tone === "success" ? "live" : tone === "warning" ? "danger" : tone === "accent" ? "done" : "off"} />{children}</span>;
 }
 
 export function Glass({ className = "", children, as: Tag = "section", style, ...rest }: { className?: string; children: ReactNode; as?: "section" | "article" | "div" | "aside"; style?: CSSProperties } & Record<string, unknown>) {
@@ -165,7 +167,7 @@ export function Ticker({ value, format }: { value: number; format?: (n: number) 
   const from = useRef(value);
   useEffect(() => {
     const start = performance.now(), a = from.current, b = value;
-    if (a === b || document.documentElement.dataset.motion === "reduced") { from.current = b; setShown(b); return; }
+    if (a === b || document.documentElement.dataset.motion === "reduced" || matchMedia("(prefers-reduced-motion: reduce)").matches) { from.current = b; setShown(b); return; }
     let raf = 0;
     const step = (now: number) => {
       const p = Math.min(1, (now - start) / 520), e = 1 - Math.pow(1 - p, 3);
@@ -173,8 +175,14 @@ export function Ticker({ value, format }: { value: number; format?: (n: number) 
       from.current = v; setShown(v);
       if (p < 1) raf = requestAnimationFrame(step);
     };
-    raf = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(raf);
+    const stop = watchWindowFocus(active => {
+      if (!active) {
+        cancelAnimationFrame(raf);
+        from.current = b;
+        setShown(b);
+      } else if (from.current !== b) raf = requestAnimationFrame(step);
+    });
+    return () => { stop(); cancelAnimationFrame(raf); };
   }, [value]);
   const n = Math.round(shown);
   return <>{format ? format(n) : n.toLocaleString("ru")}</>;
@@ -194,7 +202,7 @@ export function Dialog({ open, onClose, title, text, icon, children }: { open: b
     const initial = focusable();
     (root.current?.querySelector<HTMLElement>("[data-autofocus]") ?? initial[1] ?? initial[0])?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close.current();
+      if (e.key === "Escape" && !e.defaultPrevented) close.current();
       if (e.key !== "Tab") return;
       const list = focusable();
       if (!list.length) return;
