@@ -383,3 +383,9 @@
 .pr-quick .service-open>svg { transform:rotate(-90deg) }
 .pr-quick .service-open[aria-expanded=true]>svg { transform:none }
 .pr-services .service-open[aria-expanded=true]>svg { transform:rotate(180deg) }
+
+.settile .checks { grid-template-columns:repeat(auto-fit,minmax(91px,1fr)); gap:6px }
+.settile .check { padding:9px; min-width:0 }
+.check strong { font-size:12px; gap:4px }
+.check small { overflow-wrap:anywhere }
+:root[data-window-hidden] .stage__page, :root[data-window-hidden] .copy-in, :root[data-window-hidden] .vi-flight { animation:none!important }

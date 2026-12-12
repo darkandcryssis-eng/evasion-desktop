@@ -27,7 +27,9 @@ def render(source, size):
 
 if __name__ == "__main__":
     (ROOT / "assets/logo.svg").write_text(LOGO, encoding="utf-8")
-    render(MARK, 256).save(ROOT / "assets/mark.png")
+    # Align the horizontal stroke with the 32px tray grid: (46+47.75)*32/200 = 15.
+    tray = MARK.replace("0 -45 200 200", "0 -47.75 200 200")
+    render(tray, 256).save(ROOT / "assets/mark.png")
     render(MARK, 512).save(ROOT / "build/appicon.png")
     images = [render(MARK, size) for size in SIZES]
     for target in (ROOT / "assets/tray.ico", ROOT / "build/windows/icon.ico"):

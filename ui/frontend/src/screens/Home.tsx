@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, type EnginePhase, type NetworkTuningView, type StartOptions } from "../api";
 import type { EngineController } from "../useEngine";
-import { useConnectionOptions, readPreference, savePreference } from "../preferences";
+import { loadOptions, useConnectionOptions, readPreference, savePreference } from "../preferences";
 import { connectionLogs } from "../logFlow";
 import { gameEvents, type Said } from "../logPhrases";
 import { useElapsed, usePoll } from "../hooks";
