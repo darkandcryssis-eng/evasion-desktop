@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/readme/banner.png" alt="Evasion: Discord, YouTube, Instagram и Telegram без VPN, Яндекс Музыка без цензуры, игры" width="100%">
+  <img src="docs/readme/banner.png" alt="Evasion для Windows и macOS. Discord, YouTube, Instagram и Telegram без VPN" width="100%">
 </p>
 
 <p align="center">
@@ -9,14 +9,15 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/darkandcryssis-eng/evasion-desktop/releases/latest"><img alt="Последняя версия" src="https://img.shields.io/github/v/release/darkandcryssis-eng/evasion-desktop?style=flat-square&color=7d6bff&label=%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D1%8F"></a>
-  <a href="https://github.com/darkandcryssis-eng/evasion-desktop/releases"><img alt="Скачивания" src="https://img.shields.io/github/downloads/darkandcryssis-eng/evasion-desktop/total?style=flat-square&color=18181b&label=%D1%81%D0%BA%D0%B0%D1%87%D0%B8%D0%B2%D0%B0%D0%BD%D0%B8%D1%8F"></a>
-  <img alt="Windows 10/11 и macOS 11+" src="https://img.shields.io/badge/Windows%2010%2F11%20%C2%B7%20macOS%2011%2B-18181b?style=flat-square">
-  <img alt="Без VPN и регистрации" src="https://img.shields.io/badge/%D0%B1%D0%B5%D0%B7%20VPN%20%D0%B8%20%D1%80%D0%B5%D0%B3%D0%B8%D1%81%D1%82%D1%80%D0%B0%D1%86%D0%B8%D0%B8-18181b?style=flat-square">
+  <a href="https://github.com/darkandcryssis-eng/evasion-desktop/releases/latest"><img alt="Последняя версия" src="https://img.shields.io/github/v/release/darkandcryssis-eng/evasion-desktop?style=flat-square&color=e85b19&label=%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D1%8F"></a>
+  <a href="https://github.com/darkandcryssis-eng/evasion-desktop/releases"><img alt="Скачивания" src="https://img.shields.io/github/downloads/darkandcryssis-eng/evasion-desktop/total?style=flat-square&color=1b1a19&label=%D1%81%D0%BA%D0%B0%D1%87%D0%B8%D0%B2%D0%B0%D0%BD%D0%B8%D1%8F"></a>
+  <img alt="Windows 10/11 и macOS 11+" src="https://img.shields.io/badge/Windows%2010%2F11%20%C2%B7%20macOS%2011%2B-1b1a19?style=flat-square">
+  <img alt="Без VPN и регистрации" src="https://img.shields.io/badge/%D0%B1%D0%B5%D0%B7%20VPN%20%D0%B8%20%D1%80%D0%B5%D0%B3%D0%B8%D1%81%D1%82%D1%80%D0%B0%D1%86%D0%B8%D0%B8-1b1a19?style=flat-square">
 </p>
 
 <p align="center">
   <a href="#как-начать">Первый запуск</a> ·
+  <a href="#интерфейс">Интерфейс</a> ·
   <a href="#музыка-без-цензуры">Музыка без цензуры</a> ·
   <a href="#звонки-telegram">Звонки Telegram</a> ·
   <a href="#как-это-работает">Как это работает</a> ·
@@ -24,11 +25,19 @@
   <a href="https://github.com/darkandcryssis-eng/evasion-desktop/releases">Версии</a>
 </p>
 
-https://github.com/user-attachments/assets/37a27351-3386-4c18-a6b2-18c3975ca22a
-
 <p align="center">
-  <img src="docs/readme/features.png" alt="Что умеет Evasion: Discord, YouTube, Instagram, Telegram, музыка без цензуры, игры, автоподбор способа, без следов в системе" width="100%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/app-on.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/readme/app-light.png">
+    <img src="docs/readme/app-on.png" alt="Главная Evasion с таймером сессии и переключателями сервисов" width="820">
+  </picture>
+  <br>
+  <sub><a href="docs/readme/app-on.png">Тёмная тема</a> · <a href="docs/readme/app-light.png">Светлая тема</a> · <a href="docs/readme/app-off.png">До подключения</a></sub>
+  <br>
+  <sub>На снимках показана версия для Windows с демонстрационными данными.</sub>
 </p>
+
+## Что умеет Evasion
 
 | Возможность | Что доступно |
 | --- | --- |
@@ -43,7 +52,7 @@ https://github.com/user-attachments/assets/37a27351-3386-4c18-a6b2-18c3975ca22a
 | **Работа в фоне** | Evasion сворачивается в трей и может запускаться вместе с системой. |
 | **Инструменты** | Telegram, игры, музыка и диагностика — в одной вкладке с живыми плитками. |
 
-Evasion сам проверяет наличие новых версий. В Windows нажмите «Доступно обновление», чтобы установить новую версию.
+Evasion проверяет наличие обновлений автоматически. В Windows нажмите **«Обновить»** в уведомлении. Чтобы запустить проверку вручную, откройте **«Настройки» → «Обновления» → «Проверить»**.
 
 ## Как начать
 
@@ -51,7 +60,7 @@ Evasion сам проверяет наличие новых версий. В Win
 
 1. Скачайте [Evasion.exe](https://github.com/darkandcryssis-eng/evasion-desktop/releases/latest/download/Evasion.exe) в любую папку и запустите его. Установка не требуется.
 2. Подтвердите запрос прав администратора. Они нужны сетевому драйверу.
-3. Нажмите на кольцо в главном окне. Статус «Вы подключены» и таймер справа покажут, что сессия началась. Окно можно свернуть в трей.
+3. Нажмите **«Подключить»** на главной или используйте **Ctrl + Enter**. Когда появится «Вы подключены» и пойдёт таймер, окно можно свернуть в трей.
 
 <details>
 <summary>Если Windows показывает предупреждение при первом запуске</summary>
@@ -64,7 +73,7 @@ Evasion сам проверяет наличие новых версий. В Win
 
 1. Скачайте [Evasion-macOS.zip](https://github.com/darkandcryssis-eng/evasion-desktop/releases/latest/download/Evasion-macOS.zip), распакуйте архив и перенесите `Evasion.app` в «Программы».
 2. При первом открытии macOS может заблокировать приложение без подписи Apple. Откройте **Системные настройки → Конфиденциальность и безопасность → Всё равно открыть**.
-3. Нажмите на кольцо и подтвердите запрос пароля администратора. При первом включении после каждого запуска он нужен для работы с сетевым трафиком.
+3. Нажмите **«Подключить»** и подтвердите запрос пароля администратора. При первом включении после каждого запуска он нужен для работы с сетевым трафиком.
 
 <details>
 <summary>Сети, обновления и особенности версии для Mac</summary>
@@ -75,10 +84,24 @@ Evasion сам проверяет наличие новых версий. В Win
 
 </details>
 
+## Интерфейс
+
+<p align="center">
+  <a href="docs/readme/prism-services.png"><img src="docs/readme/prism-services.png" width="49%" alt="Сервисы в светлой теме. Переключатели, настройки голоса Discord и свои IP-адреса"></a>
+  <a href="docs/readme/prism-tools.png"><img src="docs/readme/prism-tools.png" width="49%" alt="Инструменты в чёрной теме. Telegram, музыка, игры и проверка связи"></a>
+</p>
+
+- **Главная.** Здесь можно включить подключение, выбрать сервисы и открыть журнал. Кнопка с шестерёнкой рядом с «Подключить» открывает параметры соединения.
+- **Сервисы.** Раскройте строку нужного сервиса для подробностей. В блоке «Свои IP-адреса» можно добавить адреса игр и приложений.
+- **Инструменты.** Здесь собраны Telegram, музыка и проверка связи. На Windows доступны также игры и перезапуск Discord.
+- **Настройки → Оформление.** Выберите светлую или чёрную тему. Анимации и заставка отключаются по отдельности.
+
+В Windows щёлкните правой кнопкой по значку у часов, чтобы управлять подключением из трея. Пока окно свёрнуто, анимации и периодические запросы интерфейса приостановлены. Активное подключение продолжает работать.
+
 ## Музыка без цензуры
 
 <p align="center">
-  <img src="docs/readme/music.png" alt="Вкладка «Музыка» в Evasion: подмена работает, сейчас играет трек без цензуры, история замен" width="100%">
+  <img src="docs/readme/music.png" alt="Яндекс Музыка в Evasion. Подмена включена, доступны пауза, статистика и параметры браузера" width="100%">
 </p>
 
 Раздел **«Музыка»** во вкладке «Инструменты» возвращает в десктопную Яндекс Музыку то, что в ней зацензурили:
@@ -169,29 +192,6 @@ Evasion может отправить разработчикам, — отчёт
 
 </details>
 
-## Две темы и трей
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/app-on.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/readme/app-light.png">
-    <img src="docs/readme/app-on.png" alt="Главное окно Evasion. Слева кольцо и статус подключения, справа таймер и счётчики текущей сессии." width="820">
-  </picture>
-  <br>
-  <sub><a href="docs/readme/app-on.png">Тёмная тема</a> · <a href="docs/readme/app-light.png">Светлая тема</a> · <a href="docs/readme/app-off.png">До подключения</a></sub>
-</p>
-
-<p align="center">
-  <img src="docs/readme/tray.png" alt="Панель Evasion в трее: выключено, работает, светлая тема, ошибка драйвера" width="100%">
-</p>
-
-Правый клик по значку у часов открывает панель: включить обход и Telegram, проверить связь,
-открыть окно. Тёмная и светлая темы переключаются кнопкой в шапке окна.
-
-<p align="center">
-  <img src="docs/readme/hero.svg" alt="Главное окно Evasion: кольцо подключения, сервисы на орбите и журнал сессии" width="100%">
-</p>
-
 ## Частые вопросы
 
 <details>
@@ -217,7 +217,7 @@ Telegram уходят в туннель Cloudflare WARP только тогда,
 <summary><b>Не проходят звонки Telegram</b></summary>
 <br>
 
-Откройте журнал в «Инструменты» → «Диагностика» и позвоните ещё раз. Строка «пробуем маскировку …»
+Откройте журнал в «Инструменты» → «Проверка связи» и позвоните ещё раз. Строка «пробуем маскировку …»
 значит, что провайдер режет туннель и Evasion подбирает обход — дайте звонку 10–20 секунд.
 Если проблема не уходит, пришлите журнал вместе с названием провайдера в
 [Issues](https://github.com/darkandcryssis-eng/evasion-desktop/issues).
@@ -249,7 +249,7 @@ WinDivert — открытый драйвер для работы с сетев�
 <summary><b>Не заработало. Что делать?</b></summary>
 <br>
 
-Откройте «Инструменты» → «Диагностика» и нажмите «Проверить связь»: приложение покажет, что именно
+Откройте «Инструменты» → «Проверка связи» и нажмите **«Не работает»**. Приложение покажет, что именно
 не отвечает. Блокировки у провайдеров разные и меняются, поэтому гарантии для каждой
 сети нет.
 
@@ -273,7 +273,7 @@ WinDivert — открытый драйвер для работы с сетев�
 Что уходит: версия, платформа, тип сбоя, короткое описание, журнал подключения за последние
 минуты, результаты проверок, стек вызовов (только имена функций и номера строк), случайный
 идентификатор установки и тот же «Отчёт без секретов», что сохраняется
-в «Диагностике». IP-адреса, ссылки, ключи, конфиги и личные пути вычищаются до отправки,
+в разделе «Проверка связи». IP-адреса, ссылки, ключи, конфиги и личные пути вычищаются до отправки,
 а затем ещё раз на сервере; из имён сайтов остаются только Discord, YouTube и Telegram.
 Отчёт приходит разработчику в Telegram. По адресу отправителя сервер определяет провайдера,
 примерный город и страну и сохраняет их вместе с отчётом; сам IP-адрес не записывается.
@@ -281,7 +281,7 @@ WinDivert — открытый драйвер для работы с сетев�
 Если привязать аккаунт, сервер сохранит его Telegram ID, имя пользователя и имя и укажет
 отправителя в подписанных отчётах. После отвязки новые отчёты снова идут без аккаунта.
 
-Кнопка «Отправить разработчикам» в «Диагностике» отправляет такой же отчёт вручную. Доставка поддерживает идемпотентный `event_id`, резервные зеркала и фолбэк через локальный прокси. При включённой опции отчётов клиент также может обмениваться анонимными агрегированными подсказками успешных стратегий по ASN (только провайдер, сервис и имя стратегии — без IP, SNI, URL и идентификаторов).
+Кнопка «Отправить» в разделе «Проверка связи» отправляет такой же отчёт вручную. Доставка поддерживает идемпотентный `event_id`, резервные зеркала и фолбэк через локальный прокси. При включённой опции отчётов клиент также может обмениваться анонимными агрегированными подсказками успешных стратегий по ASN (только провайдер, сервис и имя стратегии — без IP, SNI, URL и идентификаторов).
 Код сервиса приёма — [`server/report-relay`](server/report-relay).
 
 </details>
