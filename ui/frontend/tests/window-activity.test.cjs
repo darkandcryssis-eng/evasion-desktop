@@ -91,3 +91,61 @@ test("animations pause when the window loses focus to a game and resume on focus
   exports.setTrayHidden(false);
   assert.equal(seen.length, 6);
 });
+
+test("blur clears a stale hover; hidden pointer events cannot wake motion", () => {
+  const exports = {}, document = new EventTarget(), window = new EventTarget();
+  let focus = true;
+  document.hasFocus = () => focus;
+  document.documentElement = new EventTarget();
+  vm.runInNewContext(code, { exports, document, window, EventTarget, Event });
+  const seen = [];
+  const stop = exports.watchWindowFocus(x => seen.push(x));
+  const move = () => document.documentElement.dispatchEvent(new Event("pointermove"));
+  move();
+  focus = false;
+  window.dispatchEvent(new Event("blur"));
+  exports.setMinimised(true);
+  move();
+  exports.setTrayHidden(true);
+  exports.setMinimised(false);
+  exports.setTrayHidden(false);
+  assert.deepEqual(seen, [true, false]);
+  move();
+  assert.deepEqual(seen, [true, false, true]);
+  stop();
+});
+
+test("native minimise suspends polls, stale replies after restore are ignored", async () => {
+  const exports = {}, document = new EventTarget(), window = new EventTarget();
+  const timers = new Map();
+  let id = 0, calls = 0;
+  window.setTimeout = (fn, ms) => { timers.set(++id, { fn, ms }); return id; };
+  window.clearTimeout = key => timers.delete(key);
+  vm.runInNewContext(code, { exports, document, window, EventTarget, Event });
+  const loop = exports.startVisibleLoop(() => { calls++; }, 2000);
+  let finish;
+  const watcher = exports.watchMinimise(() => new Promise(resolve => { finish = resolve; }));
+  const probe = () => {
+    window.dispatchEvent(new Event("blur"));
+    const [key, timer] = [...timers.entries()].find(([, t]) => t.ms === 160);
+    timers.delete(key);
+    timer.fn();
+  };
+  await settled();
+  probe();
+  finish(true);
+  await settled();
+  assert.equal(timers.size, 0);
+  window.dispatchEvent(new Event("focus"));
+  await settled();
+  assert.equal(calls, 2);
+  probe();
+  window.dispatchEvent(new Event("focus"));
+  finish(true);
+  await settled();
+  assert.equal(exports.visible(), true);
+  assert.equal(timers.size, 1);
+  watcher.stop();
+  loop.stop();
+  assert.equal(timers.size, 0);
+});
