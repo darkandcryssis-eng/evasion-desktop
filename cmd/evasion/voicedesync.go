@@ -352,19 +352,25 @@ const (
 	voiceTargetTelegram
 )
 
-func classifyVoiceTarget(buf []byte, d packet.Dissection, payloadBytes []byte, tgOwner telegramUDPOwner, tgFlows *telegramReflectorTracker) voiceTargetKind {
-	if discordvoice.IsIPDiscoveryRequest(payloadBytes) {
-		return voiceTargetDiscord
-	}
+func classifyVoiceTarget(buf []byte, d packet.Dissection, payloadBytes []byte, tgOwner telegramUDPOwner, tgFlows *telegramReflectorTracker, discordOwner telegramUDPOwner) voiceTargetKind {
 	u, ok := d.UDP(buf)
 	if !ok {
 		return voiceTargetNone
 	}
 	dstPort := u.DstPort()
+	srcIP := packetSrcIP(buf, d)
+	ownedByDiscord := func() bool {
+		return discordOwner == nil || discordOwner.OwnsUDP(srcIP, u.SrcPort())
+	}
+	if discordvoice.IsIPDiscoveryRequest(payloadBytes) {
+		if ownedByDiscord() {
+			return voiceTargetDiscord
+		}
+		return voiceTargetNone
+	}
 	if dstPort == 443 {
 		return voiceTargetNone
 	}
-	srcIP := packetSrcIP(buf, d)
 	dstIP := packetDstIP(buf, d)
 	if discordvoice.IsSTUNOrTURNRequest(payloadBytes) {
 		if isTelegramCallIP(dstIP) || (tgOwner != nil && tgOwner.OwnsUDP(srcIP, u.SrcPort())) {
@@ -373,7 +379,7 @@ func classifyVoiceTarget(buf []byte, d packet.Dissection, payloadBytes []byte, t
 			}
 			return voiceTargetTelegram
 		}
-		if isVoiceMediaPort(dstPort) && discordvoice.IsSTUNBindingRequest(payloadBytes) {
+		if isVoiceMediaPort(dstPort) && discordvoice.IsSTUNBindingRequest(payloadBytes) && ownedByDiscord() {
 			return voiceTargetDiscord
 		}
 		return voiceTargetNone
@@ -419,7 +425,7 @@ func buildVoiceDecoys(pkt capture.Packet, fool discordvoice.Fooling, ttl uint8, 
 	return pkts, target != voiceTargetNone
 }
 
-func buildVoiceDecoysFor(pkt capture.Packet, fool discordvoice.Fooling, ttl uint8, repeats int, payload voicePayload, tgOwner telegramUDPOwner, tgFlows *telegramReflectorTracker) ([]capture.Packet, voiceTargetKind) {
+func buildVoiceDecoysFor(pkt capture.Packet, fool discordvoice.Fooling, ttl uint8, repeats int, payload voicePayload, tgOwner telegramUDPOwner, tgFlows *telegramReflectorTracker, owners ...telegramUDPOwner) ([]capture.Packet, voiceTargetKind) {
 	if pkt.Dir != core.DirectionOutbound {
 		return nil, voiceTargetNone
 	}
@@ -431,7 +437,11 @@ func buildVoiceDecoysFor(pkt capture.Packet, fool discordvoice.Fooling, ttl uint
 	if !ok {
 		return nil, voiceTargetNone
 	}
-	target := classifyVoiceTarget(pkt.Data, d, payloadBytes, tgOwner, tgFlows)
+	var discordOwner telegramUDPOwner
+	if len(owners) > 0 {
+		discordOwner = owners[0]
+	}
+	target := classifyVoiceTarget(pkt.Data, d, payloadBytes, tgOwner, tgFlows, discordOwner)
 	if target == voiceTargetNone {
 		return nil, voiceTargetNone
 	}
@@ -560,7 +570,7 @@ func startVoiceDesync(ctx context.Context, mode voiceMode, observe bool, logger 
 		return nil, false, err
 	}
 	stop = startPacketCapture(ctx, handle, func(ctx context.Context) {
-		runVoiceDesync(ctx, handle, mode.fool, mode.payload, mode.telegramOnly, logger)
+		runVoiceDesync(ctx, handle, mode.fool, mode.payload, mode.telegramOnly, logger, newDiscordUDPOwner())
 	})
 	return stop, true, nil
 }
@@ -569,7 +579,7 @@ func startVoiceDesync(ctx context.Context, mode voiceMode, observe bool, logger 
 //
 // На пакете начала голоса (IP discovery) шлёт decoy'и, затем настоящий пакет;
 // прочий UDP диапазона пропускает как есть. Переиспользует quicConn (Recv/Send).
-func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Fooling, payload voicePayload, telegramOnly bool, logger *slog.Logger) {
+func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Fooling, payload voicePayload, telegramOnly bool, logger *slog.Logger, discordOwner telegramUDPOwner) {
 	// Счётчики наблюдаемости (принадлежат циклу, без синхронизации): всего
 	// исходящих UDP-датаграмм на фильтре и сколько из них — пакеты начала
 	// голоса, к которым приём применён. По ним на живом прогоне видно, ловит ли
@@ -624,7 +634,7 @@ func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Foolin
 				// Discord выключен: его ответы не разбираются.
 			} else if _, dstPort, ok := voiceUDPPorts(pkt); ok && flows.probes.owns(dstPort) {
 				// Ответ на проверочный запрос: его читает сама проверка.
-			} else if isDiscordVoiceReply(pkt) {
+			} else if isDiscordVoiceReply(pkt) && discordOwnsVoiceSocket(pkt, discordOwner) {
 				tuner.reply()
 				if server, clientPort, ok := voiceReplySource(pkt); ok {
 					flows.Watch(server, clientPort, tuner)
@@ -685,7 +695,7 @@ func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Foolin
 				continue
 			}
 		}
-		if server, clientPort, ok := voiceDiscoveryRequest(pkt); ok {
+		if server, clientPort, ok := voiceDiscoveryRequest(pkt); ok && discordOwnsVoiceSocket(pkt, discordOwner) {
 			now := time.Now()
 			mode, ext, note := local.decide(server, now)
 			if note != "" {
@@ -710,7 +720,7 @@ func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Foolin
 				}
 			}
 		}
-		if _, target := buildVoiceDecoysFor(pkt, fool, ttl, voiceDecoyRepeats, payload, nil, nil); target == voiceTargetDiscord {
+		if _, target := buildVoiceDecoysFor(pkt, fool, ttl, voiceDecoyRepeats, payload, nil, nil, discordOwner); target == voiceTargetDiscord {
 			recipe, changed := tuner.request(time.Now())
 			if changed {
 				requests, replies := tuner.counts()
@@ -758,6 +768,24 @@ func runVoiceDesync(ctx context.Context, conn quicConn, fool discordvoice.Foolin
 			return
 		}
 	}
+}
+
+func discordOwnsVoiceSocket(pkt capture.Packet, owner telegramUDPOwner) bool {
+	if owner == nil {
+		return true
+	}
+	d, err := packet.Dissect(pkt.Data)
+	if err != nil {
+		return false
+	}
+	u, ok := d.UDP(pkt.Data)
+	if !ok {
+		return false
+	}
+	if pkt.Dir == core.DirectionInbound {
+		return owner.OwnsUDP(packetDstIP(pkt.Data, d), u.DstPort())
+	}
+	return owner.OwnsUDP(packetSrcIP(pkt.Data, d), u.SrcPort())
 }
 
 // Publish changes even if the call stalls and no more packets arrive.

@@ -266,10 +266,11 @@ type warpUDPRoute struct {
 	standby bool
 	// heal — чинить канал, когда туннель жив, а сервер молчит: сначала
 	// открыть поток клиента заново, затем перейти на запасной туннель.
-	heal   bool
+	heal        bool
 	route       func(netip.Addr) bool
 	classifyUDP func(local, remote netip.AddrPort, payload []byte) bool
 	filter      string
+	scopeUDP    bool
 	// priority — приоритет перехвата; нулевой — как у игрового канала.
 	priority int16
 	// carried вызывается, когда потоки начали идти через туннель или туннель
@@ -318,7 +319,12 @@ func warpUDPSession(ctx context.Context, r warpUDPRoute, logger *slog.Logger) er
 	}
 	link := newAlbionLink(first)
 	defer link.close()
-	bridge, err := gameproxy.Start(ctx, gameproxy.Options{UDP: true, Owner: gamefilter.NewOwners(o), Route: r.route, ClassifyUDP: r.classifyUDP, ListenUDP: link.ListenUDP, Filter: r.filter, Priority: r.priority})
+	owners := gamefilter.NewOwners(o)
+	opts := gameproxy.Options{UDP: true, Owner: owners, Route: r.route, ClassifyUDP: r.classifyUDP, ListenUDP: link.ListenUDP, Filter: r.filter, Priority: r.priority}
+	if r.scopeUDP {
+		opts.UDPPorts = owners.UDPPorts
+	}
+	bridge, err := gameproxy.Start(ctx, opts)
 	if err != nil {
 		return err
 	}

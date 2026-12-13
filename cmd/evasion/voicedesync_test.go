@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"net"
+	"net/netip"
 	"testing"
 
 	"github.com/fitting-1c/evasion/internal/capture"
@@ -431,6 +433,56 @@ func TestBuildVoiceDecoysSkipsForeignSTUN(t *testing.T) {
 		if _, applied := buildVoiceDecoys(udpSTUNPacket(t, port), discordvoice.FoolTTL, 6, 3, voicePayloadNeutral); applied {
 			t.Fatalf("STUN на порт %d — не Discord, трогать нельзя", port)
 		}
+	}
+}
+
+type voiceSocketOwner netip.AddrPort
+
+func (o voiceSocketOwner) OwnsUDP(ip netip.Addr, port uint16) bool {
+	return netip.AddrPort(o) == netip.AddrPortFrom(ip, port)
+}
+
+func TestBuildVoiceDecoysRequiresDiscordSocketOwnership(t *testing.T) {
+	local := netip.MustParseAddr("10.0.0.1")
+	for _, tc := range []struct {
+		name string
+		pkt  capture.Packet
+	}{
+		{"STUN_high_port", udpSTUNPacket(t, 50010)},
+		{"STUN_media_port", udpSTUNPacket(t, 19294)},
+		{"discovery_high_port", udpDiscoveryPacket(t)},
+		{"discovery_other_port", func() capture.Packet {
+			p := udpDiscoveryPacket(t)
+			binary.BigEndian.PutUint16(p.Data[22:24], 27015)
+			return p
+		}()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, c := range []struct {
+				owner telegramUDPOwner
+				want  voiceTargetKind
+			}{
+				{nil, voiceTargetDiscord},
+				{voiceSocketOwner(netip.AddrPortFrom(local, 51000)), voiceTargetDiscord},
+				{voiceSocketOwner(netip.AddrPortFrom(local, 51001)), voiceTargetNone},
+				{voiceSocketOwner(netip.AddrPortFrom(netip.MustParseAddr("10.0.0.2"), 51000)), voiceTargetNone},
+			} {
+				_, got := buildVoiceDecoysFor(tc.pkt, discordvoice.FoolTTL, 6, 3, voicePayloadNeutral, nil, nil, c.owner)
+				if got != c.want {
+					t.Errorf("owner %v: target = %v, want %v", c.owner, got, c.want)
+				}
+			}
+		})
+	}
+}
+
+func TestRunVoiceDesyncReinjectsForeignDiscoveryAndSTUN(t *testing.T) {
+	discovery, stun := udpDiscoveryPacket(t), udpSTUNPacket(t, 50010)
+	conn := &youtubeQUICConn{packets: []capture.Packet{discovery, stun}}
+	owner := voiceSocketOwner(netip.MustParseAddrPort("10.0.0.1:51001"))
+	runVoiceDesync(context.Background(), conn, discordvoice.FoolTTL, voicePayloadNeutral, false, quietLog, owner)
+	if len(conn.sent) != 2 || !bytes.Equal(conn.sent[0].Data, discovery.Data) || !bytes.Equal(conn.sent[1].Data, stun.Data) {
+		t.Fatalf("sent %d packets, want both originals without changes", len(conn.sent))
 	}
 }
 

@@ -343,8 +343,15 @@ func runIntercept(opts interceptOptions) error {
 	discordListen := ""
 	discordForce := false
 	route := detectBypassRoute(logger)
+	var foreignProxy discordForeignProxy
 	if !route.Tunnel && runtime.GOOS == "windows" {
-		go watchProxyVPN(ctx, currentProxyVPN, vpnWatchInterval, func(v proxyVPN) { logProxyVPN(logger, v, route.Default.Name) })
+		initial := currentProxyVPN()
+		foreignProxy.update(initial)
+		logProxyVPN(logger, initial, route.Default.Name)
+		go watchProxyVPN(ctx, initial, currentProxyVPN, vpnWatchInterval, func(v proxyVPN) {
+			foreignProxy.update(v)
+			logProxyVPN(logger, v, route.Default.Name)
+		})
 	}
 	if clearSiteReservePAC(windowsPACSettings{}) {
 		logger.Info("резерв сайтов: снят сценарий прокси, оставшийся от прошлого запуска")
@@ -398,7 +405,7 @@ func runIntercept(opts interceptOptions) error {
 		}
 	}
 	if !opts.discordOff && !route.Tunnel && discordListen == "" {
-		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, logger)
+		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, logger, &foreignProxy)
 		if err != nil {
 			logger.Warn("локальный прокси Discord не поднят, клиент идёт без него", "err", err)
 		} else {

@@ -85,7 +85,8 @@ func (o Options) Match(image string) string {
 		return ""
 	}
 	for _, p := range o.Executables {
-		if strings.ReplaceAll(strings.ToLower(p), "\\", "/") == image {
+		target := strings.ReplaceAll(strings.ToLower(p), "\\", "/")
+		if target == image || (o.System && target == name) {
 			return "custom"
 		}
 	}

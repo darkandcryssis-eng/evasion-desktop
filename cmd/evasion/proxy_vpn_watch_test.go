@@ -31,7 +31,7 @@ func TestWatchProxyVPN(t *testing.T) {
 		i++
 		return steps[i-1]
 	}
-	go watchProxyVPN(ctx, detect, time.Millisecond, func(v proxyVPN) {
+	go watchProxyVPN(ctx, detect(), detect, time.Millisecond, func(v proxyVPN) {
 		mu.Lock()
 		got = append(got, v)
 		mu.Unlock()

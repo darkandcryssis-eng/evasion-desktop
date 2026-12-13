@@ -26,7 +26,7 @@ func TestSiteReserveStartsWhenDiscordPortIsBusy(t *testing.T) {
 	}
 	defer busy.Close()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if p, err := startDiscordWatchProxy(t.Context(), busy.Addr().String(), logger); err == nil {
+	if p, err := startDiscordWatchProxy(t.Context(), busy.Addr().String(), logger, nil); err == nil {
 		p.Close()
 		t.Fatal("Discord proxy unexpectedly acquired the occupied port")
 	}
@@ -478,6 +478,43 @@ func TestMetaReserveCheckKeepsLiveTunnel(t *testing.T) {
 	r.check()
 	if !metaTunnelIs(r, live) || live.isClosed() {
 		t.Fatal("живой туннель заменён")
+	}
+}
+
+func TestYouTubeCDNFailuresKeepSharedWARP(t *testing.T) {
+	const addr = "rr1---test.googlevideo.com:443"
+	fresh := &fakeMetaTunnel{}
+	r, _ := newTestMeta(t, &fakePAC{}, fresh)
+	r.allowYouTube([]string{"googlevideo.com"})
+	live := &selectiveMetaTunnel{fakeMetaTunnel: &fakeMetaTunnel{}, blocked: addr}
+	r.mu.Lock()
+	r.tunnel = live
+	r.mu.Unlock()
+	r.SetYouTube(true)
+	waitMeta(t, r.YouTubePACActive)
+
+	conn, err := r.Dial(t.Context(), "tcp", "rr2---test.googlevideo.com:443")
+	if err != nil {
+		t.Fatalf("working YouTube CDN did not use WARP: %v", err)
+	}
+	defer conn.Close()
+	for range metaBrokenDials {
+		if _, err := r.Dial(t.Context(), "tcp", addr); !errors.Is(err, errMetaDirect) {
+			t.Fatalf("expected direct fallback for the unavailable CDN: %v", err)
+		}
+	}
+	r.check()
+	if live.dials != metaBrokenDials || !metaTunnelIs(r, live) || live.isClosed() {
+		t.Fatal("unavailable YouTube CDN replaced the working WARP tunnel")
+	}
+
+	live.mu.Lock()
+	live.dead = true
+	live.mu.Unlock()
+	r.check()
+	waitMeta(t, func() bool { return metaTunnelIs(r, fresh) })
+	if !live.isClosed() {
+		t.Fatal("unhealthy WARP tunnel was not closed")
 	}
 }
 

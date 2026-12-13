@@ -298,3 +298,18 @@ func TestOptionsAndTargetMatching(t *testing.T) {
 		}
 	}
 }
+
+func TestSystemOptionsMatchTrustedExecutableNames(t *testing.T) {
+	o := Options{System: true, Executables: []string{"Discord.exe", `C:\DiscordPTB\DiscordPTB.exe`}}
+	for image, want := range map[string]string{
+		`C:\Users\User\Discord\Discord.exe`: "custom",
+		`C:\DiscordPTB\DiscordPTB.exe`:      "custom",
+		`C:\Other\DiscordPTB.exe`:           "",
+		`C:\Windows\Discord.exe`:            "",
+		`C:\Games\dota2.exe`:                "",
+	} {
+		if got := o.Match(image); got != want {
+			t.Errorf("Match(%q) = %q, want %q", image, got, want)
+		}
+	}
+}

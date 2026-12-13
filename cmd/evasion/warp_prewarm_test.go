@@ -231,7 +231,7 @@ func TestWARPAccountForSerializesSamePath(t *testing.T) {
 func TestRunVoiceDesyncTelegramOnlyPassesDiscordUntouched(t *testing.T) {
 	pkt := udpDiscoveryPacket(t)
 	conn := &youtubeQUICConn{packets: []capture.Packet{pkt}}
-	runVoiceDesync(context.Background(), conn, discordvoice.FoolTTL, voicePayloadNeutral, true, quietLog)
+	runVoiceDesync(context.Background(), conn, discordvoice.FoolTTL, voicePayloadNeutral, true, quietLog, nil)
 	if len(conn.sent) != 1 || !bytes.Equal(conn.sent[0].Data, pkt.Data) {
 		t.Fatalf("sent %d packets, want original only", len(conn.sent))
 	}

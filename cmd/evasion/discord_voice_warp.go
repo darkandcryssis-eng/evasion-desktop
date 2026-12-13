@@ -54,11 +54,12 @@ func discordVoiceWARPRoute(dir string, images []string) warpUDPRoute {
 			}
 			return openUDPWARP(ctx, dir, state, discordVoiceWARPProfileFile, logger)
 		},
-		standby:  true,
-		heal:     true,
+		standby:     true,
+		heal:        true,
 		yield:       externalVPNActive(),
 		classifyUDP: newDiscordVoiceFlowClassifier().Allow,
 		filter:      discordVoiceWARPFilter,
+		scopeUDP:    true,
 		priority:    discordVoiceWARPPriority,
 		// Голосовой сервер запомнил внешний адрес клиента по прежнему пути:
 		// клиент должен открыть голосовой поток заново, уже из туннеля.

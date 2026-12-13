@@ -51,6 +51,8 @@ type Options struct {
 	// Filter сужает перехват до нужных пакетов (язык WinDivert); пустой — весь
 	// исходящий TCP и UDP.
 	Filter string
+	// UDPPorts limits capture to these local UDP source ports when set.
+	UDPPorts func() []uint16
 	// Priority — приоритет перехвата WinDivert; нулевой — 200 (раньше игрового
 	// фильтра).
 	Priority int16
@@ -70,7 +72,8 @@ type Bridge struct {
 	ctx              context.Context
 	cancel           context.CancelFunc
 	o                Options
-	h                *windivert.Handle
+	h                bridgeCapture
+	portCapture      *udpPortCapture
 	stack            *stack.Stack
 	link             *channel.Endpoint
 	mu, sendMu       sync.Mutex
@@ -121,7 +124,14 @@ func Start(ctx context.Context, o Options) (*Bridge, error) {
 	if priority == 0 {
 		priority = 200
 	}
-	b.h, err = windivert.OpenPriority(filter, priority)
+	if o.UDPPorts == nil {
+		b.h, err = windivert.OpenPriority(filter, priority)
+	} else {
+		b.portCapture, err = newUDPPortCapture(filter, o.UDPPorts, func(f string) (bridgeCapture, error) {
+			return windivert.OpenPriority(f, priority)
+		}, 250*time.Millisecond)
+		b.h = b.portCapture
+	}
 	if err != nil {
 		cancel()
 		b.stack.Close()
@@ -149,6 +159,15 @@ func (b *Bridge) send(p capture.Packet) {
 	err := b.h.Send(p)
 	b.sendMu.Unlock()
 	if err != nil {
+		b.fail()
+	}
+}
+func (b *Bridge) reinject(p capture.Packet) {
+	if b.portCapture == nil {
+		b.send(p)
+		return
+	}
+	if err := b.portCapture.sendOriginal(p); err != nil {
 		b.fail()
 	}
 }
@@ -203,12 +222,12 @@ func (b *Bridge) receive() {
 		got := time.Now()
 		d, err := packet.Dissect(p.Data)
 		if err != nil || d.Fragment || d.Truncated || (d.Protocol != packet.ProtoTCP && d.Protocol != packet.ProtoUDP) {
-			b.send(p)
+			b.reinject(p)
 			continue
 		}
 		k := packetKey(d, p.Data)
 		if b.o.Route != nil && !b.o.Route(k.remote.Addr()) {
-			b.send(p)
+			b.reinject(p)
 			continue
 		}
 		b.mu.Lock()
@@ -234,7 +253,7 @@ func (b *Bridge) receive() {
 			}
 		} else if b.o.UDP && gamefilter.Public(k.remote.Addr()) {
 			eligible = b.o.Owner.Owns("udp", k.local.Port())
-			if !eligible && v == nil {
+			if !eligible && v == nil && b.portCapture == nil {
 				if b.udpChecks == nil {
 					b.udpChecks = map[netip.AddrPort]time.Time{}
 				}
@@ -258,11 +277,14 @@ func (b *Bridge) receive() {
 			eligible = b.o.ClassifyUDP(k.local, k.remote, payload)
 		}
 		if !eligible {
-			b.send(p)
+			b.reinject(p)
 			passstat.Record(time.Since(got))
 			continue
 		}
 		if b.ctx.Err() != nil {
+			if b.portCapture != nil {
+				b.reinject(p)
+			}
 			continue
 		}
 		b.mu.Lock()

@@ -32,7 +32,8 @@ type Options struct {
 	ListenUDP func(ipv6 bool) (net.PacketConn, error)
 	// Filter сужает перехват до нужных пакетов (язык WinDivert); пустой — весь
 	// исходящий TCP и UDP.
-	Filter string
+	Filter   string
+	UDPPorts func() []uint16
 	// Priority — приоритет перехвата WinDivert; нулевой — 200 (раньше игрового
 	// фильтра).
 	Priority int16
