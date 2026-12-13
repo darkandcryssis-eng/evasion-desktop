@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/capture"
@@ -264,6 +267,18 @@ func TestEvolverFallsBackToSiteWhenManifestIsFrozen(t *testing.T) {
 	}
 	if want := 1 + len(provider.Strategies(evolveUpdatesGrp)); dials != want {
 		t.Fatalf("манифест запрошен %d раз, ждали %d (без приёма и на каждой стратегии)", dials, want)
+	}
+}
+
+func TestEvolverRejectsTimedOutUrgentPackageAfterMinimumBytes(t *testing.T) {
+	e := discordEvolver{minBytes: discordUpdateMinBytes, probeGroup: evolveReferenceGrp}
+	data := make([]byte, discordUpdateMinBytes)
+	body := io.MultiReader(bytes.NewReader(data), iotest.ErrReader(context.DeadlineExceeded))
+	if got, reason := e.scoreDownload(t.Context(), body, discordUpdatePackageSize); got != core.OutcomeFail || reason != core.ReasonTimeout {
+		t.Fatalf("partially read package: outcome=%v reason=%v", got, reason)
+	}
+	if got, _ := e.scoreDownload(t.Context(), bytes.NewReader(data), discordUpdatePackageSize); got != core.OutcomeOK {
+		t.Fatalf("completed package: outcome=%v", got)
 	}
 }
 

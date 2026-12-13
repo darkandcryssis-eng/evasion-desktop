@@ -743,8 +743,13 @@ func (e *discordEvolver) download(ctx context.Context, target *url.URL, id core.
 		return outcome
 	}
 	timeout := evolveTrialTimeout
-	if target.String() == discordUpdateManifestURL || (e.probeGroup != "" && e.minBytes > 0) {
+	urgentPackage := e.probeGroup != "" && e.minBytes > 0
+	if target.String() == discordUpdateManifestURL || urgentPackage {
 		timeout = 7 * time.Second
+	}
+	readLimit := int64(evolveTrialBytes)
+	if urgentPackage {
+		readLimit = discordUpdatePackageSize
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -765,7 +770,7 @@ func (e *discordEvolver) download(ctx context.Context, target *url.URL, id core.
 	}
 	req.Header.Set("Accept-Encoding", "identity")
 	if method == http.MethodGet && target.String() != discordUpdateManifestURL {
-		req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", evolveTrialBytes-1))
+		req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", readLimit-1))
 	}
 	resp, err := (&http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
 	if err != nil {
@@ -794,13 +799,17 @@ func (e *discordEvolver) download(ctx context.Context, target *url.URL, id core.
 		outcome, _ = liveProbeOutcome(ctx, "transfer", err, true, err == nil)
 		return outcome
 	}
-	n, err := io.Copy(io.Discard, io.LimitReader(resp.Body, evolveTrialBytes))
-	ok := n >= e.minBytes
+	outcome, _ = e.scoreDownload(ctx, resp.Body, readLimit)
+	return outcome
+}
+
+func (e *discordEvolver) scoreDownload(ctx context.Context, body io.Reader, limit int64) (core.Outcome, core.Reason) {
+	n, err := io.Copy(io.Discard, io.LimitReader(body, limit))
+	ok := n >= e.minBytes && (e.probeGroup == "" || err == nil)
 	if e.minBytes == 0 {
 		ok = err == nil && n > 0
 	}
-	outcome, _ = liveProbeOutcome(ctx, "transfer", err, true, ok)
-	return outcome
+	return liveProbeOutcome(ctx, "transfer", err, true, ok)
 }
 
 // target возвращает адрес пакета обновления. Узел обязан быть под обходом, а
