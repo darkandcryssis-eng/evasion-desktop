@@ -70,14 +70,15 @@ type discordEvolver struct {
 	gen      *generator.Generator
 	// minBytes — сколько байт загрузки засчитывается как удача; 0 — ответ
 	// должен дойти целиком (запасная цель меньше пакета обновления).
-	minBytes    int64
-	groups      []string
-	evolved     map[core.StrategyID]*strategy.Strategy
-	path        string
-	watchProbe  probeWatcher
-	allowlist   func() bool
-	networkMu   sync.Mutex
-	fingerprint string
+	minBytes     int64
+	groups       []string
+	evolved      map[core.StrategyID]*strategy.Strategy
+	path         string
+	watchProbe   probeWatcher
+	allowlist    func() bool
+	routeCurrent func() bool
+	networkMu    sync.Mutex
+	fingerprint  string
 }
 
 func discordGroups(provider proxy.MultiGroupProvider) []string {
@@ -96,6 +97,22 @@ func networkFingerprint() string {
 		return ""
 	}
 	return fingerprint
+}
+
+func discordEvolverRouteDial(route netbind.Route, bind func(uint32) netbind.DialContextFunc) netbind.DialContextFunc {
+	if !route.Tunnel {
+		return (&net.Dialer{}).DialContext
+	}
+	if route.Physical.Index == 0 || route.Physical.Index == route.Default.Index {
+		return nil
+	}
+	return bind(route.Physical.Index)
+}
+
+func discordEvolverRouteCurrent(start netbind.Route, detect func() (netbind.Route, error)) bool {
+	current, err := detect()
+	return err == nil && current.Tunnel == start.Tunnel &&
+		current.Default.Index == start.Default.Index && current.Physical.Index == start.Physical.Index
 }
 
 func newDiscordEvolver(provider proxy.MultiGroupProvider, dial netbind.DialContextFunc, logger *slog.Logger) *discordEvolver {
@@ -281,9 +298,8 @@ func (r evolveResult) better(other evolveResult) bool {
 }
 
 func (e *discordEvolver) cycle(ctx context.Context) error {
-	// Через сторонний VPN проходит любая стратегия, и счёт ничего не значит.
-	if route, err := netbind.Detect(); err != nil || route.Tunnel {
-		return errors.New("маршрут по умолчанию занят VPN или не определён")
+	if e.dial == nil || (e.routeCurrent != nil && !e.routeCurrent()) {
+		return errors.New("маршрут проверки не определён или сменился")
 	}
 	target, err := e.target(ctx)
 	if err != nil {
@@ -385,7 +401,7 @@ func (e *discordEvolver) cycle(ctx context.Context) error {
 		if result.passed < evolveChildTrials || e.probesPaused() {
 			continue
 		}
-		if route, err := netbind.Detect(); err != nil || route.Tunnel {
+		if e.routeCurrent != nil && !e.routeCurrent() {
 			return errors.New("маршрут сменился во время проверки")
 		}
 		if _, ok := e.admit(child); !ok {
@@ -573,7 +589,8 @@ func (e *discordEvolver) measureScored(ctx context.Context, target *url.URL, s *
 }
 
 func (e *discordEvolver) probesPaused() bool {
-	return (e.allowlist != nil && e.allowlist()) || (e.watchProbe != nil && networkFingerprint() != e.fingerprint)
+	return (e.allowlist != nil && e.allowlist()) || (e.routeCurrent != nil && !e.routeCurrent()) ||
+		(e.watchProbe != nil && networkFingerprint() != e.fingerprint)
 }
 
 func (e *discordEvolver) download(ctx context.Context, target *url.URL, id core.StrategyID) (outcome core.Outcome) {

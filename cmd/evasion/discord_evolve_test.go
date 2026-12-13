@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/fitting-1c/evasion/internal/core"
 	"github.com/fitting-1c/evasion/internal/flow"
 	"github.com/fitting-1c/evasion/internal/intercept"
+	"github.com/fitting-1c/evasion/internal/netbind"
 	"github.com/fitting-1c/evasion/internal/packetexec"
 	"github.com/fitting-1c/evasion/internal/proxy"
 	"github.com/fitting-1c/evasion/internal/rotationstore"
@@ -178,6 +180,45 @@ func TestRotationRestoresLearnedDiscordSelectionOnNetworkReturn(t *testing.T) {
 	resetRotationNetwork(provider, store, home, logger, evolver)
 	if evolver.evolved[id] == nil || provider.ActiveStrategies()[evolveReferenceGrp] != id || provider.Scores(evolveReferenceGrp)[id] != (proxy.Score{OK: 1}) {
 		t.Fatal("returning to a known network did not restore its learned strategy, score and selection")
+	}
+}
+
+func TestEvolverRunsOnPhysicalAdapterWithTUN(t *testing.T) {
+	route := netbind.Route{
+		Tunnel: true, Default: netbind.Adapter{Index: 42}, Physical: netbind.Adapter{Index: 13},
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var boundIndex uint32
+	var dials atomic.Int32
+	bind := func(index uint32) netbind.DialContextFunc {
+		boundIndex = index
+		return func(context.Context, string, string) (net.Conn, error) {
+			dials.Add(1)
+			cancel()
+			return nil, context.Canceled
+		}
+	}
+	dial := discordEvolverRouteDial(route, bind)
+	if dial == nil || boundIndex != route.Physical.Index {
+		t.Fatalf("TUN strategy selection bound adapter %d, want %d", boundIndex, route.Physical.Index)
+	}
+	current := route
+	e := newDiscordEvolver(evolveTestProvider(t), dial, slog.New(slog.DiscardHandler))
+	e.routeCurrent = func() bool {
+		return discordEvolverRouteCurrent(route, func() (netbind.Route, error) { return current, nil })
+	}
+	current.Physical.Index++
+	if err := e.cycle(ctx); err == nil || dials.Load() != 0 {
+		t.Fatalf("cycle on changed route: dials=%d err=%v", dials.Load(), err)
+	}
+	current = route
+	if err := e.cycle(ctx); !errors.Is(err, context.Canceled) || dials.Load() != 1 {
+		t.Fatalf("cycle on current TUN route: dials=%d err=%v", dials.Load(), err)
+	}
+	route.Physical = netbind.Adapter{}
+	if discordEvolverRouteDial(route, bind) != nil {
+		t.Fatal("TUN without a physical adapter must not run on the default route")
 	}
 }
 

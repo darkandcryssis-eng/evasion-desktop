@@ -298,6 +298,9 @@ func startDiscordSelfCheck(ctx context.Context, route netbind.Route, logger *slo
 			}{"через VPN", dials.vpn})
 		}
 		for _, path := range paths {
+			if route.Tunnel {
+				path.dial = selfProbeDial(path.dial)
+			}
 			result := "ok: Hello, пинг и ответ на вход получены"
 			if err := discordGatewayExchange(ctx, path.dial); err != nil {
 				result = "СОРВАН: " + err.Error()
@@ -371,8 +374,9 @@ func (h *discordTunnelHealth) check(ctx context.Context, direct, viaVPN netbind.
 func watchDiscordTunnelHealth(ctx context.Context, dials discordTunnelDials, logger *slog.Logger) {
 	var health discordTunnelHealth
 	bothDown := false
+	direct, vpn := selfProbeDial(dials.direct), selfProbeDial(dials.vpn)
 	for ctx.Err() == nil {
-		useVPN, directErr, vpnErr := health.check(ctx, dials.direct, dials.vpn, discordGatewayExchange, discordDownloadCheck, discordUpdateCheckAttempt)
+		useVPN, directErr, vpnErr := health.check(ctx, direct, vpn, discordGatewayExchange, discordDownloadCheck, discordUpdateCheckAttempt)
 		if ctx.Err() != nil {
 			return
 		}
