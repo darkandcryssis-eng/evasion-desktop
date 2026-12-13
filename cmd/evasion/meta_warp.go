@@ -242,6 +242,7 @@ func newMetaReserve(ctx context.Context, dir string, domains []string, direct fu
 		return (!r.youtubeGateway || r.tunnel != nil) && r.now().Before(r.until[d])
 	}
 	metaTunneledHook.Store(&tunneled)
+	r.emitStatus()
 	go r.watch()
 	context.AfterFunc(ctx, func() {
 		metaStallHook.CompareAndSwap(&hook, nil)
@@ -471,11 +472,13 @@ func (r *metaReserve) statusLocked() metaReserveStatus {
 
 func (r *metaReserve) emitStatus() {
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.ctx.Err() != nil {
+		return
+	}
 	status := r.statusLocked()
-	changed := status != r.lastStatus
-	r.lastStatus = status
-	r.mu.Unlock()
-	if changed {
+	if status != r.lastStatus {
+		r.lastStatus = status
 		writeMetaReserveStatus(filepath.Dir(r.file), status, r.log)
 	}
 }
@@ -755,7 +758,6 @@ const metaPACGuardEvery = 5 * time.Second
 
 // watch проверяет туннель резерва и сценарий в Windows, пока движок работает.
 func (r *metaReserve) watch() {
-	r.emitStatus()
 	tick := time.NewTicker(metaHealthEvery)
 	defer tick.Stop()
 	guard := time.NewTicker(metaPACGuardEvery)

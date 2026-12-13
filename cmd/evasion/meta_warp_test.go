@@ -66,6 +66,14 @@ func TestSiteReserveStartsWhenDiscordPortIsBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stop()
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(reserve.file), metaStatusFile))
+	if err != nil {
+		t.Fatalf("initial reserve status unavailable at startup: %v", err)
+	}
+	var status metaReserveStatus
+	if err := json.Unmarshal(data, &status); err != nil || status.State != "waiting_threshold" {
+		t.Fatalf("initial reserve status = %+v, %v", status, err)
+	}
 	if reserve.domain("www.instagram.com") == "" || !reserve.youtubeDomain("www.youtube.com") {
 		t.Fatal("site reserve did not register both services")
 	}
