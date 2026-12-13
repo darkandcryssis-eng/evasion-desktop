@@ -9,6 +9,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/fitting-1c/evasion/internal/gamefilter"
 	"golang.org/x/sys/windows"
 )
 
@@ -28,6 +29,18 @@ type windowsTelegramUDPOwner struct {
 
 func newTelegramUDPOwner() telegramUDPOwner {
 	return &windowsTelegramUDPOwner{}
+}
+
+type windowsDiscordUDPOwner struct{ *gamefilter.Owners }
+
+func (o windowsDiscordUDPOwner) OwnsUDP(ip netip.Addr, port uint16) bool {
+	return ip.IsValid() && port != 0 && o.Owns("udp", port)
+}
+
+func newDiscordUDPOwner() telegramUDPOwner {
+	return windowsDiscordUDPOwner{gamefilter.NewOwners(gamefilter.Options{
+		Mode: "strong", Protocol: "udp", Executables: discordVoiceClients, System: true,
+	})}
 }
 
 // OwnsUDP вызывается на горячем пути пакетов (в том числе для всего UDP, пока

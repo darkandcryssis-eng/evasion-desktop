@@ -5,6 +5,7 @@ package gamefilter
 import (
 	"errors"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -314,6 +315,24 @@ func (o *Owners) Capture() Capture {
 	return buildCapture(o.ports, o.options.TCP(), o.options.UDP())
 }
 func (o *Owners) Filter() string { return o.Capture().Filter }
+
+func (o *Owners) UDPPorts() []uint16 {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.last.IsZero() || time.Since(o.last) > ownersCacheTTL {
+		o.refresh()
+	}
+	var ports []uint16
+	for key, v := range o.ports {
+		if port, ok := strings.CutPrefix(key, "udp:"); ok && v.selected && !v.ambiguous {
+			n, err := strconv.ParseUint(port, 10, 16)
+			if err == nil && n != 0 {
+				ports = append(ports, uint16(n))
+			}
+		}
+	}
+	return ports
+}
 
 // Active reports whether any selected application is running.
 func (o *Owners) Active() bool {

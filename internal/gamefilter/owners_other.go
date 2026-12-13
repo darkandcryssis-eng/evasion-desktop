@@ -12,6 +12,8 @@ func (*Owners) Status() ([]string, string) {
 
 func (*Owners) Filter() string { return "" }
 
+func (*Owners) UDPPorts() []uint16 { return nil }
+
 func (*Owners) Capture() Capture { return Capture{} }
 
 func (*Owners) Active() bool { return false }
