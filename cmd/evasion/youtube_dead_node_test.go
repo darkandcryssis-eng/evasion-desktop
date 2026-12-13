@@ -85,3 +85,37 @@ func TestYouTubeFallbackStaysWhilePlayerUsesDeadNode(t *testing.T) {
 		t.Fatal("плеер ушёл со сломанного узла, а YouTube остался в WARP")
 	}
 }
+
+func TestYouTubeVerifiedDirectKeepsFailingReserveWhilePlayerUsesDeadNode(t *testing.T) {
+	a, _ := recoveryFixture(t)
+	dead := a.p.media
+	a.p.markDeadMedia(dead, time.Now())
+	const other = "rr2---example.googlevideo.com"
+	a.p.NoteTunneledMedia(other)
+	a.p.NoteTunneledMedia(dead)
+	a.media = other
+	b := newYouTubeBypass(a.p, nil, nil, nil)
+	b.bindRecovery(a, quietLog)
+	a.setFallback(true)
+	a.tunnelMeasure = func(_ context.Context, media string, _ bool) []youtubeCheck {
+		if media != other {
+			t.Errorf("reserve probed %q, want %q", media, other)
+		}
+		return mediaOnlyFailed()
+	}
+	a.measure = func(_ context.Context, name string, _ bool) []youtubeCheck {
+		if media, _ := a.p.mediaHost(); media != other {
+			t.Errorf("direct probe used %q, want %q", media, other)
+		}
+		return goodYouTubeChecks(name == "split-forward")
+	}
+
+	a.round(t.Context())
+	a.round(t.Context())
+	if a.p.current() != "split-forward" {
+		t.Fatalf("direct profile was not verified: profile=%q", a.p.current())
+	}
+	if !b.Router.UsingTunnel() || !a.fallback {
+		t.Fatal("verified profile dropped the reserve without checking the paused CDN still in use")
+	}
+}
