@@ -288,16 +288,17 @@ func TestDiscordAppCheckRejectsStalledScriptAfterSuccessfulPage(t *testing.T) {
 }
 
 func TestDiscordStartupHealthWakesEvolverForStalledHost(t *testing.T) {
-	for _, want := range []string{discordGatewayHost, "discord.com"} {
+	for _, want := range []string{discordGatewayHost, "discord.com", "updates.discord.com", "media.discordapp.net"} {
 		t.Run(want, func(t *testing.T) {
 			cfg, err := loadConfig(filepath.Join("..", "..", "examples", "config.json"))
 			if err != nil {
 				t.Fatal(err)
 			}
 			provider, err := proxy.NewMultiGroupProvider([]proxy.GroupRule{
-				{Name: evolveReferenceGrp, Matcher: suffixMatcher("cdn.test"), Strategies: cfg.StrategiesRotation[evolveReferenceGrp]},
+				{Name: evolveReferenceGrp, Matcher: suffixMatcher("media.discordapp.net"), Strategies: cfg.StrategiesRotation[evolveReferenceGrp]},
 				{Name: "discord_gateway", Matcher: suffixMatcher(discordGatewayHost), Strategies: cfg.StrategiesRotation["discord_gateway"]},
 				{Name: "discord_web", Matcher: suffixMatcher("discord.com"), Strategies: cfg.StrategiesRotation["discord_web"]},
+				{Name: evolveUpdatesGrp, Matcher: suffixMatcher("updates.discord.com"), Strategies: cfg.StrategiesRotation[evolveUpdatesGrp]},
 			}, nil, suffixMatcher("none.test"))
 			if err != nil {
 				t.Fatal(err)
@@ -319,10 +320,12 @@ func TestDiscordStartupHealthWakesEvolverForStalledHost(t *testing.T) {
 					}
 					return nil
 				},
-				func(context.Context, netbind.DialContextFunc) (string, bool) { return "stalled app", false },
+				func(context.Context, netbind.DialContextFunc) (string, bool) { return "app", want != "discord.com" },
 				func(context.Context, netbind.DialContextFunc) (string, string, bool) {
-					t.Fatal("startup health continued past the failed probe")
-					return "", "", false
+					if want != "updates.discord.com" && want != "media.discordapp.net" {
+						t.Fatal("startup health continued past the failed probe")
+					}
+					return "stalled manifest", want, false
 				})
 			e.run(ctx)
 			select {

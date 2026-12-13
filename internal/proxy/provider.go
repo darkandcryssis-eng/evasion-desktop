@@ -704,6 +704,15 @@ func (p MultiGroupProvider) Strategies(group string) []Selection {
 	return nil
 }
 
+func (p MultiGroupProvider) GroupForSNI(sni string) string {
+	for _, r := range p.rules {
+		if r.matcher.Matches("", sni) {
+			return r.name
+		}
+	}
+	return ""
+}
+
 // AddStrategy дописывает стратегию в ротацию группы. Возвращает false, если
 // группы нет или такая стратегия в ней уже есть.
 func (p MultiGroupProvider) AddStrategy(group string, s *strategy.Strategy) (core.StrategyID, bool) {

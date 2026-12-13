@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -354,25 +355,21 @@ func (e *discordEvolver) cycleForHost(ctx context.Context, host string) error {
 	}
 	var target *url.URL
 	var err error
-	switch host {
-	case discordGatewayHost:
-		e.probeGroup = "discord_gateway"
-		target = &url.URL{Scheme: "https", Host: host}
-	case "discord.com":
-		e.probeGroup = "discord_web"
-		target, err = url.Parse(evolveFallbackURL)
-	default:
+	group := evolveReferenceGrp
+	urgent := host != ""
+	if urgent {
+		group = e.provider.GroupForSNI(host)
+		if !slices.Contains(e.groups, group) {
+			return fmt.Errorf("узел %s вне ротации Discord", host)
+		}
+		e.probeGroup = group
+		defer func() { e.probeGroup = "" }()
+		target = e.urgentTarget(ctx, host)
+	} else {
 		target, err = e.target(ctx)
 	}
 	if err != nil {
 		return err
-	}
-	urgent := e.probeGroup != ""
-	group := evolveReferenceGrp
-	if urgent {
-		group = e.probeGroup
-		e.minBytes = 0
-		defer func() { e.probeGroup = "" }()
 	}
 	host = target.Hostname()
 
@@ -702,6 +699,29 @@ func (e *discordEvolver) probesPaused() bool {
 		(e.watchProbe != nil && networkFingerprint() != e.fingerprint)
 }
 
+func (e *discordEvolver) urgentTarget(ctx context.Context, host string) *url.URL {
+	e.minBytes = 0
+	switch host {
+	case "discord.com":
+		target, _ := url.Parse(evolveFallbackURL)
+		return target
+	case "updates.discord.com":
+		target, _ := url.Parse(discordUpdateManifestURL)
+		return target
+	}
+	if strings.HasPrefix(host, "dl.") || strings.Contains(host, ".dl") {
+		if manifest, err := e.manifest(ctx); err == nil {
+			if raw, err := discordUpdateURL(manifest); err == nil {
+				if target, err := url.Parse(raw); err == nil && target.Hostname() == host {
+					e.minBytes = discordUpdateMinBytes
+					return target
+				}
+			}
+		}
+	}
+	return &url.URL{Scheme: "https", Host: host, Path: "/"}
+}
+
 func (e *discordEvolver) download(ctx context.Context, target *url.URL, id core.StrategyID) (outcome core.Outcome) {
 	probe := liveProbe{stage: "tcp", watch: e.watchProbe}
 	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -717,12 +737,16 @@ func (e *discordEvolver) download(ctx context.Context, target *url.URL, id core.
 			outcome = core.OutcomeInconclusive
 		}
 	}()
-	if e.probeGroup == "discord_web" && target.String() == evolveFallbackURL {
+	if e.probeGroup != "" && target.String() == evolveFallbackURL {
 		_, ok := discordDownloadCheck(ctx, dial)
 		outcome, _ = liveProbeOutcome(ctx, "transfer", nil, true, ok)
 		return outcome
 	}
-	requestCtx, cancel := context.WithTimeout(ctx, evolveTrialTimeout)
+	timeout := evolveTrialTimeout
+	if target.String() == discordUpdateManifestURL || (e.probeGroup != "" && e.minBytes > 0) {
+		timeout = 7 * time.Second
+	}
+	requestCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if target.Hostname() == discordGatewayHost {
 		err := discordGatewayExchange(requestCtx, dial)
@@ -731,12 +755,18 @@ func (e *discordEvolver) download(ctx context.Context, target *url.URL, id core.
 	}
 	transport := &http.Transport{DisableKeepAlives: true, ForceAttemptHTTP2: true, DisableCompression: true, DialContext: dial}
 	defer transport.CloseIdleConnections()
-	req, err := http.NewRequestWithContext(probe.trace(requestCtx), http.MethodGet, target.String(), nil)
+	method := http.MethodGet
+	if e.probeGroup != "" && target.Path == "/" {
+		method = http.MethodHead
+	}
+	req, err := http.NewRequestWithContext(probe.trace(requestCtx), method, target.String(), nil)
 	if err != nil {
 		return core.OutcomeInconclusive
 	}
 	req.Header.Set("Accept-Encoding", "identity")
-	req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", evolveTrialBytes-1))
+	if method == http.MethodGet && target.String() != discordUpdateManifestURL {
+		req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", evolveTrialBytes-1))
+	}
 	resp, err := (&http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
 	if err != nil {
 		probe.mu.Lock()
@@ -746,11 +776,23 @@ func (e *discordEvolver) download(ctx context.Context, target *url.URL, id core.
 		return outcome
 	}
 	defer resp.Body.Close()
+	if method == http.MethodHead {
+		outcome, _ = liveProbeOutcome(ctx, "transfer", nil, true, resp.StatusCode < http.StatusInternalServerError)
+		return outcome
+	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnavailableForLegalReasons {
 			return core.OutcomeFail
 		}
 		return core.OutcomeInconclusive
+	}
+	if target.String() == discordUpdateManifestURL {
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if err == nil {
+			_, err = discordUpdateURL(body)
+		}
+		outcome, _ = liveProbeOutcome(ctx, "transfer", err, true, err == nil)
+		return outcome
 	}
 	n, err := io.Copy(io.Discard, io.LimitReader(resp.Body, evolveTrialBytes))
 	ok := n >= e.minBytes
