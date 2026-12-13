@@ -42,8 +42,12 @@ func TestParseWindowsProxyServer(t *testing.T) {
 }
 
 func TestDiscordWatchServerForeignProxyAndFallback(t *testing.T) {
-	const target = "gateway.discord.gg:443"
-	var reject, silent atomic.Bool
+	const (
+		target     = "gateway.discord.gg:443"
+		noReply    = 50 * time.Millisecond
+		clientData = "client data"
+	)
+	var reject, delayed atomic.Bool
 	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodConnect || r.Host != target {
 			t.Errorf("foreign proxy request = %s %s", r.Method, r.Host)
@@ -61,9 +65,15 @@ func TestDiscordWatchServerForeignProxyAndFallback(t *testing.T) {
 		}
 		defer conn.Close()
 		_, _ = rw.WriteString("HTTP/1.1 200 OK\r\n\r\n")
-		if !silent.Load() {
-			_, _ = rw.WriteString("foreign")
+		if delayed.Load() {
+			_ = rw.Flush()
+			if _, err := io.ReadFull(rw, make([]byte, len(clientData))); err != nil {
+				t.Errorf("foreign proxy did not receive client data: %v", err)
+				return
+			}
+			time.Sleep(4 * noReply)
 		}
+		_, _ = rw.WriteString("foreign")
 		_ = rw.Flush()
 		_, _ = io.Copy(io.Discard, rw)
 	}))
@@ -91,7 +101,7 @@ func TestDiscordWatchServerForeignProxyAndFallback(t *testing.T) {
 	state.update(initial)
 	server := newDiscordWatchServer(&state, picker, fallback, split, logger)
 	server.StatsFile = ""
-	server.NoReply = 50 * time.Millisecond
+	server.NoReply = noReply
 	splitCalls := atomic.Int32{}
 	server.SplitHello = func(string) bool { splitCalls.Add(1); return false }
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -103,7 +113,7 @@ func TestDiscordWatchServerForeignProxyAndFallback(t *testing.T) {
 	go func() { defer close(done); _ = server.Serve(ctx, ln) }()
 	defer func() { cancel(); <-done }()
 
-	request := func(want string) {
+	request := func(want string, sendData bool) {
 		t.Helper()
 		conn, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second)
 		if err != nil {
@@ -117,12 +127,10 @@ func TestDiscordWatchServerForeignProxyAndFallback(t *testing.T) {
 		if err != nil || resp.StatusCode != http.StatusOK {
 			t.Fatalf("Discord CONNECT = %v, %v", resp, err)
 		}
-		if want == "" {
-			_, _ = io.WriteString(conn, "client data")
-			if _, err := r.ReadByte(); err != io.EOF {
-				t.Fatalf("silent foreign CONNECT did not close: %v", err)
+		if sendData {
+			if _, err := io.WriteString(conn, clientData); err != nil {
+				t.Fatal(err)
 			}
-			return
 		}
 		data := make([]byte, len(want))
 		if _, err := io.ReadFull(r, data); err != nil || string(data) != want {
@@ -130,9 +138,9 @@ func TestDiscordWatchServerForeignProxyAndFallback(t *testing.T) {
 		}
 	}
 
-	request("foreign")
-	silent.Store(true)
-	request("")
+	request("foreign", false)
+	delayed.Store(true)
+	request("foreign", true)
 	split.mu.Lock()
 	stalls := len(split.hosts)
 	split.mu.Unlock()
@@ -140,7 +148,7 @@ func TestDiscordWatchServerForeignProxyAndFallback(t *testing.T) {
 		t.Fatal("foreign proxy connection used the direct path or its hooks")
 	}
 	reject.Store(true)
-	request("direct!")
+	request("direct!", false)
 	updated := make(chan struct{}, 1)
 	go watchProxyVPN(ctx, initial, func() proxyVPN { return proxyVPN{} }, time.Millisecond, func(v proxyVPN) {
 		state.update(v)
@@ -152,8 +160,8 @@ func TestDiscordWatchServerForeignProxyAndFallback(t *testing.T) {
 		t.Fatal("proxy disable was not observed")
 	}
 	reject.Store(false)
-	silent.Store(false)
-	request("direct!")
+	delayed.Store(false)
+	request("direct!", false)
 	if got := direct.Load(); got != 2 {
 		t.Fatalf("direct calls = %d; want 2", got)
 	}

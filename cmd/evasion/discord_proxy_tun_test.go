@@ -15,8 +15,8 @@ func TestDiscordDirectProxyResetsRouteHealth(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	route := netbind.Route{Tunnel: true}
 	server := newDiscordDirectServer(route, logger)
-	if server.NoReply != discordNoReply {
-		t.Fatalf("TUN NoReply = %v; want %v", server.NoReply, discordNoReply)
+	if server.NoReply != 0 {
+		t.Fatalf("TUN NoReply = %v; want 0", server.NoReply)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

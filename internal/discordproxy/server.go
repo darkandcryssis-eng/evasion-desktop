@@ -47,7 +47,7 @@ type Server struct {
 	// SplitHello, если задан и вернул true для узла Discord, отправляет его
 	// ClientHello двумя записями TLS с границей внутри имени узла.
 	SplitHello func(host string) bool
-	// SkipHooks disables SplitHello and OnStall for an upstream connection.
+	// SkipHooks disables SplitHello and NoReply monitoring for an upstream connection.
 	SkipHooks func(net.Conn) bool
 	// PAC, если задан, отдаётся по GET /proxy.pac: сценарий автонастройки
 	// прокси, по которому браузер приводит сюда выбранные сайты.
@@ -430,9 +430,9 @@ func (s *Server) handle(ctx context.Context, client net.Conn) {
 	var partial atomic.Bool  // ответ узла остановился посреди записи TLS
 	records := &tlsRecords{done: &finished, down: &down, flight: &flight, up: &up, asked: &asked}
 	skipHooks := s.SkipHooks != nil && s.SkipHooks(upstream)
-	if s.NoReply > 0 {
+	if s.NoReply > 0 && !skipHooks {
 		drop := func() {
-			if !skipHooks && s.OnStall != nil {
+			if s.OnStall != nil {
 				s.OnStall(host)
 			}
 			_ = upstream.Close()

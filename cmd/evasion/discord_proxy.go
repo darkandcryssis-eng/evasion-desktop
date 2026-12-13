@@ -79,7 +79,6 @@ func newDiscordDirectServer(route netbind.Route, logger *slog.Logger) *discordpr
 		// проверка прямого пути их не покрывает, а на прямом пути провайдер
 		// душит их после рукопожатия — клиент виснет на аутентификации.
 		Reroute:   func(host string) bool { return isDiscordVoiceHost(host) || !discordDirectProven.Load() },
-		NoReply:   discordNoReply,
 		Logger:    logger,
 		StatsFile: discordProxyStatsPath,
 	}
