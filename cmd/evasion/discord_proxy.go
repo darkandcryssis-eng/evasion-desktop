@@ -77,7 +77,31 @@ type discordTunnelDials struct {
 }
 
 func newDiscordTunnelDials(route netbind.Route, bind func(uint32) netbind.DialContextFunc) discordTunnelDials {
-	return discordTunnelDials{vpn: bind(route.Default.Index), direct: bind(route.Physical.Index)}
+	unbound := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	dials := discordTunnelDials{vpn: unbound, direct: bind(route.Physical.Index)}
+	if route.Default.Index != 0 {
+		dials.vpn = discordVPNDial(bind(route.Default.Index), unbound)
+	}
+	return dials
+}
+
+func discordVPNDial(boundIPv4, unbound netbind.DialContextFunc) netbind.DialContextFunc {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		if network == "tcp6" {
+			return unbound(ctx, network, address)
+		}
+		conn, err := boundIPv4(ctx, network, address)
+		if err == nil || network != "tcp" || ctx.Err() != nil {
+			return conn, err
+		}
+		// A destination without an IPv4 address can still use the system's IPv6 route.
+		var addrErr *net.AddrError
+		var dnsErr *net.DNSError
+		if errors.As(err, &addrErr) || (errors.As(err, &dnsErr) && dnsErr.IsNotFound) {
+			return unbound(ctx, "tcp6", address)
+		}
+		return nil, err
+	}
 }
 
 func newDiscordDirectServer(dials discordTunnelDials, logger *slog.Logger) *discordproxy.Server {

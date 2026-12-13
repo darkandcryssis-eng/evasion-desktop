@@ -98,6 +98,41 @@ func TestDiscordTUNServerUsesDetectedAdapterIndexes(t *testing.T) {
 	}
 }
 
+func TestDiscordTUNServerDialsIPv6OnlyDestination(t *testing.T) {
+	listener, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback unavailable: %v", err)
+	}
+	defer listener.Close()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	server := newDiscordDirectServer(newDiscordTunnelDials(netbind.Route{
+		Tunnel: true, Default: netbind.Adapter{Index: 42},
+	}, netbind.Dialer), logger)
+	conn, err := server.Passthrough(t.Context(), "tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+}
+
+func TestDiscordVPNDialRetriesAAAAOnlyHostname(t *testing.T) {
+	const target = "ipv6-only.example:443"
+	bound := func(context.Context, string, string) (net.Conn, error) {
+		return nil, &net.OpError{Op: "dial", Net: "tcp4", Err: &net.DNSError{IsNotFound: true}}
+	}
+	var triedIPv6 bool
+	unbound := func(_ context.Context, network, address string) (net.Conn, error) {
+		if network != "tcp6" || address != target {
+			t.Fatalf("fallback dial = %s %s; want tcp6 %s", network, address, target)
+		}
+		triedIPv6 = true
+		return nil, nil
+	}
+	if _, err := discordVPNDial(bound, unbound)(t.Context(), "tcp", target); err != nil || !triedIPv6 {
+		t.Fatalf("IPv6 fallback tried=%v, error=%v", triedIPv6, err)
+	}
+}
+
 func TestDiscordDirectProxyResetsRouteHealth(t *testing.T) {
 	defer discordDirectProven.Store(false)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
