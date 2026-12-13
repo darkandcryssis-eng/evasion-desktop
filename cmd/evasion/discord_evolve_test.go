@@ -209,11 +209,11 @@ func TestEvolverRunsOnPhysicalAdapterWithTUN(t *testing.T) {
 		return discordEvolverRouteCurrent(route, func() (netbind.Route, error) { return current, nil })
 	}
 	current.Physical.Index++
-	if err := e.cycle(ctx); err == nil || dials.Load() != 0 {
+	if err := e.cycleForHost(ctx, ""); err == nil || dials.Load() != 0 {
 		t.Fatalf("cycle on changed route: dials=%d err=%v", dials.Load(), err)
 	}
 	current = route
-	if err := e.cycle(ctx); !errors.Is(err, context.Canceled) || dials.Load() != 1 {
+	if err := e.cycleForHost(ctx, ""); !errors.Is(err, context.Canceled) || dials.Load() != 1 {
 		t.Fatalf("cycle on current TUN route: dials=%d err=%v", dials.Load(), err)
 	}
 	route.Physical = netbind.Adapter{}
@@ -250,5 +250,55 @@ func TestEvolverFallsBackToSiteWhenManifestIsFrozen(t *testing.T) {
 	}
 	if want := 1 + len(provider.Strategies(evolveUpdatesGrp)); dials != want {
 		t.Fatalf("манифест запрошен %d раз, ждали %d (без приёма и на каждой стратегии)", dials, want)
+	}
+}
+
+func TestDiscordStartupHealthWakesEvolverForStalledHost(t *testing.T) {
+	for _, want := range []string{discordGatewayHost, "discord.com"} {
+		t.Run(want, func(t *testing.T) {
+			cfg, err := loadConfig(filepath.Join("..", "..", "examples", "config.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			provider, err := proxy.NewMultiGroupProvider([]proxy.GroupRule{
+				{Name: evolveReferenceGrp, Matcher: suffixMatcher("cdn.test"), Strategies: cfg.StrategiesRotation[evolveReferenceGrp]},
+				{Name: "discord_gateway", Matcher: suffixMatcher(discordGatewayHost), Strategies: cfg.StrategiesRotation["discord_gateway"]},
+				{Name: "discord_web", Matcher: suffixMatcher("discord.com"), Strategies: cfg.StrategiesRotation["discord_web"]},
+			}, nil, suffixMatcher("none.test"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			wake, dialed := make(chan string, 1), make(chan string, 1)
+			e := newDiscordEvolver(provider, func(_ context.Context, _, address string) (net.Conn, error) {
+				dialed <- address
+				cancel()
+				return nil, context.Canceled
+			}, slog.New(slog.DiscardHandler))
+			e.wake = wake
+			health := discordTunnelHealth{startupFailure: func(host string) { wake <- host }}
+			health.check(ctx, nil, nil,
+				func(context.Context, netbind.DialContextFunc) error {
+					if want == discordGatewayHost {
+						return errors.New("stalled gateway")
+					}
+					return nil
+				},
+				func(context.Context, netbind.DialContextFunc) (string, bool) { return "stalled app", false },
+				func(context.Context, netbind.DialContextFunc) (string, string, bool) {
+					t.Fatal("startup health continued past the failed probe")
+					return "", "", false
+				})
+			e.run(ctx)
+			select {
+			case got := <-dialed:
+				if got != net.JoinHostPort(want, "443") {
+					t.Fatalf("first urgent probe dialed %q, want %q", got, want)
+				}
+			default:
+				t.Fatal("selection did not wake before the background delay")
+			}
+		})
 	}
 }

@@ -37,7 +37,7 @@ type discordDirectProxy struct {
 	once   sync.Once
 }
 
-func startDiscordDirectProxy(parent context.Context, route netbind.Route, listen string, logger *slog.Logger) (*discordDirectProxy, error) {
+func startDiscordDirectProxy(parent context.Context, route netbind.Route, listen string, logger *slog.Logger, startupFailure func(string)) (*discordDirectProxy, error) {
 	ln, err := net.Listen("tcp4", listen)
 	if err != nil {
 		return nil, fmt.Errorf("не удалось открыть локальный прокси Discord: %w", err)
@@ -51,7 +51,7 @@ func startDiscordDirectProxy(parent context.Context, route netbind.Route, listen
 	go func() {
 		defer close(healthDone)
 		if route.Tunnel {
-			watchDiscordTunnelHealth(ctx, dials, logger)
+			watchDiscordTunnelHealth(ctx, dials, logger, startupFailure)
 		}
 	}()
 	voice := newVoiceRouter(route.Physical, logger)
@@ -322,9 +322,10 @@ func startDiscordSelfCheck(ctx context.Context, route netbind.Route, logger *slo
 }
 
 type discordTunnelHealth struct {
-	vpn          discordVPNFallbackGate
-	directFails  int
-	directPasses int
+	startupFailure func(string)
+	vpn            discordVPNFallbackGate
+	directFails    int
+	directPasses   int
 }
 
 func (h *discordTunnelHealth) check(ctx context.Context, direct, viaVPN netbind.DialContextFunc,
@@ -332,20 +333,26 @@ func (h *discordTunnelHealth) check(ctx context.Context, direct, viaVPN netbind.
 	download func(context.Context, netbind.DialContextFunc) (string, bool),
 	update func(context.Context, netbind.DialContextFunc) (string, string, bool),
 ) (useVPN bool, directErr, vpnErr error) {
-	probe := func(dial netbind.DialContextFunc) error {
+	probe := func(dial netbind.DialContextFunc) (string, error) {
 		if err := gateway(ctx, dial); err != nil {
-			return fmt.Errorf("обмен с gateway: %w", err)
+			return discordGatewayHost, fmt.Errorf("обмен с gateway: %w", err)
 		}
 		if result, ok := download(ctx, dial); !ok {
-			return fmt.Errorf("загрузка: %s", result)
+			return "discord.com", fmt.Errorf("загрузка: %s", result)
 		}
 		if result, host, ok := update(ctx, dial); !ok {
-			return fmt.Errorf("обновление (%s): %s", host, result)
+			return host, fmt.Errorf("обновление (%s): %s", host, result)
 		}
-		return nil
+		return "", nil
 	}
 	onVPN := h.vpn.passes >= 2
-	directErr = probe(direct)
+	host, directErr := probe(direct)
+	if h.startupFailure != nil {
+		if directErr != nil && ctx.Err() == nil {
+			h.startupFailure(host)
+		}
+		h.startupFailure = nil
+	}
 	if directErr == nil {
 		h.directFails = 0
 		if onVPN {
@@ -366,13 +373,13 @@ func (h *discordTunnelHealth) check(ctx context.Context, direct, viaVPN netbind.
 	if ctx.Err() != nil {
 		return false, directErr, nil
 	}
-	vpnErr = probe(viaVPN)
+	_, vpnErr = probe(viaVPN)
 	useVPN, _ = h.vpn.observe(vpnErr == nil)
 	return useVPN, directErr, vpnErr
 }
 
-func watchDiscordTunnelHealth(ctx context.Context, dials discordTunnelDials, logger *slog.Logger) {
-	var health discordTunnelHealth
+func watchDiscordTunnelHealth(ctx context.Context, dials discordTunnelDials, logger *slog.Logger, startupFailure func(string)) {
+	health := discordTunnelHealth{startupFailure: startupFailure}
 	bothDown := false
 	direct, vpn := selfProbeDial(dials.direct), selfProbeDial(dials.vpn)
 	for ctx.Err() == nil {

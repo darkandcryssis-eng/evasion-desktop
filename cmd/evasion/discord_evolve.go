@@ -77,6 +77,8 @@ type discordEvolver struct {
 	watchProbe   probeWatcher
 	allowlist    func() bool
 	routeCurrent func() bool
+	wake         <-chan string
+	probeGroup   string
 	networkMu    sync.Mutex
 	fingerprint  string
 }
@@ -242,32 +244,80 @@ func (e *discordEvolver) save() {
 }
 
 func (e *discordEvolver) run(ctx context.Context) {
-	if !sleepContext(ctx, evolveStartDelay) {
+	host, ok := e.wait(ctx, evolveStartDelay)
+	if !ok {
 		return
 	}
 	for {
 		e.networkMu.Lock()
 		fingerprint := e.fingerprint
 		pause := mobileAllowlistInterval
+		retryHost := ""
 		if networkFingerprint() != fingerprint {
 			pause = rotationSaveInterval
 		} else if e.allowlist == nil || !e.allowlist() {
 			pause = evolvePause
-			if err := e.cycle(ctx); err != nil && ctx.Err() == nil {
+			next, err := e.runCycle(ctx, host)
+			if next != "" {
+				e.networkMu.Unlock()
+				host = next
+				continue
+			}
+			if err != nil && ctx.Err() == nil {
 				e.log.Info("отбор стратегий Discord: круг пропущен", "причина", err.Error())
 				pause = evolveRetryPause
+				retryHost = host
 			}
 		}
 		e.networkMu.Unlock()
 		waitUntil := time.Now().Add(pause)
+		host = retryHost
 		for time.Now().Before(waitUntil) {
-			if !sleepContext(ctx, min(time.Until(waitUntil), mobileAllowlistInterval)) {
+			var next string
+			next, ok = e.wait(ctx, min(time.Until(waitUntil), mobileAllowlistInterval))
+			if !ok {
 				return
 			}
+			if next != "" {
+				host = next
+				break
+			}
 			if networkFingerprint() != fingerprint {
+				host = ""
 				break
 			}
 		}
+	}
+}
+
+func (e *discordEvolver) runCycle(ctx context.Context, host string) (string, error) {
+	if host != "" || e.wake == nil {
+		return "", e.cycleForHost(ctx, host)
+	}
+	cycleCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- e.cycleForHost(cycleCtx, "") }()
+	select {
+	case next := <-e.wake:
+		cancel()
+		<-done
+		return next, nil
+	case err := <-done:
+		return "", err
+	}
+}
+
+func (e *discordEvolver) wait(ctx context.Context, delay time.Duration) (string, bool) {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return "", false
+	case host := <-e.wake:
+		return host, ctx.Err() == nil
+	case <-timer.C:
+		return "", ctx.Err() == nil
 	}
 }
 
@@ -297,32 +347,66 @@ func (r evolveResult) better(other evolveResult) bool {
 	return r.spent < other.spent
 }
 
-func (e *discordEvolver) cycle(ctx context.Context) error {
+func (e *discordEvolver) cycleForHost(ctx context.Context, host string) error {
 	if e.dial == nil || (e.routeCurrent != nil && !e.routeCurrent()) {
 		return errors.New("маршрут проверки не определён или сменился")
 	}
-	target, err := e.target(ctx)
+	var target *url.URL
+	var err error
+	switch host {
+	case discordGatewayHost:
+		e.probeGroup = "discord_gateway"
+		target = &url.URL{Scheme: "https", Host: host}
+	case "discord.com":
+		e.probeGroup = "discord_web"
+		target, err = url.Parse(evolveFallbackURL)
+	default:
+		target, err = e.target(ctx)
+	}
 	if err != nil {
 		return err
 	}
-	host := target.Hostname()
+	urgent := e.probeGroup != ""
+	group := evolveReferenceGrp
+	if urgent {
+		group = e.probeGroup
+		e.minBytes = 0
+		defer func() { e.probeGroup = "" }()
+	}
+	host = target.Hostname()
 
-	// Контроль: загрузка без приёма. Если она проходит, фильтр сейчас узлу не
-	// мешает, и прошедший потомок ничего не доказал бы.
-	parents := e.provider.Strategies(evolveReferenceGrp)
+	parents := e.provider.Strategies(group)
 	if len(parents) == 0 {
-		return fmt.Errorf("в группе %s нет стратегий", evolveReferenceGrp)
+		return fmt.Errorf("в группе %s нет стратегий", group)
 	}
-	control := e.measureScored(ctx, target, plainStrategy(parents[0].Strategy), evolveControlTrials, false, false)
-	if ctx.Err() != nil {
-		return ctx.Err()
+	// Контроль без приёма нужен перед выводом потомков. При срочном
+	// отборе сначала проверяем готовые стратегии, начиная с действующей.
+	measureControl := func() (evolveResult, error) {
+		control := e.measureScored(ctx, target, plainStrategy(parents[0].Strategy), evolveControlTrials, false, false)
+		if ctx.Err() != nil {
+			return control, ctx.Err()
+		}
+		if control.inconclusive {
+			return control, errors.New("контрольная загрузка не дала результата")
+		}
+		return control, nil
 	}
-	if control.inconclusive {
-		return errors.New("контрольная загрузка не дала результата")
+	var control evolveResult
+	if urgent {
+		e.log.Info("отбор стратегий Discord: срочная проверка", "узел", host, "группа", group)
+		active := e.provider.ActiveStrategies()[group]
+		for i, sel := range parents {
+			if sel.ID == active {
+				parents[0], parents[i] = parents[i], parents[0]
+				break
+			}
+		}
+	} else {
+		control, err = measureControl()
+		if err != nil {
+			return err
+		}
 	}
-	// Одиночный срыв бывает и на чистой линии; фильтр считается действующим,
-	// когда без приёма срывается большинство загрузок.
-	filtered := control.passed*2 < control.trials
 
 	// Круг 1: счёт каждой стратегии ротации по живым загрузкам.
 	var results, inconclusive []evolveResult
@@ -330,12 +414,17 @@ func (e *discordEvolver) cycle(ctx context.Context) error {
 		if e.probesPaused() {
 			return errors.New("сеть сменилась или включён режим белых списков")
 		}
-		result := e.measure(ctx, target, sel.Strategy, evolveTrials, false)
+		result := e.measure(ctx, target, sel.Strategy, evolveTrials, urgent)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if !result.inconclusive {
 			results = append(results, result)
+			if urgent && result.passed == evolveTrials {
+				e.promote(results[len(results)-1:])
+				e.save()
+				return nil
+			}
 		} else {
 			inconclusive = append(inconclusive, result)
 		}
@@ -344,6 +433,15 @@ func (e *discordEvolver) cycle(ctx context.Context) error {
 	if len(results) == 0 {
 		return errors.New("проверки стратегий не дали результата")
 	}
+	if urgent {
+		control, err = measureControl()
+		if err != nil {
+			return err
+		}
+	}
+	// Одиночный срыв бывает и на чистой линии; фильтр считается действующим,
+	// когда без приёма срывается большинство загрузок.
+	filtered := control.passed*2 < control.trials
 	e.log.Info("отбор стратегий Discord: счёт по загрузкам", "узел", host,
 		"без_приёма", fmt.Sprintf("%d/%d", control.passed, control.trials), "итог", describeResults(results))
 	if !filtered {
@@ -415,6 +513,9 @@ func (e *discordEvolver) cycle(ctx context.Context) error {
 		results = append(results, result)
 		e.log.Info("отбор стратегий Discord: потомок принят в ротацию",
 			"strategy", id, "загрузок", result.passed, "среднее_мс", result.spent.Milliseconds()/int64(result.trials))
+		if urgent {
+			break
+		}
 	}
 	sort.SliceStable(results, func(i, j int) bool { return results[i].better(results[j]) })
 	e.promote(append(results, inconclusive...))
@@ -483,9 +584,16 @@ func (e *discordEvolver) breed(best, second *strategy.Strategy, i int) (*strateg
 }
 
 func (e *discordEvolver) record(id core.StrategyID, ok bool) {
-	for _, group := range e.groups {
+	for _, group := range e.probeGroups() {
 		e.provider.Record(group, id, ok)
 	}
+}
+
+func (e *discordEvolver) probeGroups() []string {
+	if e.probeGroup != "" {
+		return []string{e.probeGroup}
+	}
+	return e.groups
 }
 
 // promote ставит лучшую по загрузкам стратегию действующей там, где нынешняя
@@ -501,7 +609,7 @@ func (e *discordEvolver) promote(results []evolveResult) {
 		byID[r.sel.ID] = r
 	}
 	active := e.provider.ActiveStrategies()
-	for _, group := range e.groups {
+	for _, group := range e.probeGroups() {
 		current, measured := byID[active[group]]
 		if measured && (current.inconclusive || current.passed == current.trials) {
 			continue
@@ -595,14 +703,13 @@ func (e *discordEvolver) probesPaused() bool {
 
 func (e *discordEvolver) download(ctx context.Context, target *url.URL, id core.StrategyID) (outcome core.Outcome) {
 	probe := liveProbe{stage: "tcp", watch: e.watchProbe}
-	transport := &http.Transport{DisableKeepAlives: true, ForceAttemptHTTP2: true, DisableCompression: true, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
 		conn, err := e.dial(ctx, network, address)
 		if err == nil {
 			probe.connected(conn)
 		}
 		return conn, err
-	}}
-	defer transport.CloseIdleConnections()
+	}
 	defer func() {
 		_, applied := probe.finish()
 		if ctx.Err() != nil || applied == "" || applied != id {
@@ -611,6 +718,13 @@ func (e *discordEvolver) download(ctx context.Context, target *url.URL, id core.
 	}()
 	requestCtx, cancel := context.WithTimeout(ctx, evolveTrialTimeout)
 	defer cancel()
+	if target.Hostname() == discordGatewayHost {
+		err := discordGatewayExchange(requestCtx, dial)
+		outcome, _ = liveProbeOutcome(ctx, "transfer", err, true, err == nil)
+		return outcome
+	}
+	transport := &http.Transport{DisableKeepAlives: true, ForceAttemptHTTP2: true, DisableCompression: true, DialContext: dial}
+	defer transport.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(probe.trace(requestCtx), http.MethodGet, target.String(), nil)
 	if err != nil {
 		return core.OutcomeInconclusive

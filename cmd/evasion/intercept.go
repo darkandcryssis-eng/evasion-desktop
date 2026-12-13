@@ -343,6 +343,16 @@ func runIntercept(opts interceptOptions) error {
 	discordListen := ""
 	discordForce := false
 	route := detectBypassRoute(logger)
+	var discordWake chan string
+	if route.Tunnel && !opts.discordOff {
+		discordWake = make(chan string, 4)
+	}
+	wakeDiscord := func(host string) {
+		select {
+		case discordWake <- host:
+		default:
+		}
+	}
 	var foreignProxy discordForeignProxy
 	if !route.Tunnel && runtime.GOOS == "windows" {
 		initial := currentProxyVPN()
@@ -365,7 +375,7 @@ func runIntercept(opts interceptOptions) error {
 		startDiscordSelfCheck(ctx, route, logger)
 	}
 	if !opts.discordOff && route.Tunnel && discordListen == "" {
-		dp, err := startDiscordDirectProxy(ctx, route, defaultDiscordTunnelListen, logger)
+		dp, err := startDiscordDirectProxy(ctx, route, defaultDiscordTunnelListen, logger, wakeDiscord)
 		if err != nil {
 			logger.Error("прямой маршрут Discord мимо VPN недоступен", "err", err)
 		} else {
@@ -466,8 +476,11 @@ func runIntercept(opts interceptOptions) error {
 	var rotationProvider *proxy.MultiGroupProvider
 	if multi, ok := provider.(proxy.MultiGroupProvider); ok && !cfg.Observe {
 		rotationProvider = &multi
-		rotationProvider.SetOnExhausted(func(group string) {
+		rotationProvider.SetOnExhausted(func(group, sni string) {
 			logger.Warn("все стратегии группы сорвались", "группа", group)
+			if strings.HasPrefix(group, "discord_") {
+				wakeDiscord(sni)
+			}
 		})
 		rotationProvider.SetOnAdvance(func(group, sni string, from, to core.StrategyID) {
 			logger.Info("ротация: смена стратегии после срыва", "группа", group, "sni", sni, "было", from, "стало", to)
@@ -664,6 +677,7 @@ func runIntercept(opts interceptOptions) error {
 		if evolver != nil {
 			evolver.watchProbe = engine.WatchProbe
 			evolver.allowlist = allowlist.active
+			evolver.wake = discordWake
 			evolver.routeCurrent = func() bool { return discordEvolverRouteCurrent(route, netbind.Detect) }
 		}
 		stopRotationPersistence := startRotationPersistence(*rotationProvider, logger, evolver)

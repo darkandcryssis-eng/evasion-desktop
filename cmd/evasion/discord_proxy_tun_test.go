@@ -186,7 +186,7 @@ func TestDiscordDirectProxyResetsRouteHealth(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	discordVPNFallback.Store(true)
-	p, err := startDiscordDirectProxy(ctx, route, "127.0.0.1:0", logger)
+	p, err := startDiscordDirectProxy(ctx, route, "127.0.0.1:0", logger, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +207,7 @@ func TestDiscordDirectProxyResetsRouteHealth(t *testing.T) {
 	}
 	defer busy.Close()
 	discordVPNFallback.Store(true)
-	if p, err := startDiscordDirectProxy(ctx, route, busy.Addr().String(), logger); err == nil {
+	if p, err := startDiscordDirectProxy(ctx, route, busy.Addr().String(), logger, nil); err == nil {
 		p.Close()
 		t.Fatal("TUN proxy unexpectedly listened on an occupied port")
 	}
@@ -219,7 +219,7 @@ func TestDiscordDirectProxyResetsRouteHealth(t *testing.T) {
 func TestDiscordDirectProxyClearsHealthOnClose(t *testing.T) {
 	defer discordVPNFallback.Store(false)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	p, err := startDiscordDirectProxy(t.Context(), netbind.Route{}, "127.0.0.1:0", logger)
+	p, err := startDiscordDirectProxy(t.Context(), netbind.Route{}, "127.0.0.1:0", logger, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

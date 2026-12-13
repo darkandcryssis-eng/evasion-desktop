@@ -306,8 +306,13 @@ func TestMultiGroupProviderExhaustionHookAndContinuedAdvancement(t *testing.T) {
 	now := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	p.rotation.now = func() time.Time { return now }
 	var exhausted []string
-	p.SetOnExhausted(func(group string) { exhausted = append(exhausted, group) })
 	meta := ConnMeta{SNI: "x.discord.media"}
+	p.SetOnExhausted(func(group, sni string) {
+		exhausted = append(exhausted, group)
+		if sni != meta.SNI {
+			t.Errorf("exhausted host = %q, want %q", sni, meta.SNI)
+		}
+	})
 	for i := 0; i < 3; i++ {
 		p.ReportFailure(meta.SNI, p.Select(meta).ID)
 	}

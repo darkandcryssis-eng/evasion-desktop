@@ -203,7 +203,7 @@ type rotationState struct {
 	exhausted             map[string]time.Time
 	fallbackBypassEnabled bool
 	fallbackFailures      map[string]fallbackFailureState
-	onExhausted           func(string)
+	onExhausted           func(group, sni string)
 	onAdvance             func(group, sni string, from, to core.StrategyID)
 	suspended             func() bool
 	now                   func() time.Time
@@ -466,7 +466,7 @@ func (p MultiGroupProvider) ReportFailure(sni string, failed core.StrategyID) {
 		advances = append(advances[:0], advances[first:]...)
 		advances = append(advances, now)
 		p.rotation.advances[r.stateKey] = advances
-		var exhaustedHook func(string)
+		var exhaustedHook func(group, sni string)
 		if len(advances) >= len(r.list()) && !now.Before(p.rotation.exhausted[r.stateKey]) {
 			p.rotation.exhausted[r.stateKey] = now.Add(exhaustionPeriod)
 			exhaustedHook = p.rotation.onExhausted
@@ -476,7 +476,7 @@ func (p MultiGroupProvider) ReportFailure(sni string, failed core.StrategyID) {
 			advanceHook(r.name, sni, failed, nextID)
 		}
 		if exhaustedHook != nil {
-			exhaustedHook(r.name)
+			exhaustedHook(r.name, sni)
 		}
 		return
 	}
@@ -601,7 +601,7 @@ func (p MultiGroupProvider) SetOnAdvance(fn func(group, sni string, from, to cor
 
 // SetOnExhausted устанавливает необязательный callback. Он вызывается вне
 // внутренней блокировки после полного цикла подтверждённых отказов.
-func (p MultiGroupProvider) SetOnExhausted(fn func(group string)) {
+func (p MultiGroupProvider) SetOnExhausted(fn func(group, sni string)) {
 	if p.rotation == nil {
 		return
 	}
