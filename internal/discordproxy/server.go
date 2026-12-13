@@ -42,8 +42,6 @@ type Server struct {
 	// подключается заново сразу, а не через свой долгий тайм-аут, и движок
 	// успевает сменить стратегию.
 	NoReply time.Duration
-	// DirectNoReply retries silent IPv4 connections on Dial, not Passthrough.
-	DirectNoReply time.Duration
 	// OnStall вызывается для каждого соединения, оборванного по NoReply.
 	OnStall func(host string)
 	// SplitHello, если задан и вернул true для узла Discord, отправляет его
@@ -370,7 +368,6 @@ func (s *Server) handle(ctx context.Context, client net.Conn) {
 		dial = (&net.Dialer{}).DialContext
 	}
 	own := true
-	rerouted := false
 	target, err := allowedTarget(req.Host)
 	if err != nil {
 		own = false
@@ -386,7 +383,6 @@ func (s *Server) handle(ctx context.Context, client net.Conn) {
 		dial = s.Passthrough
 	} else if host, _, _ := net.SplitHostPort(target); s.Reroute != nil && s.Passthrough != nil && s.Reroute(host) {
 		dial = s.Passthrough
-		rerouted = true
 	}
 	upstream, err := dial(ctx, "tcp", target)
 	_ = client.SetWriteDeadline(time.Now().Add(connectIOTimeout))
@@ -434,14 +430,7 @@ func (s *Server) handle(ctx context.Context, client net.Conn) {
 	var partial atomic.Bool  // ответ узла остановился посреди записи TLS
 	records := &tlsRecords{done: &finished, down: &down, flight: &flight, up: &up, asked: &asked}
 	skipHooks := s.SkipHooks != nil && s.SkipHooks(upstream)
-	timeout := s.NoReply
-	silentOnly := false
-	if timeout == 0 && s.DirectNoReply > 0 && own && !rerouted {
-		if addr, ok := upstream.RemoteAddr().(*net.TCPAddr); ok && addr.IP.To4() != nil {
-			timeout, silentOnly = s.DirectNoReply, true
-		}
-	}
-	if timeout > 0 && !skipHooks {
+	if s.NoReply > 0 && !skipHooks {
 		drop := func() {
 			if s.OnStall != nil {
 				s.OnStall(host)
@@ -451,13 +440,11 @@ func (s *Server) handle(ctx context.Context, client net.Conn) {
 		}
 		watchCtx, stopWatch := context.WithCancel(ctx)
 		defer stopWatch()
-		go s.watch(watchCtx, host, timeout, silentOnly, &up, &down, &lastUp, &connDown, &flight, &pending, &asked, &answers, &finished, drop)
+		go s.watch(watchCtx, host, &up, &down, &lastUp, &connDown, &flight, &pending, &asked, &answers, &finished, drop)
 
-		if !silentOnly {
-			cutCtx, stopCut := context.WithCancel(ctx)
-			defer stopCut()
-			go s.watchCut(cutCtx, host, &up, &down, &connDown, &partial, drop)
-		}
+		cutCtx, stopCut := context.WithCancel(ctx)
+		defer stopCut()
+		go s.watchCut(cutCtx, host, &up, &down, &connDown, &partial, drop)
 	}
 
 	done := make(chan struct{})
@@ -672,8 +659,8 @@ const stallChecks = 6
 // Живой узел присылает свою часть рукопожатия разом, а на его завершение
 // сразу отвечает билетами сеанса и настройками HTTP/2, поэтому тишина в любой
 // из этих точек означает обмен, замороженный по дороге.
-func (s *Server) watch(ctx context.Context, host string, timeout time.Duration, silentOnly bool, up, down, lastUp, lastDown, flight, pending, asked, answers *atomic.Int64, finished *atomic.Bool, drop func()) {
-	ticker := time.NewTicker(timeout / 2)
+func (s *Server) watch(ctx context.Context, host string, up, down, lastUp, lastDown, flight, pending, asked, answers *atomic.Int64, finished *atomic.Bool, drop func()) {
+	ticker := time.NewTicker(s.NoReply / 2)
 	defer ticker.Stop()
 	for range stallChecks * 2 {
 		select {
@@ -682,10 +669,7 @@ func (s *Server) watch(ctx context.Context, host string, timeout time.Duration, 
 		case <-ticker.C:
 		}
 		sent, got := up.Load(), down.Load()
-		if silentOnly && got != 0 {
-			return
-		}
-		if sent == 0 || time.Since(time.Unix(0, lastUp.Load())) < timeout {
+		if sent == 0 || time.Since(time.Unix(0, lastUp.Load())) < s.NoReply {
 			continue
 		}
 		reason := ""
@@ -704,14 +688,14 @@ func (s *Server) watch(ctx context.Context, host string, timeout time.Duration, 
 			case pending.Load() >= requestBytes:
 				reason = "узел не отвечает на запрос"
 			case sent-asked.Load() >= quietRequestBytes && got-flight.Load() < quietReplyBytes &&
-				time.Since(time.Unix(0, lastDown.Load())) >= 2*timeout && s.allowQuietDrop(host):
+				time.Since(time.Unix(0, lastDown.Load())) >= 2*s.NoReply && s.allowQuietDrop(host):
 				// Билеты сеанса узел шлёт сам, и они приходят уже после запроса
 				// клиента, поэтому pending обнулён, хотя ответа на запрос нет.
 				reason = "после рукопожатия пришло только служебное начало, ответа на запрос нет"
 			default:
 				continue
 			}
-		case time.Since(time.Unix(0, lastDown.Load())) >= timeout:
+		case time.Since(time.Unix(0, lastDown.Load())) >= s.NoReply:
 			reason = "ответ узла оборвался посреди рукопожатия"
 		default:
 			continue

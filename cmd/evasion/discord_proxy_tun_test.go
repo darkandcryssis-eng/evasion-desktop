@@ -215,9 +215,6 @@ func TestDiscordDirectProxyResetsRouteHealth(t *testing.T) {
 	if server.NoReply != 0 {
 		t.Fatalf("TUN NoReply = %v; want 0", server.NoReply)
 	}
-	if server.DirectNoReply != discordNoReply {
-		t.Fatalf("TUN silent-direct retry = %v; want %v", server.DirectNoReply, discordNoReply)
-	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	discordVPNFallback.Store(true)
