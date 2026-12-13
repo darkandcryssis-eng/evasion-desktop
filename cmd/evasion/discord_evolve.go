@@ -717,6 +717,11 @@ func (e *discordEvolver) download(ctx context.Context, target *url.URL, id core.
 			outcome = core.OutcomeInconclusive
 		}
 	}()
+	if e.probeGroup == "discord_web" && target.String() == evolveFallbackURL {
+		_, ok := discordDownloadCheck(ctx, dial)
+		outcome, _ = liveProbeOutcome(ctx, "transfer", nil, true, ok)
+		return outcome
+	}
 	requestCtx, cancel := context.WithTimeout(ctx, evolveTrialTimeout)
 	defer cancel()
 	if target.Hostname() == discordGatewayHost {

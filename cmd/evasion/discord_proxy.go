@@ -442,7 +442,7 @@ func discordDownloadCheck(ctx context.Context, dial netbind.DialContextFunc) (st
 	transport := &http.Transport{Proxy: nil, DialContext: dial, ForceAttemptHTTP2: true, DisableCompression: true}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport}
-	fetch := func(url string) ([]byte, int64, error) {
+	return discordDownloadApp(func(url string) ([]byte, int64, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
 			return nil, 0, err
@@ -464,7 +464,10 @@ func discordDownloadCheck(ctx context.Context, dial netbind.DialContextFunc) (st
 			err = fmt.Errorf("HTTP %d", resp.StatusCode)
 		}
 		return head, int64(len(head)) + rest, err
-	}
+	})
+}
+
+func discordDownloadApp(fetch func(string) ([]byte, int64, error)) (string, bool) {
 	start := time.Now()
 	page, pageBytes, err := fetch("https://discord.com/app")
 	if err != nil {

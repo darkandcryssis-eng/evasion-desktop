@@ -267,6 +267,26 @@ func TestEvolverFallsBackToSiteWhenManifestIsFrozen(t *testing.T) {
 	}
 }
 
+func TestDiscordAppCheckRejectsStalledScriptAfterSuccessfulPage(t *testing.T) {
+	const asset = "/assets/startup.js"
+	requests := 0
+	_, ok := discordDownloadApp(func(target string) ([]byte, int64, error) {
+		requests++
+		switch target {
+		case evolveFallbackURL:
+			return []byte(asset), int64(len(asset)), nil
+		case "https://discord.com" + asset:
+			return nil, 0, context.DeadlineExceeded
+		default:
+			t.Fatalf("unexpected request %s", target)
+			return nil, 0, nil
+		}
+	})
+	if ok || requests != 2 {
+		t.Fatalf("app asset stall: ok=%v requests=%d", ok, requests)
+	}
+}
+
 func TestDiscordStartupHealthWakesEvolverForStalledHost(t *testing.T) {
 	for _, want := range []string{discordGatewayHost, "discord.com"} {
 		t.Run(want, func(t *testing.T) {
