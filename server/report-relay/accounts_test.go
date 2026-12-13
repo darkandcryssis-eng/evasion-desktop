@@ -249,6 +249,60 @@ func TestOwnerAdminAndReportFilters(t *testing.T) {
 	}
 }
 
+func TestAdminGroupsReportsByInstallServiceAndKind(t *testing.T) {
+	r, err := newRelay(nil, nil, t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.db.Close()
+	r.owner, r.publicURL = 42, "https://reports.example.com"
+	now := r.now().Truncate(time.Minute)
+	session, err := randomToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.admin.sessions = map[string]time.Time{tokenHash(session): now.Add(time.Hour)}
+	headers := map[string]string{"Cookie": adminCookie + "=" + session}
+	const installA = "aaaaaaaaaaaaaaaa"
+	const installB = "bbbbbbbbbbbbbbbb"
+	for i, rep := range []Report{
+		{Kind: "bypass_broken", Install: installA, Version: "2.0.106", Summary: "Не работает дольше 8 мин: Instagram, Threads"},
+		{Kind: "bypass_broken", Install: installA, Version: "2.0.107", Summary: "Состояние у пользователя неизвестно; фоновая проверка не проходит 8 мин: Threads"},
+		{Kind: "bypass_broken", Install: installB, Version: "2.0.107", Summary: "Не работает дольше 8 мин: Threads"},
+		{Kind: "manual", Install: installA, Version: "2.0.107", Summary: "ручной отчёт"},
+	} {
+		if _, err := r.persistReport(t.Context(), &rep, rep.fingerprint(), now.Add(time.Duration(i-4)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := r.routes()
+	page := func(path string) string {
+		w := request(h, http.MethodGet, path, "", headers)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	grouped := page("/admin")
+	for _, want := range []string{"Instagram — 1", "Threads — 2", "Отчётов: 2", "ручной отчёт", "Первый: " + adminTime(now.Add(-4*time.Minute).Unix()), "Последний: " + adminTime(now.Add(-3*time.Minute).Unix())} {
+		if !strings.Contains(grouped, want) {
+			t.Fatalf("missing %q in grouped table: %s", want, grouped)
+		}
+	}
+	if strings.Count(grouped, "Отчётов:") != 4 {
+		t.Fatalf("want four separated groups: %s", grouped)
+	}
+	filtered := page("/admin?service=Threads&version=2.0.107")
+	if strings.Contains(filtered, "Instagram —") || strings.Contains(filtered, "Отчётов: 2") || !strings.Contains(filtered, "Threads — 2") {
+		t.Fatalf("filters did not apply to groups and totals: %s", filtered)
+	}
+	drill := page("/admin?group_service=Threads&kind=bypass_broken&install=" + installA)
+	if !strings.Contains(drill, "/admin/report/1") || !strings.Contains(drill, "/admin/report/2") ||
+		strings.Contains(drill, "/admin/report/3") || strings.Contains(drill, "/admin/report/4") {
+		t.Fatalf("incorrect group membership: %s", drill)
+	}
+}
+
 func TestTelegramBodiesAndQuotas(t *testing.T) {
 	_, tg := newFakeTelegram(t)
 	r, err := newRelay(nil, tg, t.TempDir(), false)

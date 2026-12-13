@@ -33,7 +33,7 @@ func TestForeignProxyStillChecksEvasionPath(t *testing.T) {
 			return ProxyRoute{}, fmt.Errorf("browser: %w", errForeignProxy)
 		}}
 	result := check(context.Background(), Endpoint{ID: InstagramWeb.ID, Host: "127.0.0.1", Path: "/"}, network)
-	if result.Status != "ok" || result.Route != RouteSystemProxy || !strings.Contains(result.Summary, "чужой прокси") || result.Advice != foreignProxyAdvice {
+	if result.Status != "ok" || result.Route != RouteDirect || result.ConfiguredRoute != RouteSystemProxy || !strings.Contains(result.Summary, "чужой прокси") || result.Advice != foreignProxyAdvice {
 		t.Fatalf("result %+v", result)
 	}
 	if len(result.Steps) != 5 || result.Steps[0].Code != "route_foreign_proxy" || result.Steps[0].Status != "ok" || result.Steps[4].Code != "https_ok" {
@@ -42,7 +42,7 @@ func TestForeignProxyStillChecksEvasionPath(t *testing.T) {
 
 	server.Close()
 	result = check(context.Background(), Endpoint{ID: InstagramWeb.ID, Host: "127.0.0.1", Path: "/"}, network)
-	if result.Status != "fail" || result.Route != RouteSystemProxy || strings.Contains(result.Summary, "Через Evasion отвечает") {
+	if result.Status != "fail" || result.Route != RouteDirect || result.ConfiguredRoute != RouteSystemProxy || strings.Contains(result.Summary, "Через Evasion отвечает") {
 		t.Fatalf("failed Evasion path must stay a failure: %+v", result)
 	}
 }

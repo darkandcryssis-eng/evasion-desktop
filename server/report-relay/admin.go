@@ -128,13 +128,16 @@ label{display:grid;gap:.2rem}input,button{padding:.45rem;font:inherit}button{cur
 <p>Уникальные установки Evasion, которые связались с сервером за последние 10 минут, 24 часа или 7 дней. Данные обновляются при открытии страницы.</p>
 </section>{{else}}<p>Статистика активности недоступна.</p>{{end}}
 <form action="/admin">
+{{if .Back}}<input type="hidden" name="group_service" value="{{.GroupService}}">{{end}}
 {{range .Filters}}<label>{{.Label}} <input name="{{.Key}}" value="{{.Value}}" maxlength="100"></label>{{end}}
 <button>Фильтровать</button> <a href="/admin">Сбросить</a>
 </form>
-<div class="table"><table><thead><tr><th>Время UTC</th><th>Тип</th><th>Сервис</th><th>Описание</th><th>Версия</th><th>Провайдер</th><th>Город / страна</th><th>Пользователь</th><th>Установка</th><th>Журнал</th></tr></thead><tbody>
+{{if .Counts}}<section aria-label="Затронутые установки"><p><strong>Установок по сервисам:</strong>{{range .Counts}} {{.Service}} — {{.Installs}};{{end}}</p></section>{{end}}
+{{if .Back}}<p><a href="{{.Back}}">← К группам</a></p>{{end}}
+<div class="table"><table><thead><tr><th>Время UTC</th><th>Тип</th><th>Сервис</th><th>Описание</th><th>Версия</th><th>Провайдер</th><th>Город / страна</th><th>Пользователь</th><th>Установка</th><th>Журнал{{if not .Back}} / отчёты{{end}}</th></tr></thead><tbody>
 {{range .Reports}}<tr><td>{{.Time}}</td><td>{{.Kind}}</td><td>{{.Service}}</td><td>{{.Summary}}</td><td>{{.Version}}</td><td>{{.Provider}}</td><td>{{.City}} {{.Country}}</td>
 <td>{{if .User.ID}}<a href="/admin?user={{.User.ID}}">{{.User.Label}}</a>{{else}}—{{end}}</td><td><a href="/admin?install={{.Install}}"><code>{{.Install}}</code></a></td>
-<td><a href="/admin/report/{{.ID}}">Скачать</a></td></tr>{{else}}<tr><td colspan="10">Нет отчётов</td></tr>{{end}}
+<td><a href="/admin/report/{{.ID}}">Скачать</a>{{if .Drill}}<br><a href="{{.Drill}}">Отчётов: {{.Count}}</a><br>Первый: {{.First}}<br>Последний: {{.Last}}{{end}}</td></tr>{{else}}<tr><td colspan="10">Нет отчётов</td></tr>{{end}}
 </tbody></table></div>
 {{if .Next}}<p><a href="{{.Next}}">Старые отчёты →</a></p>{{end}}
 {{end}}</main></html>`))
@@ -143,18 +146,27 @@ type adminFilter struct{ Key, Label, Value string }
 type adminRow struct {
 	ID                                                                      int64
 	Time, Kind, Service, Summary, Version, Provider, City, Country, Install string
+	Drill, First, Last                                                      string
+	Count                                                                   int
 	User                                                                    struct {
 		ID    int64
 		Label string
 	}
 }
+type adminServiceCount struct {
+	Service  string
+	Installs int
+}
 type adminView struct {
-	Bot, Next  string
-	Confirm    bool
-	Authorized bool
-	Activity   *activityCounts
-	Filters    []adminFilter
-	Reports    []adminRow
+	Bot, Next    string
+	Back         string
+	GroupService string
+	Confirm      bool
+	Authorized   bool
+	Activity     *activityCounts
+	Filters      []adminFilter
+	Reports      []adminRow
+	Counts       []adminServiceCount
 }
 
 func renderAdmin(w http.ResponseWriter, view adminView) {
@@ -244,6 +256,7 @@ func (r *relay) showAdmin(w http.ResponseWriter, req *http.Request) {
 		view.Activity = &activity
 	}
 	p := req.URL.Query()
+	var serviceFilter string
 	where := []string{"received >= ?"}
 	args := []any{now.Add(-reportRetention).Unix()}
 	for _, filter := range []struct{ key, label, clause string }{
@@ -262,6 +275,10 @@ func (r *relay) showAdmin(w http.ResponseWriter, req *http.Request) {
 			continue
 		}
 		switch filter.key {
+		case "service":
+			serviceFilter = v
+			where = append(where, filter.clause)
+			args = append(args, v)
 		case "since":
 			var major, minor, patch int
 			if n, _ := fmt.Sscanf(v, "%d.%d.%d", &major, &minor, &patch); n != 3 || !versionRe.MatchString(v) {
@@ -282,13 +299,58 @@ func (r *relay) showAdmin(w http.ResponseWriter, req *http.Request) {
 			args = append(args, v)
 		}
 	}
-	if before, err := strconv.ParseInt(p.Get("before"), 10, 64); err == nil && before > 0 {
-		where = append(where, "id < ?")
-		args = append(args, before)
+	const columns = "id, received, kind, service, summary, version, asn, isp, city, country, telegram_id, username, name, install"
+	prefix := `WITH RECURSIVE filtered AS (SELECT ` + columns + ` FROM reports WHERE ` + strings.Join(where, " AND ") + `),
+		seed AS (SELECT id, service || ',' AS rest FROM filtered),
+		parts(id, item, rest) AS (
+			SELECT id, trim(substr(rest, 1, instr(rest, ',')-1)), substr(rest, instr(rest, ',')+1) FROM seed
+			UNION ALL
+			SELECT id, trim(substr(rest, 1, instr(rest, ',')-1)), substr(rest, instr(rest, ',')+1) FROM parts WHERE rest <> ''
+		),
+		members AS (
+			SELECT f.id, f.received, f.kind, p.item AS service, f.summary, f.version, f.asn, f.isp,
+				f.city, f.country, f.telegram_id, f.username, f.name, f.install
+			FROM filtered f JOIN parts p ON p.id = f.id`
+	if serviceFilter != "" && !strings.Contains(serviceFilter, ",") {
+		prefix += " WHERE instr(lower(p.item), lower(?)) > 0"
+		args = append(args, serviceFilter)
 	}
-	rows, err := r.db.QueryContext(req.Context(), `SELECT id, received, kind, service, summary, version,
-		asn, isp, city, country, telegram_id, username, name, install FROM reports WHERE `+
-		strings.Join(where, " AND ")+" ORDER BY id DESC LIMIT 101", args...)
+	prefix += ")"
+	drill := p.Has("group_service")
+	var query string
+	if drill {
+		back := req.URL.Query()
+		back.Del("group_service")
+		back.Del("before")
+		back.Del("before_service")
+		view.Back = "/admin?" + back.Encode()
+		query = prefix + ` SELECT ` + columns + `, 1, received, received FROM members WHERE service = ?`
+		view.GroupService = truncateRunes(p.Get("group_service"), 100)
+		args = append(args, view.GroupService)
+	} else {
+		var err error
+		view.Counts, err = r.adminAffectedInstalls(req, prefix, args)
+		if err != nil {
+			http.Error(w, "Отчёты недоступны", http.StatusInternalServerError)
+			return
+		}
+		query = prefix + `, ranked AS (SELECT *,
+			row_number() OVER (PARTITION BY install, kind, service ORDER BY id DESC) AS position,
+			count(*) OVER grouped AS report_count, min(received) OVER grouped AS first_seen,
+			max(received) OVER grouped AS last_seen
+			FROM members WINDOW grouped AS (PARTITION BY install, kind, service))
+			SELECT ` + columns + `, report_count, first_seen, last_seen FROM ranked WHERE position = 1`
+	}
+	if before, err := strconv.ParseInt(p.Get("before"), 10, 64); err == nil && before > 0 {
+		if p.Has("before_service") {
+			query += " AND (id < ? OR (id = ? AND service > ?))"
+			args = append(args, before, before, truncateRunes(p.Get("before_service"), 100))
+		} else {
+			query += " AND id < ?"
+			args = append(args, before)
+		}
+	}
+	rows, err := r.db.QueryContext(req.Context(), query+" ORDER BY id DESC, service LIMIT 101", args...)
 	if err != nil {
 		http.Error(w, "Отчёты недоступны", http.StatusInternalServerError)
 		return
@@ -297,19 +359,30 @@ func (r *relay) showAdmin(w http.ResponseWriter, req *http.Request) {
 	for rows.Next() {
 		if len(view.Reports) == 100 {
 			p.Set("before", strconv.FormatInt(view.Reports[99].ID, 10))
+			p.Set("before_service", view.Reports[99].Service)
 			view.Next = "/admin?" + p.Encode()
 			break
 		}
 		var row adminRow
-		var received int64
+		var received, first, last int64
 		var geo location
 		var who telegramUser
 		if err := rows.Scan(&row.ID, &received, &row.Kind, &row.Service, &row.Summary, &row.Version,
-			&geo.ASN, &geo.ISP, &row.City, &row.Country, &who.ID, &who.Username, &who.Name, &row.Install); err != nil {
+			&geo.ASN, &geo.ISP, &row.City, &row.Country, &who.ID, &who.Username, &who.Name, &row.Install, &row.Count, &first, &last); err != nil {
 			http.Error(w, "Отчёты недоступны", http.StatusInternalServerError)
 			return
 		}
-		row.Time = time.Unix(received, 0).UTC().Format("2006-01-02 15:04")
+		row.Time = adminTime(received)
+		if !drill {
+			detail := req.URL.Query()
+			detail.Del("before")
+			detail.Del("before_service")
+			detail.Set("install", row.Install)
+			detail.Set("kind", row.Kind)
+			detail.Set("group_service", row.Service)
+			row.Drill = "/admin?" + detail.Encode()
+			row.First, row.Last = adminTime(first), adminTime(last)
+		}
 		row.Kind = kinds[row.Kind]
 		row.Provider = geo.provider()
 		row.User.ID, row.User.Label = who.ID, who.label()
@@ -320,6 +393,28 @@ func (r *relay) showAdmin(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	renderAdmin(w, view)
+}
+
+func adminTime(stamp int64) string {
+	return time.Unix(stamp, 0).UTC().Format("2006-01-02 15:04")
+}
+
+func (r *relay) adminAffectedInstalls(req *http.Request, prefix string, args []any) ([]adminServiceCount, error) {
+	rows, err := r.db.QueryContext(req.Context(), prefix+
+		` SELECT service, count(DISTINCT install) FROM members WHERE service <> '' GROUP BY service ORDER BY service`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []adminServiceCount
+	for rows.Next() {
+		var count adminServiceCount
+		if err := rows.Scan(&count.Service, &count.Installs); err != nil {
+			return nil, err
+		}
+		out = append(out, count)
+	}
+	return out, rows.Err()
 }
 
 func (r *relay) adminReport(w http.ResponseWriter, req *http.Request) {

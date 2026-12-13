@@ -38,31 +38,32 @@ func TestHealthTrackerNeedsPersistentFailure(t *testing.T) {
 	if got := tr.observe(healthSample{At: t0.Add(4 * time.Minute), Network: true, Failing: fail}, healthPersist); got != nil {
 		t.Fatalf("4 минуты — рано: %v", got)
 	}
+	fail["discord-api"] = "HTTPS: таймаут"
 	got := tr.observe(healthSample{At: t0.Add(8 * time.Minute), Network: true, Failing: fail}, healthPersist)
 	if !reflect.DeepEqual(got, []string{"discord-api"}) {
 		t.Fatalf("8 минут подряд — поломка: %v", got)
 	}
-	if s := healthSummary(got, healthPersist, nil); s != "Не работает дольше 8 мин: Discord · API" {
+	if s := healthSummary(got, healthPersist, nil); s != "Состояние у пользователя неизвестно; фоновая проверка не проходит 8 мин: Discord · API" {
 		t.Fatalf("заголовок: %q", s)
 	}
-	if d := tr.healthDetails(got, t0.Add(8*time.Minute)); len(d) != 2 || !strings.Contains(d[1], "TLS: таймаут") || !strings.Contains(d[1], "12:00:00") {
+	if d := tr.healthDetails(got); len(d) != 4 || !strings.Contains(d[1], "фоновая проверка не прошла: TLS: таймаут") || !strings.Contains(d[1], "12:00:00") || !strings.Contains(d[2], "12:04:00") || !strings.Contains(d[3], "HTTPS: таймаут") {
 		t.Fatalf("подробности: %v", d)
 	}
 }
 
-func TestInstagramHealthSummaryDescribesProxyProbe(t *testing.T) {
+func TestHealthSummaryDistinguishesClientEvidence(t *testing.T) {
 	for _, tc := range []struct {
-		broken []string
-		proxy  map[string]bool
-		want   string
+		broken    []string
+		confirmed map[string]bool
+		want      string
 	}{
-		{[]string{"instagram-web"}, map[string]bool{"instagram-web": true}, "Фоновая проверка через прокси не проходит дольше 8 мин: Instagram"},
-		{[]string{"instagram-web"}, nil, "Не работает дольше 8 мин: Instagram"},
-		{[]string{"discord-api", "instagram-web"}, map[string]bool{"instagram-web": true}, "Сбой дольше 8 мин: Discord · API, Instagram · фоновая проверка через прокси"},
-		{[]string{"threads-web"}, map[string]bool{"threads-web": true}, "Фоновая проверка через прокси не проходит дольше 8 мин: Threads"},
-		{[]string{"instagram-web", "threads-web"}, map[string]bool{"threads-web": true}, "Сбой дольше 8 мин: Instagram, Threads · фоновая проверка через прокси"},
+		{[]string{"instagram-web"}, nil, "Состояние у пользователя неизвестно; фоновая проверка не проходит 8 мин: Instagram"},
+		{[]string{"threads-web"}, nil, "Состояние у пользователя неизвестно; фоновая проверка не проходит 8 мин: Threads"},
+		{[]string{"instagram-web", "threads-web"}, nil, "Состояние у пользователя неизвестно; фоновая проверка не проходит 8 мин: Instagram, Threads"},
+		{[]string{"discord-voice"}, map[string]bool{"discord-voice": true}, "Сбой дольше 8 мин: Discord · голос"},
+		{[]string{"discord-voice", "instagram-web"}, map[string]bool{"discord-voice": true}, "Сбой дольше 8 мин: Discord · голос, Instagram · фоновая проверка"},
 	} {
-		if got := healthSummary(tc.broken, healthPersist, tc.proxy); got != tc.want {
+		if got := healthSummary(tc.broken, healthPersist, tc.confirmed); got != tc.want {
 			t.Errorf("summary = %q, want %q", got, tc.want)
 		}
 	}
@@ -118,6 +119,10 @@ func TestInstagramHealthRequiresKnownRoute(t *testing.T) {
 	failed.Route, failed.Steps[0] = netcheck.RouteEvasionProxy, netcheck.Step{ID: "tls", Code: "tls_timeout"}
 	if got := healthCheckFailed(failed); !strings.Contains(got, "tls_timeout") || !strings.Contains(got, netcheck.RouteEvasionProxy) {
 		t.Fatalf("routed failure lost stage or route: %s", got)
+	}
+	failed.Route, failed.ConfiguredRoute = netcheck.RouteDirect, netcheck.RouteSystemProxy
+	if got := healthCheckFailed(failed); !strings.Contains(got, "прямая проверка; в системе задан чужой прокси") || strings.Contains(got, netcheck.RouteSystemProxy) {
+		t.Fatalf("direct probe mislabeled under foreign proxy: %s", got)
 	}
 }
 

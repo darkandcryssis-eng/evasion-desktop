@@ -148,6 +148,29 @@ func TestReportIncludesOnlySafeInstagramRoute(t *testing.T) {
 			t.Fatalf("incorrect route or stage: %+v", got)
 		}
 	}
+	r := buildSafeReport("running", TelegramState{}, []ServiceDiagnostic{serviceView(netcheck.Result{
+		ID: netcheck.InstagramWeb.ID, Route: netcheck.RouteDirect, ConfiguredRoute: netcheck.RouteSystemProxy,
+	})}, nil)
+	if got := r.Services[0]; got.Route != netcheck.RouteDirect || got.ConfiguredRoute != netcheck.RouteSystemProxy {
+		t.Fatalf("browser configuration and probe route conflated: %+v", got)
+	}
+}
+
+func TestReadMetaReserveReport(t *testing.T) {
+	dir := t.TempDir()
+	state := filepath.Join(dir, "state")
+	if err := os.Mkdir(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "meta-reserve.json"), []byte(`{"pid":123,"state":"tunnel_failed","stalls":9,"threshold":3,"windowSec":300,"reason":"dial 192.0.2.1","retryAt":"2026-12-13T15:00:00Z"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readMetaReserveReport(dir, 456); got != nil {
+		t.Fatalf("read another process's state: %+v", got)
+	}
+	if got := readMetaReserveReport(dir, 123); got == nil || got.State != "tunnel_failed" || got.Stalls != 3 || got.Reason != "" || got.RetryAt != "2026-12-13T15:00:00Z" {
+		t.Fatalf("unexpected sanitized reserve state: %+v", got)
+	}
 }
 
 func TestReportIncludesSafeInstagramCONNECTFailures(t *testing.T) {

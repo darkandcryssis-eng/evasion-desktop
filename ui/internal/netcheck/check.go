@@ -29,14 +29,15 @@ type Step struct {
 }
 
 type Result struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Status    string `json:"status"`
-	Summary   string `json:"summary"`
-	Advice    string `json:"advice"`
-	CheckedAt string `json:"checkedAt"`
-	Route     string `json:"route,omitempty"`
-	Steps     []Step `json:"steps"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Status          string `json:"status"`
+	Summary         string `json:"summary"`
+	Advice          string `json:"advice"`
+	CheckedAt       string `json:"checkedAt"`
+	Route           string `json:"route,omitempty"`
+	ConfiguredRoute string `json:"configuredRoute,omitempty"`
+	Steps           []Step `json:"steps"`
 }
 
 type Endpoint struct {
@@ -194,7 +195,7 @@ func check(parent context.Context, endpoint Endpoint, network probeNetwork) (res
 		if foreign {
 			step := &result.Steps[len(result.Steps)-1]
 			step.Code, step.Detail = "route_foreign_proxy", foreignProxyText
-			result.Route = RouteSystemProxy
+			result.ConfiguredRoute = RouteSystemProxy
 			defer func() {
 				if result.Status == "ok" {
 					result.Summary = "Через Evasion отвечает, но браузер идёт через чужой прокси (VPN-клиент), а не через Evasion"
