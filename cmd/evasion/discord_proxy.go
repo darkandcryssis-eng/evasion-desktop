@@ -335,7 +335,7 @@ func (h *discordTunnelHealth) check(ctx context.Context, direct, viaVPN netbind.
 	download func(context.Context, netbind.DialContextFunc) (string, bool),
 	update func(context.Context, netbind.DialContextFunc) (string, string, bool),
 ) (useVPN bool, directErr, vpnErr error) {
-	probe := func(dial netbind.DialContextFunc) (string, error) {
+	probe := func(ctx context.Context, dial netbind.DialContextFunc) (string, error) {
 		if err := gateway(ctx, dial); err != nil {
 			return discordGatewayHost, fmt.Errorf("обмен с gateway: %w", err)
 		}
@@ -348,16 +348,27 @@ func (h *discordTunnelHealth) check(ctx context.Context, direct, viaVPN netbind.
 		return "", nil
 	}
 	onVPN := h.vpn.passes >= 2
-	host, directErr := probe(direct)
+	startup := !h.checked
+	h.checked = true
+	var startupVPN chan error
+	if startup {
+		probeCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		startupVPN = make(chan error, 1)
+		go func() {
+			_, err := probe(probeCtx, viaVPN)
+			startupVPN <- err
+		}()
+	}
+	host, directErr := probe(ctx, direct)
 	if h.onDirectFailure != nil {
-		if !h.checked && directErr != nil && ctx.Err() == nil {
+		if startup && directErr != nil && ctx.Err() == nil {
 			h.onDirectFailure(host)
 		}
-		h.checked = true
 		defer func() {
 			if !useVPN && vpnErr == nil {
 				h.recoveryHost = ""
-			} else if directErr != nil && host != h.recoveryHost && ctx.Err() == nil {
+			} else if !startup && directErr != nil && host != h.recoveryHost && ctx.Err() == nil {
 				h.recoveryHost = host
 				h.onDirectFailure(host)
 			}
@@ -375,6 +386,18 @@ func (h *discordTunnelHealth) check(ctx context.Context, direct, viaVPN netbind.
 		h.directFails++
 		h.directPasses = 0
 	}
+	if startup && directErr != nil {
+		select {
+		case vpnErr = <-startupVPN:
+		case <-ctx.Done():
+			return false, directErr, nil
+		}
+		if vpnErr == nil && ctx.Err() == nil {
+			h.vpn.passes = 2
+			return true, directErr, nil
+		}
+		return false, directErr, vpnErr
+	}
 	if directErr == nil || (!onVPN && h.directFails < 2) {
 		h.directPasses = 0
 		h.vpn = discordVPNFallbackGate{}
@@ -383,7 +406,7 @@ func (h *discordTunnelHealth) check(ctx context.Context, direct, viaVPN netbind.
 	if ctx.Err() != nil {
 		return false, directErr, nil
 	}
-	_, vpnErr = probe(viaVPN)
+	_, vpnErr = probe(ctx, viaVPN)
 	useVPN, _ = h.vpn.observe(vpnErr == nil)
 	return useVPN, directErr, vpnErr
 }

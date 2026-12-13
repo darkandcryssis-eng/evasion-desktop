@@ -12,10 +12,35 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/netbind"
 )
+
+func TestDiscordTunnelHealthStartsVPNCheckDuringDirectStartup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		vpnRoute := errors.New("VPN route")
+		viaVPN := func(context.Context, string, string) (net.Conn, error) { return nil, vpnRoute }
+		direct := func(context.Context, string, string) (net.Conn, error) { return nil, nil }
+		gateway := func(ctx context.Context, dial netbind.DialContextFunc) error {
+			if _, err := dial(ctx, "tcp4", ""); err == vpnRoute {
+				time.Sleep(2 * time.Second)
+				return nil
+			}
+			time.Sleep(3 * time.Second)
+			return errors.New("direct gateway stalled")
+		}
+		download := func(context.Context, netbind.DialContextFunc) (string, bool) { return "ok", true }
+		update := func(context.Context, netbind.DialContextFunc) (string, string, bool) { return "ok", "", true }
+		var health discordTunnelHealth
+		start := time.Now()
+		useVPN, directErr, vpnErr := health.check(t.Context(), direct, viaVPN, gateway, download, update)
+		if elapsed := time.Since(start); !useVPN || directErr == nil || vpnErr != nil || elapsed != 3*time.Second {
+			t.Fatalf("startup after %v: useVPN=%v directErr=%v vpnErr=%v; want VPN as soon as direct fails at 3s", elapsed, useVPN, directErr, vpnErr)
+		}
+	})
+}
 
 func TestDiscordTunnelHealthChecksDirectDownloadBeforeKeepingRoute(t *testing.T) {
 	vpnRoute := errors.New("VPN route")
@@ -33,7 +58,7 @@ func TestDiscordTunnelHealthChecksDirectDownloadBeforeKeepingRoute(t *testing.T)
 		return "app asset stalled", directDownloadOK
 	}
 	update := func(context.Context, netbind.DialContextFunc) (string, string, bool) { return "ok", "", true }
-	var health discordTunnelHealth
+	health := discordTunnelHealth{checked: true}
 	for round := 1; round <= 3; round++ {
 		useVPN, directErr, vpnErr := health.check(t.Context(), direct, viaVPN, gateway, download, update)
 		if useVPN != (round == 3) || directErr == nil || vpnErr != nil {
@@ -72,7 +97,7 @@ func TestDiscordTunnelHealthRejectsRouteWithStalledUpdater(t *testing.T) {
 		if useVPN != (round == 4) || directErr == nil || !strings.Contains(directErr.Error(), "updates.discord.com") {
 			t.Fatalf("round %d: useVPN=%v, direct error=%v", round, useVPN, directErr)
 		}
-		if (vpnErr != nil) != (round == 2) {
+		if (vpnErr != nil) != (round <= 2) {
 			t.Fatalf("round %d: unexpected VPN failure %v", round, vpnErr)
 		}
 	}
@@ -96,7 +121,7 @@ func TestDiscordTunnelHealthStaysOnVPNWhileDirectProbesAlternate(t *testing.T) {
 	update := func(context.Context, netbind.DialContextFunc) (string, string, bool) { return "ok", "", true }
 	var health discordTunnelHealth
 	for round, step := range []struct{ directOK, wantVPN bool }{
-		{false, false}, {false, false}, {false, true},
+		{false, true}, {false, true}, {false, true},
 		{true, true}, {false, true}, {true, true}, {false, true},
 		{true, true}, {true, false},
 	} {
@@ -123,7 +148,7 @@ func TestDiscordTunnelHealthWakesDirectSelectionWhileOnVPN(t *testing.T) {
 	download := func(context.Context, netbind.DialContextFunc) (string, bool) { return "ok", true }
 	update := func(context.Context, netbind.DialContextFunc) (string, string, bool) { return "ok", "", true }
 	var requests []string
-	health := discordTunnelHealth{onDirectFailure: func(host string) { requests = append(requests, host) }}
+	health := discordTunnelHealth{checked: true, onDirectFailure: func(host string) { requests = append(requests, host) }}
 	for round := range 5 {
 		directFailed = round > 0
 		useVPN, _, _ := health.check(t.Context(), direct, vpn, gateway, download, update)
@@ -143,7 +168,7 @@ func TestDiscordTunnelHealthWakesDirectSelectionWhileOnVPN(t *testing.T) {
 func TestDiscordTunnelHealthWakesSelectionWhenBothRoutesFailAfterStartup(t *testing.T) {
 	ctx := t.Context()
 	var requests []string
-	health := discordTunnelHealth{onDirectFailure: func(host string) { requests = append(requests, host) }}
+	health := discordTunnelHealth{checked: true, onDirectFailure: func(host string) { requests = append(requests, host) }}
 	failed := false
 	gateway := func(context.Context, netbind.DialContextFunc) error {
 		if failed {
