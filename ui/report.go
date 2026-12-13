@@ -28,11 +28,12 @@ type reportStep struct {
 	HTTPStatus int    `json:"httpStatus,omitempty"`
 }
 type reportService struct {
-	Service   string       `json:"service"`
-	Status    string       `json:"status"`
-	CheckedAt string       `json:"checkedAt"`
-	Route     string       `json:"route,omitempty"`
-	Steps     []reportStep `json:"steps"`
+	Service         string       `json:"service"`
+	Status          string       `json:"status"`
+	CheckedAt       string       `json:"checkedAt"`
+	Route           string       `json:"route,omitempty"`
+	ConfiguredRoute string       `json:"configuredRoute,omitempty"`
+	Steps           []reportStep `json:"steps"`
 }
 type reportRoute struct {
 	DC        int    `json:"dc"`
@@ -154,6 +155,7 @@ type safeReport struct {
 	Engine          *reportEngine        `json:"engine,omitempty"`
 	Conflicts       *reportConflicts     `json:"conflicts,omitempty"`
 	YouTube         *YouTubeHealthView   `json:"youtube,omitempty"`
+	MetaReserve     *reportMetaReserve   `json:"metaReserve,omitempty"`
 	Games           *reportGames         `json:"games,omitempty"`
 	Driver          *reportDriver        `json:"driver,omitempty"`
 	Schema          int                  `json:"schema"`
@@ -166,6 +168,48 @@ type safeReport struct {
 	TelegramCalls   *reportTelegramCalls `json:"telegramCalls,omitempty"`
 	DiscordProxy    *reportDiscordProxy  `json:"discordProxy,omitempty"`
 	DiscordTCP      []string             `json:"discordTcp,omitempty"`
+}
+
+type reportMetaReserve struct {
+	State     string `json:"state"`
+	Stalls    int    `json:"stalls"`
+	Threshold int    `json:"threshold"`
+	WindowSec int    `json:"windowSec"`
+	Reason    string `json:"reason,omitempty"`
+	RetryAt   string `json:"retryAt,omitempty"`
+}
+
+func readMetaReserveReport(dir string, pid int) *reportMetaReserve {
+	if pid <= 0 {
+		return nil
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "state", "meta-reserve.json"))
+	if err != nil || len(b) > 2048 {
+		return nil
+	}
+	var raw struct {
+		reportMetaReserve
+		PID int `json:"pid"`
+	}
+	if json.Unmarshal(b, &raw) != nil || raw.PID != pid {
+		return nil
+	}
+	s := raw.reportMetaReserve
+	s.State = allowed(s.State, "waiting_threshold", "starting", "foreign_proxy", "tunnel_failed", "active", "foreign_tun", "disabled", "listen_failed")
+	if s.State == "unknown" {
+		return nil
+	}
+	s.Threshold = min(max(0, s.Threshold), 100)
+	s.Stalls = min(max(0, s.Stalls), s.Threshold)
+	s.WindowSec = min(max(0, s.WindowSec), 3600)
+	s.Reason, s.RetryAt = allowed(s.Reason, "", "timeout", "registration_timeout", "registration_error", "tunnel_open_error"), reportTime(s.RetryAt)
+	if s.Reason == "unknown" || s.State != "tunnel_failed" {
+		s.Reason = ""
+	}
+	if s.State != "tunnel_failed" {
+		s.RetryAt = ""
+	}
+	return &s
 }
 
 func reportDiscordTCP(lines []LogLine) []string {
@@ -232,6 +276,9 @@ func buildSafeReport(phase string, telegram TelegramState, services []ServiceDia
 		browserRoute := netcheck.UsesBrowserRoute(id)
 		if browserRoute && s.Route != "" {
 			v.Route = allowed(s.Route, netcheck.RouteDirect, netcheck.RouteEvasionProxy, netcheck.RouteDirectFallback, netcheck.RouteSystemProxy, netcheck.RouteUnknown)
+			if s.ConfiguredRoute == netcheck.RouteSystemProxy {
+				v.ConfiguredRoute = netcheck.RouteSystemProxy
+			}
 		}
 		switch id {
 		case netcheck.DiscordAPI.ID, netcheck.DiscordCDN.ID:
@@ -468,6 +515,9 @@ func (a *App) collectSafeReport() safeReport {
 	report.Games = safeGameReport(a.GetGameFilter())
 	youtube := sanitizeYouTubeHealth(a.youTubeHealth())
 	report.YouTube = &youtube
+	if engine.Phase == phaseRunning {
+		report.MetaReserve = readMetaReserveReport(dataDir(), engine.PID)
+	}
 	return report
 }
 

@@ -76,10 +76,10 @@ func (a *App) watchHealth(ctx context.Context) {
 		if len(broken) == 0 {
 			continue
 		}
-		head := tracker.healthDetails(broken, sample.At)
+		head := tracker.healthDetails(broken)
 		// Свежая полная диагностика попадёт в «отчёт без секретов».
 		a.refreshReportDiagnostics()
-		a.autoReportDetails(reportKindBypassBroken, healthSummary(broken, healthPersist, sample.ViaProxy), "", head)
+		a.autoReportDetails(reportKindBypassBroken, healthSummary(broken, healthPersist, tracker.confirmed), "", head)
 		// Об этой поломке уже сообщили: следующий отчёт — только если она
 		// продержится ещё healthPersist (антиспам клиента и сервера склеит повторы).
 		tracker.reset()
@@ -88,12 +88,13 @@ func (a *App) watchHealth(ctx context.Context) {
 
 // healthSample проверяет сервисы один раз.
 func (a *App) healthSample(ctx context.Context, lastTG **telegramCounters, lastCalls **reportTelegramCalls) healthSample {
-	s := healthSample{At: time.Now(), Failing: map[string]string{}, ViaProxy: map[string]bool{}}
+	s := healthSample{At: time.Now(), Failing: map[string]string{}, Confirmed: map[string]bool{}}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	fail := func(id, detail string) {
+	fail := func(id, detail string, confirmed bool) {
 		mu.Lock()
 		s.Failing[id] = detail
+		s.Confirmed[id] = confirmed
 		mu.Unlock()
 	}
 	for _, ep := range healthControls {
@@ -115,9 +116,6 @@ func (a *App) healthSample(ctx context.Context, lastTG **telegramCounters, lastC
 			if detail := healthCheckFailed(result); detail != "" {
 				mu.Lock()
 				s.Failing[ep.ID] = detail
-				if netcheck.UsesBrowserRoute(ep.ID) && result.Route == netcheck.RouteEvasionProxy {
-					s.ViaProxy[ep.ID] = true
-				}
 				mu.Unlock()
 			}
 		}(ep)
@@ -128,7 +126,7 @@ func (a *App) healthSample(ctx context.Context, lastTG **telegramCounters, lastC
 	// один проверенный способ не помог. Если за последние youtubeHealthyGrace
 	// проверки проходили, состояние лишь мигает — это не поломка.
 	if yt := a.youTubeHealth(); yt.Phase == "unavailable" && !youTubeRecentlyHealthy(yt, s.At) {
-		fail("youtube", "проверенные способы обхода не помогли (phase=unavailable, профиль "+yt.Profile+")")
+		s.Failing["youtube"] = "проверенные способы обхода не помогли (phase=unavailable, профиль " + yt.Profile + ", маршрут " + yt.Route + ")"
 	}
 
 	// Discord · двусторонний голос: только при явном сбое активного потока
@@ -142,10 +140,10 @@ func (a *App) healthSample(ctx context.Context, lastTG **telegramCounters, lastC
 			}
 		}
 		if status, detail := voiceVerdict(true, warpOff, a.engine.logHistory()); status == "fail" {
-			fail("discord-voice", detail)
+			fail("discord-voice", detail, strings.HasPrefix(detail, "Клиент шлёт голос"))
 		}
 		if status, detail := telegramCallsDeltaVerdict(*lastCalls, engine.telegramCalls, s.At); status == "fail" {
-			fail("telegram-calls", detail)
+			fail("telegram-calls", detail, true)
 		}
 		if engine.telegramCalls != nil {
 			cp := *engine.telegramCalls
@@ -165,7 +163,7 @@ func (a *App) healthSample(ctx context.Context, lastTG **telegramCounters, lastC
 			if tg.Error != "" {
 				detail += ", ошибка: " + tg.Error
 			}
-			fail("telegram", detail+")")
+			fail("telegram", detail+")", true)
 		}
 		*lastTG = &cur
 	} else {
@@ -206,7 +204,9 @@ func healthCheckFailed(r netcheck.Result) string {
 		return ""
 	}
 	detail := strings.ToUpper(last.ID) + ": " + last.Code + " — " + last.Detail
-	if r.Route != "" {
+	if r.Route == netcheck.RouteDirect && r.ConfiguredRoute == netcheck.RouteSystemProxy {
+		detail += " (прямая проверка; в системе задан чужой прокси)"
+	} else if r.Route != "" {
 		detail += " (маршрут: " + r.Route + ")"
 	}
 	return detail

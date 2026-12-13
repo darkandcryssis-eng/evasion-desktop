@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -246,6 +247,84 @@ func TestOwnerAdminAndReportFilters(t *testing.T) {
 	headers["Origin"] = "https://reports.example.com"
 	if w := request(h, "POST", "/admin/logout", "", headers); w.Code != 303 {
 		t.Fatalf("same-origin logout: %d", w.Code)
+	}
+}
+
+func TestAdminGroupsReportsByInstallServiceAndKind(t *testing.T) {
+	r, err := newRelay(nil, nil, t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.db.Close()
+	r.owner, r.publicURL = 42, "https://reports.example.com"
+	now := r.now().Truncate(time.Minute)
+	session, err := randomToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.admin.sessions = map[string]time.Time{tokenHash(session): now.Add(time.Hour)}
+	headers := map[string]string{"Cookie": adminCookie + "=" + session}
+	const installA = "aaaaaaaaaaaaaaaa"
+	const installB = "bbbbbbbbbbbbbbbb"
+	for i, rep := range []Report{
+		{Kind: "bypass_broken", Install: installA, Version: "2.0.106", Summary: "Не работает дольше 8 мин: Instagram, Threads"},
+		{Kind: "bypass_broken", Install: installA, Version: "2.0.107", Summary: "Состояние у пользователя неизвестно; фоновая проверка не проходит 8 мин: Threads"},
+		{Kind: "bypass_broken", Install: installB, Version: "2.0.107", Summary: "Не работает дольше 8 мин: Threads"},
+		{Kind: "manual", Install: installA, Version: "2.0.107", Summary: "ручной отчёт"},
+	} {
+		if _, err := r.persistReport(t.Context(), &rep, rep.fingerprint(), now.Add(time.Duration(i-4)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := r.routes()
+	page := func(path string) string {
+		w := request(h, http.MethodGet, path, "", headers)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	grouped := page("/admin")
+	for _, want := range []string{"Instagram — 1", "Threads — 2", "Отчётов: 2", "ручной отчёт", "Первый: " + adminTime(now.Add(-4*time.Minute).Unix()), "Последний: " + adminTime(now.Add(-3*time.Minute).Unix())} {
+		if !strings.Contains(grouped, want) {
+			t.Fatalf("missing %q in grouped table: %s", want, grouped)
+		}
+	}
+	if strings.Count(grouped, "Отчётов:") != 4 {
+		t.Fatalf("want four separated groups: %s", grouped)
+	}
+	filtered := page("/admin?service=Threads&version=2.0.107")
+	if strings.Contains(filtered, "Instagram —") || strings.Contains(filtered, "Отчётов: 2") || !strings.Contains(filtered, "Threads — 2") {
+		t.Fatalf("filters did not apply to groups and totals: %s", filtered)
+	}
+	groupPath := func(body string) string {
+		t.Helper()
+		for _, part := range strings.Split(body, `href="`)[1:] {
+			href, _, _ := strings.Cut(part, `"`)
+			path, err := url.Parse(html.UnescapeString(href))
+			if err == nil && path.Query().Get("group_service") == "Threads" && path.Query().Get("install") == installA {
+				return path.String()
+			}
+		}
+		t.Fatalf("group link missing: %s", body)
+		return ""
+	}
+	drill := page(groupPath(grouped))
+	if !strings.Contains(drill, "/admin/report/1") || !strings.Contains(drill, "/admin/report/2") ||
+		strings.Contains(drill, "/admin/report/3") || strings.Contains(drill, "/admin/report/4") {
+		t.Fatalf("incorrect group membership: %s", drill)
+	}
+	if !strings.Contains(drill, `href="/admin">← К группам`) {
+		t.Fatalf("back link from unfiltered table did not clear group filters: %s", drill)
+	}
+	list := "/admin?before=10&before_service=Threads&service=Threads&version=2.0.107"
+	for _, path := range []string{groupPath(page(list)), groupPath(page(list)) + "&before=2&before_service=Discord"} {
+		if got := page(path); !strings.Contains(got, `href="`+html.EscapeString(list)+`">← К группам`) {
+			t.Fatalf("back link did not preserve original filters and cursor: %s", got)
+		}
+	}
+	if got := page("/admin?group_service=Threads&kind=bypass_broken&install=" + installA); !strings.Contains(got, `href="/admin">← К группам`) {
+		t.Fatalf("direct group link did not fall back to /admin: %s", got)
 	}
 }
 

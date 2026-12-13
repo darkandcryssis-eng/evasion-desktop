@@ -48,7 +48,28 @@ const (
 	metaWARPStateFile = "warp-meta.json" // своё устройство: общий ключ с голосом или игрой рвал бы оба туннеля
 	metaWARPProfile   = "warp-meta-profile"
 	metaHostsFile     = "warp-meta-hosts.json"
+	metaStatusFile    = "meta-reserve.json"
 )
+
+type metaReserveStatus struct {
+	State     string    `json:"state"`
+	Stalls    int       `json:"stalls"`
+	Threshold int       `json:"threshold"`
+	WindowSec int       `json:"windowSec"`
+	Reason    string    `json:"reason,omitempty"`
+	RetryAt   time.Time `json:"retryAt,omitzero"`
+}
+
+func writeMetaReserveStatus(dir string, status metaReserveStatus, log *slog.Logger) {
+	if log != nil {
+		log.Info("резерв Meta: состояние", "state", status.State, "max_stalls_per_domain", status.Stalls,
+			"threshold", status.Threshold, "window_sec", status.WindowSec, "reason", status.Reason, "retry_at", status.RetryAt)
+	}
+	writeYouTubeJSON(filepath.Join(dir, metaStatusFile), struct {
+		metaReserveStatus
+		PID int `json:"pid"`
+	}{status, enginePID()})
+}
 
 func startSiteReserve(parent context.Context, listen, dir string, metaDomains, youtubeDomains []string, observe bool, settings pacSettings, logger *slog.Logger) (*metaReserve, func(), error) {
 	if observe || (len(metaDomains) == 0 && len(youtubeDomains) == 0) {
@@ -149,6 +170,8 @@ type metaReserve struct {
 	opening          bool
 	retryAt          time.Time
 	retryWait        time.Duration
+	failureReason    string
+	lastStatus       metaReserveStatus
 	broken           int
 	version          int
 	installed        bool
@@ -219,6 +242,7 @@ func newMetaReserve(ctx context.Context, dir string, domains []string, direct fu
 		return (!r.youtubeGateway || r.tunnel != nil) && r.now().Before(r.until[d])
 	}
 	metaTunneledHook.Store(&tunneled)
+	r.emitStatus()
 	go r.watch()
 	context.AfterFunc(ctx, func() {
 		metaStallHook.CompareAndSwap(&hook, nil)
@@ -400,6 +424,65 @@ func (r *metaReserve) metaPendingLocked() bool {
 	return false
 }
 
+func metaOpenFailure(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) && errors.Is(err, errWARPRegister):
+		return "registration_timeout"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, errWARPRegister):
+		return "registration_error"
+	default:
+		return "tunnel_open_error"
+	}
+}
+
+func (r *metaReserve) statusLocked() metaReserveStatus {
+	s := metaReserveStatus{State: "waiting_threshold", Threshold: metaStallLimit, WindowSec: int(metaStallWindow.Seconds())}
+	now := r.now()
+	if len(r.domains) == 0 {
+		s.State = "disabled"
+		return s
+	}
+	for _, stalls := range r.stalls {
+		n := 0
+		for _, at := range stalls {
+			if now.Sub(at) < metaStallWindow {
+				n++
+			}
+		}
+		s.Stalls = max(s.Stalls, n)
+	}
+	if !r.metaPendingLocked() {
+		return s
+	}
+	s.Stalls = s.Threshold
+	switch {
+	case r.blocked:
+		s.State = "foreign_proxy"
+	case r.installed && r.tunnel != nil:
+		s.State = "active"
+	case r.failureReason != "" && now.Before(r.retryAt):
+		s.State, s.Reason, s.RetryAt = "tunnel_failed", r.failureReason, r.retryAt.UTC()
+	default:
+		s.State = "starting"
+	}
+	return s
+}
+
+func (r *metaReserve) emitStatus() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.ctx.Err() != nil {
+		return
+	}
+	status := r.statusLocked()
+	if status != r.lastStatus {
+		r.lastStatus = status
+		writeMetaReserveStatus(filepath.Dir(r.file), status, r.log)
+	}
+}
+
 func (r *metaReserve) gatewayPACNeedsWARPLocked() bool {
 	return r.installed && r.youtubeGateway && r.metaPendingLocked()
 }
@@ -535,11 +618,14 @@ func (r *metaReserve) ensure() {
 			}
 			wait := r.retryWait
 			r.retryAt = r.now().Add(wait)
+			r.failureReason = metaOpenFailure(err)
+			reason := r.failureReason
 			r.mu.Unlock()
-			r.log.Warn("резерв Instagram: туннель WARP не поднялся, домены остаются на прямом пути", "err", err, "повтор_через", wait.String())
+			r.log.Warn("резерв Instagram: туннель WARP не поднялся, домены остаются на прямом пути", "reason", reason, "повтор_через", wait.String())
 			return
 		}
 		r.tunnel, r.retryWait = tn, 0
+		r.failureReason = ""
 		refresh := r.gatewayPACNeedsWARPLocked()
 		r.mu.Unlock()
 		r.log.Info("резерв Instagram: туннель WARP готов")
@@ -684,6 +770,7 @@ func (r *metaReserve) watch() {
 			r.check()
 		case <-guard.C:
 			r.guardPAC()
+			r.emitStatus()
 		}
 	}
 }

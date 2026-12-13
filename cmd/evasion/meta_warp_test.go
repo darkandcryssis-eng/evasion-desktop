@@ -19,6 +19,37 @@ import (
 	"github.com/fitting-1c/evasion/internal/tunnel"
 )
 
+func TestMetaReserveStatus(t *testing.T) {
+	now := time.Now()
+	r := metaReserve{
+		now:     func() time.Time { return now },
+		domains: []string{"instagram.com", "threads.com"},
+		stalls: map[string][]time.Time{
+			"instagram.com": {now.Add(-6 * time.Minute), now.Add(-time.Minute), now},
+			"threads.com":   {now},
+		},
+		until: map[string]time.Time{},
+	}
+	if got := r.statusLocked(); got.State != "waiting_threshold" || got.Stalls != 2 || got.Threshold != 3 || got.WindowSec != 300 {
+		t.Fatalf("wrong per-domain window: %+v", got)
+	}
+	r.until["threads.com"] = now.Add(time.Hour)
+	r.blocked = true
+	if got := r.statusLocked(); got.State != "foreign_proxy" {
+		t.Fatalf("wrong blocked state: %+v", got)
+	}
+	r.blocked = false
+	r.retryAt = now.Add(time.Minute)
+	r.failureReason = metaOpenFailure(errors.Join(errWARPRegister, context.DeadlineExceeded))
+	if got := r.statusLocked(); got.State != "tunnel_failed" || got.Reason != "registration_timeout" || !got.RetryAt.Equal(r.retryAt) {
+		t.Fatalf("wrong backoff state: %+v", got)
+	}
+	r.tunnel, r.installed = &fakeMetaTunnel{}, true
+	if got := r.statusLocked(); got.State != "active" || got.Reason != "" || !got.RetryAt.IsZero() {
+		t.Fatalf("wrong active state: %+v", got)
+	}
+}
+
 func TestSiteReserveStartsWhenDiscordPortIsBusy(t *testing.T) {
 	busy, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -35,6 +66,14 @@ func TestSiteReserveStartsWhenDiscordPortIsBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stop()
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(reserve.file), metaStatusFile))
+	if err != nil {
+		t.Fatalf("initial reserve status unavailable at startup: %v", err)
+	}
+	var status metaReserveStatus
+	if err := json.Unmarshal(data, &status); err != nil || status.State != "waiting_threshold" {
+		t.Fatalf("initial reserve status = %+v, %v", status, err)
+	}
 	if reserve.domain("www.instagram.com") == "" || !reserve.youtubeDomain("www.youtube.com") {
 		t.Fatal("site reserve did not register both services")
 	}

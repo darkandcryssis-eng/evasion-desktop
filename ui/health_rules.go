@@ -10,10 +10,10 @@ import (
 // Правила сторожа исправности обхода (health_watch.go) — без сети и без App,
 // чтобы их можно было проверить тестами.
 //
-// Отчёт «обход не помогает» уходит, только когда сбой настоящий:
+// Отчёт «обход не помогает» уходит, только когда проверки не проходят подряд:
 //   - обход включён и прогрет (healthWarmup);
 //   - обычный интернет работает: контрольный российский сайт отвечает;
-//   - один и тот же сервис не работает в нескольких проверках подряд
+//   - один и тот же сервис не проходит несколько проверок подряд
 //     дольше healthPersist.
 //
 //   - живой трафик к сервису за время между проверками не идёт удачно:
@@ -30,16 +30,23 @@ const (
 
 // healthSample — итог одной проверки.
 type healthSample struct {
-	At       time.Time
-	Network  bool              // контрольный сайт отвечает
-	Failing  map[string]string // id сервиса → что именно не работает
-	ViaProxy map[string]bool
+	At        time.Time
+	Network   bool              // контрольный сайт отвечает
+	Failing   map[string]string // id сервиса → что именно не работает
+	Confirmed map[string]bool   // независимое наблюдение активного клиентского трафика
 }
 
 // healthTracker помнит, с какой проверки каждый сервис не работает подряд.
 type healthTracker struct {
-	since  map[string]time.Time
-	detail map[string]string
+	since     map[string]time.Time
+	history   map[string][]healthFailure
+	confirmed map[string]bool
+}
+
+type healthFailure struct {
+	at        time.Time
+	reason    string
+	confirmed bool
 }
 
 // observe учитывает проверку и возвращает сервисы, которые не работают
@@ -47,17 +54,17 @@ type healthTracker struct {
 // это не сбой обхода.
 func (t *healthTracker) observe(s healthSample, persist time.Duration) []string {
 	if t.since == nil {
-		t.since, t.detail = map[string]time.Time{}, map[string]string{}
+		t.since, t.history, t.confirmed = map[string]time.Time{}, map[string][]healthFailure{}, map[string]bool{}
 	}
 	if !s.Network {
-		clear(t.since)
-		clear(t.detail)
+		t.reset()
 		return nil
 	}
 	for id := range t.since {
 		if _, still := s.Failing[id]; !still {
 			delete(t.since, id)
-			delete(t.detail, id)
+			delete(t.history, id)
+			delete(t.confirmed, id)
 		}
 	}
 	var broken []string
@@ -66,7 +73,8 @@ func (t *healthTracker) observe(s healthSample, persist time.Duration) []string 
 		if !ok {
 			t.since[id], first = s.At, s.At
 		}
-		t.detail[id] = detail
+		t.history[id] = append(t.history[id], healthFailure{s.At, detail, s.Confirmed[id]})
+		t.confirmed[id] = t.confirmed[id] || s.Confirmed[id]
 		if s.At.Sub(first) >= persist {
 			broken = append(broken, id)
 		}
@@ -78,7 +86,8 @@ func (t *healthTracker) observe(s healthSample, persist time.Duration) []string 
 // reset забывает всё — обход выключили или перезапустили.
 func (t *healthTracker) reset() {
 	clear(t.since)
-	clear(t.detail)
+	clear(t.history)
+	clear(t.confirmed)
 }
 
 // healthNames — понятные имена сервисов для заголовка отчёта. Заголовок
@@ -96,36 +105,46 @@ var healthNames = map[string]string{
 	"telegram-calls":  "Telegram · звонки",
 }
 
-func healthSummary(broken []string, persist time.Duration, viaProxy map[string]bool) string {
+func healthSummary(broken []string, persist time.Duration, confirmed map[string]bool) string {
 	minutes := int(persist.Minutes())
-	prefix := "Не работает дольше"
 	names := make([]string, 0, len(broken))
+	confirmedCount := 0
 	for _, id := range broken {
 		name := healthNames[id]
 		if name == "" {
 			name = id
 		}
-		if viaProxy[id] {
-			if len(broken) == 1 {
-				return fmt.Sprintf("Фоновая проверка через прокси не проходит дольше %d мин: %s", minutes, name)
-			}
-			prefix = "Сбой дольше"
-			name += " · фоновая проверка через прокси"
+		if confirmed[id] {
+			confirmedCount++
+		} else if len(broken) > 1 {
+			name += " · фоновая проверка"
 		}
 		names = append(names, name)
 	}
-	return fmt.Sprintf("%s %d мин: %s", prefix, minutes, strings.Join(names, ", "))
+	if confirmedCount == 0 {
+		for i := range names {
+			names[i] = strings.TrimSuffix(names[i], " · фоновая проверка")
+		}
+		return fmt.Sprintf("Состояние у пользователя неизвестно; фоновая проверка не проходит %d мин: %s", minutes, strings.Join(names, ", "))
+	}
+	return fmt.Sprintf("Сбой дольше %d мин: %s", minutes, strings.Join(names, ", "))
 }
 
-// healthDetails — строки в начало журнала отчёта: что именно не прошло.
-func (t *healthTracker) healthDetails(broken []string, now time.Time) []string {
+// healthDetails — результаты проверок для журнала отчёта.
+func (t *healthTracker) healthDetails(broken []string) []string {
 	out := []string{"--- проверка сервисов ---"}
 	for _, id := range broken {
 		name := healthNames[id]
 		if name == "" {
 			name = id
 		}
-		out = append(out, name+": "+t.detail[id]+" (не работает с "+t.since[id].Format("15:04:05")+", сейчас "+now.Format("15:04:05")+")")
+		for _, sample := range t.history[id] {
+			result := "фоновая проверка не прошла"
+			if sample.confirmed {
+				result = "сбой клиентского трафика"
+			}
+			out = append(out, sample.at.Format(time.RFC3339)+" "+name+" — "+result+": "+sample.reason)
+		}
 	}
 	return out
 }

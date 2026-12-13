@@ -414,6 +414,7 @@ func runIntercept(opts interceptOptions) error {
 		reserve, stopReserve, err := startSiteReserve(ctx, defaultSiteReserveListen, defaultStateDir, metaReserveDomains(cfg.Groups, groupNames), youtubeWARPDomains, cfg.Observe, windowsPACSettings{}, logger)
 		if err != nil {
 			logger.Warn("резерв сайтов не поднят", "err", err)
+			writeMetaReserveStatus(defaultStateDir, metaReserveStatus{State: "listen_failed"}, logger)
 		} else {
 			warpReserve = reserve
 			defer stopReserve()
@@ -422,8 +423,12 @@ func runIntercept(opts interceptOptions) error {
 				reserve.gateway = gateway
 				reserve.mu.Unlock()
 				logger.Info("резерв WARP для YouTube, Instagram и Threads поднят на своём прокси, независимо от Discord", "listen", defaultSiteReserveListen)
+			} else {
+				writeMetaReserveStatus(defaultStateDir, metaReserveStatus{State: "disabled"}, logger)
 			}
 		}
+	} else {
+		writeMetaReserveStatus(defaultStateDir, metaReserveStatus{State: "foreign_tun"}, logger)
 	}
 	if !opts.discordOff && !route.Tunnel && discordListen == "" {
 		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, logger, &foreignProxy, discordTrace)
