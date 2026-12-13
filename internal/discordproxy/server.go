@@ -47,6 +47,8 @@ type Server struct {
 	// SplitHello, если задан и вернул true для узла Discord, отправляет его
 	// ClientHello двумя записями TLS с границей внутри имени узла.
 	SplitHello func(host string) bool
+	// SkipHooks disables SplitHello and OnStall for an upstream connection.
+	SkipHooks func(net.Conn) bool
 	// PAC, если задан, отдаётся по GET /proxy.pac: сценарий автонастройки
 	// прокси, по которому браузер приводит сюда выбранные сайты.
 	PAC    func() string
@@ -424,32 +426,32 @@ func (s *Server) handle(ctx context.Context, client net.Conn) {
 	var answers atomic.Int64 // сколько раз узел ответил на отправленное клиентом
 	var finished atomic.Bool // клиент отправил первую запись с данными приложения
 	var flight atomic.Int64  // сколько узел прислал к моменту, когда клиент завершил рукопожатие
-	var asked atomic.Int64 // сколько клиент отправил к концу своего рукопожатия
+	var asked atomic.Int64   // сколько клиент отправил к концу своего рукопожатия
+	var partial atomic.Bool  // ответ узла остановился посреди записи TLS
 	records := &tlsRecords{done: &finished, down: &down, flight: &flight, up: &up, asked: &asked}
+	skipHooks := s.SkipHooks != nil && s.SkipHooks(upstream)
 	if s.NoReply > 0 {
+		drop := func() {
+			if !skipHooks && s.OnStall != nil {
+				s.OnStall(host)
+			}
+			_ = upstream.Close()
+			_ = client.Close()
+		}
 		watchCtx, stopWatch := context.WithCancel(ctx)
 		defer stopWatch()
-		go s.watch(watchCtx, host, &up, &down, &lastUp, &connDown, &flight, &pending, &asked, &answers, &finished, func() {
-			_ = upstream.Close()
-			_ = client.Close()
-		})
-	}
+		go s.watch(watchCtx, host, &up, &down, &lastUp, &connDown, &flight, &pending, &asked, &answers, &finished, drop)
 
-	var partial atomic.Bool // ответ узла остановился посреди записи TLS
-	if s.NoReply > 0 {
 		cutCtx, stopCut := context.WithCancel(ctx)
 		defer stopCut()
-		go s.watchCut(cutCtx, host, &up, &down, &connDown, &partial, func() {
-			_ = upstream.Close()
-			_ = client.Close()
-		})
+		go s.watchCut(cutCtx, host, &up, &down, &connDown, &partial, drop)
 	}
 
 	done := make(chan struct{})
 	go func() {
 		toUpstream := clientReply{countingWriter{w: upstream, n: &up, total: &stats.up, stamp: &lastUp}, records, &pending}
 		var err error
-		if own && s.SplitHello != nil && s.SplitHello(host) {
+		if own && !skipHooks && s.SplitHello != nil && s.SplitHello(host) {
 			var hello []byte
 			if hello, err = splitHello(reader, host); err == nil && hello != nil {
 				_, err = toUpstream.Write(hello)
@@ -596,9 +598,6 @@ func (s *Server) watchCut(ctx context.Context, host string, up, down, lastDown *
 			continue
 		}
 		s.warn("прокси Discord: соединение оборвано для повтора", "узел", host, "причина", "ответ узла замер посреди записи", "отправлено", up.Load(), "получено", down.Load())
-		if s.OnStall != nil {
-			s.OnStall(host)
-		}
 		drop()
 		return
 	}
@@ -702,9 +701,6 @@ func (s *Server) watch(ctx context.Context, host string, up, down, lastUp, lastD
 			continue
 		}
 		s.warn("прокси Discord: соединение оборвано для повтора", "узел", host, "причина", reason, "отправлено", sent, "получено", got)
-		if s.OnStall != nil {
-			s.OnStall(host)
-		}
 		drop()
 		return
 	}

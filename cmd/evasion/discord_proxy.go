@@ -45,16 +45,15 @@ func startDiscordDirectProxy(parent context.Context, route netbind.Route, listen
 	}
 	ctx, cancel := context.WithCancel(parent)
 	p := &discordDirectProxy{Listen: ln.Addr().String(), cancel: cancel, done: make(chan struct{})}
-	server := &discordproxy.Server{
-		Dial:        discordproxy.DialContextFunc(netbind.Dialer(route.Physical.Index)),
-		Passthrough: (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		// Сигнальные соединения голосовых серверов остаются в VPN всегда:
-		// проверка прямого пути их не покрывает, а на прямом пути провайдер
-		// душит их после рукопожатия — клиент виснет на аутентификации.
-		Reroute:   func(host string) bool { return isDiscordVoiceHost(host) || !discordDirectProven.Load() },
-		Logger:    logger,
-		StatsFile: discordProxyStatsPath,
-	}
+	discordDirectProven.Store(false)
+	server := newDiscordDirectServer(route, logger)
+	healthDone := make(chan struct{})
+	go func() {
+		defer close(healthDone)
+		if route.Tunnel {
+			watchDiscordTunnelHealth(ctx, route, logger)
+		}
+	}()
 	voice := newVoiceRouter(route.Physical, logger)
 	voice.Preload()
 	stopVoice := startVoiceObserver(ctx, route, voice, func() int {
@@ -62,6 +61,9 @@ func startDiscordDirectProxy(parent context.Context, route netbind.Route, listen
 	}, logger)
 	go func() {
 		_ = server.Serve(ctx, ln)
+		cancel()
+		<-healthDone
+		discordDirectProven.Store(false)
 		stopVoice()
 		voice.Close()
 		close(p.done)
@@ -69,11 +71,25 @@ func startDiscordDirectProxy(parent context.Context, route netbind.Route, listen
 	return p, nil
 }
 
+func newDiscordDirectServer(route netbind.Route, logger *slog.Logger) *discordproxy.Server {
+	return &discordproxy.Server{
+		Dial:        discordproxy.DialContextFunc(netbind.Dialer(route.Physical.Index)),
+		Passthrough: (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		// Сигнальные соединения голосовых серверов остаются в VPN всегда:
+		// проверка прямого пути их не покрывает, а на прямом пути провайдер
+		// душит их после рукопожатия — клиент виснет на аутентификации.
+		Reroute:   func(host string) bool { return isDiscordVoiceHost(host) || !discordDirectProven.Load() },
+		NoReply:   discordNoReply,
+		Logger:    logger,
+		StatsFile: discordProxyStatsPath,
+	}
+}
+
 // startDiscordWatchProxy — тот же loopback-прокси для сети без стороннего VPN.
 // Маршрут он не меняет: соединения идут обычным путём под десинк. Нужен он,
 // чтобы журнал показывал, на каком узле застрял клиент, и чтобы соединение без
 // ответа обрывалось сразу — клиент повторяет его уже со следующей стратегией.
-func startDiscordWatchProxy(parent context.Context, listen string, logger *slog.Logger) (*discordDirectProxy, error) {
+func startDiscordWatchProxy(parent context.Context, listen string, logger *slog.Logger, foreign *discordForeignProxy) (*discordDirectProxy, error) {
 	ln, err := net.Listen("tcp4", listen)
 	if err != nil {
 		return nil, fmt.Errorf("не удалось открыть локальный прокси Discord: %w", err)
@@ -87,12 +103,7 @@ func startDiscordWatchProxy(parent context.Context, listen string, logger *slog.
 	var server *discordproxy.Server
 	picker.onPick = func() { server.Drop(discordAddrHost) }
 	split := newHelloSplit(logger)
-	server = &discordproxy.Server{Dial: picker.dial, Passthrough: dial, NoReply: discordNoReply, Logger: logger, StatsFile: discordProxyStatsPath, SplitHello: split.enabled, OnStall: func(host string) {
-		split.stalled(host)
-		if discordAddrHost(host) {
-			picker.recheck()
-		}
-	}}
+	server = newDiscordWatchServer(foreign, picker, dial, split, logger)
 	reconnectVoice := func() { server.Drop(isDiscordVoiceHost) }
 	voiceReconnect.Store(&reconnectVoice)
 	context.AfterFunc(ctx, func() { voiceReconnect.CompareAndSwap(&reconnectVoice, nil) })
@@ -105,6 +116,24 @@ func startDiscordWatchProxy(parent context.Context, listen string, logger *slog.
 		close(p.done)
 	}()
 	return p, nil
+}
+
+func newDiscordWatchServer(foreign *discordForeignProxy, picker *discordAddrPicker, passthrough discordproxy.DialContextFunc, split *helloSplit, logger *slog.Logger) *discordproxy.Server {
+	return &discordproxy.Server{
+		Dial:        foreign.dial(picker.dial),
+		Passthrough: foreign.dial(passthrough),
+		NoReply:     discordNoReply,
+		Logger:      logger,
+		StatsFile:   discordProxyStatsPath,
+		SplitHello:  split.enabled,
+		SkipHooks:   isForeignDiscordConn,
+		OnStall: func(host string) {
+			split.stalled(host)
+			if discordAddrHost(host) {
+				picker.recheck()
+			}
+		},
+	}
 }
 
 // discordProxyStatsPath — сводка соединений клиента Discord для отчёта об ошибке.
@@ -130,9 +159,6 @@ func detectBypassRoute(logger *slog.Logger) netbind.Route {
 		return netbind.Route{}
 	}
 	if !route.Tunnel {
-		// VPN в режиме прокси туннеля не создаёт: маршрут прежний, но программы,
-		// читающие настройки Windows, ходят через него.
-		logProxyVPN(logger, currentProxyVPN(), route.Default.Name)
 		return route
 	}
 	windivert.SetExcludedInterface(route.Default.Index)
@@ -143,12 +169,16 @@ func detectBypassRoute(logger *slog.Logger) netbind.Route {
 
 // proxyVPN — сторонний VPN без туннеля: прокси в настройках Windows или, если
 // его там нет, запущенная программа VPN с собственным локальным портом.
-type proxyVPN struct{ proxy, client string }
+type proxyVPN struct{ proxy, client, manual string }
 
 func currentProxyVPN() proxyVPN {
 	if settings, err := (windowsPACSettings{}).Snapshot(); err == nil {
 		if proxy := foreignProxy(settings); proxy != "" {
-			return proxyVPN{proxy: proxy}
+			v := proxyVPN{proxy: proxy}
+			if settings.ProxyEnable != 0 {
+				v.manual = strings.TrimSpace(settings.ProxyServer)
+			}
+			return v
 		}
 	}
 	if clients := gamefilter.SystemImages(vpnClientImages...); len(clients) > 0 {
@@ -160,7 +190,7 @@ func currentProxyVPN() proxyVPN {
 func logProxyVPN(logger *slog.Logger, v proxyVPN, adapter string) {
 	switch {
 	case v.proxy != "":
-		logger.Warn("маршрут по умолчанию: VPN-туннеля нет, в Windows включён сторонний прокси", "прокси", v.proxy, "по_умолчанию", adapter)
+		logger.Warn("маршрут по умолчанию: VPN-туннеля нет, в Windows включён сторонний прокси", "по_умолчанию", adapter)
 	case v.client != "":
 		logger.Warn("маршрут по умолчанию: VPN-туннеля нет, запущен VPN-клиент", "клиент", v.client, "по_умолчанию", adapter)
 	default:
@@ -171,8 +201,9 @@ func logProxyVPN(logger *slog.Logger, v proxyVPN, adapter string) {
 // watchProxyVPN пишет в журнал, когда VPN в режиме прокси включили или
 // выключили при работающем обходе. Смена подтверждается второй проверкой:
 // клиент меняет настройки в несколько шагов.
-func watchProxyVPN(ctx context.Context, detect func() proxyVPN, interval time.Duration, changed func(proxyVPN)) {
-	current, candidate, streak := detect(), proxyVPN{}, 0
+func watchProxyVPN(ctx context.Context, current proxyVPN, detect func() proxyVPN, interval time.Duration, changed func(proxyVPN)) {
+	var candidate proxyVPN
+	streak := 0
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -251,74 +282,74 @@ func startDiscordSelfCheck(ctx context.Context, route netbind.Route, logger *slo
 			}
 			discordUpdateSelfCheck(ctx, path.name, path.dial, logger)
 		}
-		if !route.Tunnel {
+	}()
+}
+
+func watchDiscordTunnelHealth(ctx context.Context, route netbind.Route, logger *slog.Logger) {
+	// При стороннем VPN Discord идёт через VPN, пока тот отвечает: на
+	// прямом пути провайдер то пропускает соединения, то замораживает их
+	// после рукопожатия, и разовая удачная проверка этого не ловит. Прямой
+	// путь — резерв: на него Discord уходит, только когда путь через VPN
+	// дважды подряд не прошёл обмен, а прямой дважды подряд прошёл.
+	// Проверка идёт всё время работы и возвращает Discord в VPN, как только
+	// тот оживает.
+	direct := netbind.Dialer(route.Physical.Index)
+	viaVPN := (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+	var gate discordDirectGate
+	vpnFails, bothDown := 0, false
+	for ctx.Err() == nil {
+		vpnErr := discordGatewayExchange(ctx, viaVPN)
+		if ctx.Err() != nil {
 			return
 		}
-		// При стороннем VPN Discord идёт через VPN, пока тот отвечает: на
-		// прямом пути провайдер то пропускает соединения, то замораживает их
-		// после рукопожатия, и разовая удачная проверка этого не ловит. Прямой
-		// путь — резерв: на него Discord уходит, только когда путь через VPN
-		// дважды подряд не прошёл обмен, а прямой дважды подряд прошёл.
-		// Проверка идёт всё время работы и возвращает Discord в VPN, как только
-		// тот оживает.
-		direct := netbind.Dialer(route.Physical.Index)
-		viaVPN := (&net.Dialer{Timeout: 10 * time.Second}).DialContext
-		var gate discordDirectGate
-		vpnFails, bothDown := 0, false
-		for {
-			vpnErr := discordGatewayExchange(ctx, viaVPN)
+		if vpnErr == nil {
+			vpnFails = 0
+		} else {
+			vpnFails++
+		}
+		useDirect, reason := false, ""
+		if vpnFails >= 2 {
+			if err := discordGatewayExchange(ctx, direct); err != nil {
+				reason = "обмен с gateway: " + err.Error()
+			} else if download, ok := discordDownloadCheck(ctx, direct); !ok {
+				reason = "загрузка: " + download
+			}
 			if ctx.Err() != nil {
 				return
 			}
-			if vpnErr == nil {
-				vpnFails = 0
-			} else {
-				vpnFails++
-			}
-			useDirect, reason := false, ""
-			if vpnFails >= 2 {
-				if err := discordGatewayExchange(ctx, direct); err != nil {
-					reason = "обмен с gateway: " + err.Error()
-				} else if download, ok := discordDownloadCheck(ctx, direct); !ok {
-					reason = "загрузка: " + download
-				}
-				if ctx.Err() != nil {
-					return
-				}
-				useDirect, _ = gate.observe(reason == "")
-			} else {
-				gate = discordDirectGate{}
-			}
-			was := discordDirectProven.Swap(useDirect)
-			switch {
-			case useDirect && !was:
-				logger.Warn("Discord: путь через VPN не отвечает, прямой прошёл полный обмен — новые соединения идут напрямую", "vpn", vpnErr)
-			case !useDirect && was && vpnFails == 0:
-				logger.Info("Discord: путь через VPN снова отвечает, новые соединения идут через VPN")
-			case !useDirect && was:
-				logger.Warn("Discord: прямой путь перестал работать, соединения идут через VPN", "причина", reason)
-			}
-			down := vpnFails >= 2 && reason != ""
-			if down && !bothDown {
-				logger.Warn("Discord не отвечает ни через VPN, ни напрямую", "vpn", vpnErr, "напрямую", reason)
-			}
-			bothDown = down
-			wait := 2 * time.Minute
-			switch {
-			case vpnFails == 1:
-				wait = 10 * time.Second
-			case vpnFails >= 2 && reason == "" && !useDirect:
-				wait = 5 * time.Second
-			case vpnFails >= 2:
-				wait = 30 * time.Second
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(wait):
-			}
+			useDirect, _ = gate.observe(reason == "")
+		} else {
+			gate = discordDirectGate{}
 		}
-	}()
+		was := discordDirectProven.Swap(useDirect)
+		switch {
+		case useDirect && !was:
+			logger.Warn("Discord: путь через VPN не отвечает, прямой прошёл полный обмен — новые соединения идут напрямую", "vpn", vpnErr)
+		case !useDirect && was && vpnFails == 0:
+			logger.Info("Discord: путь через VPN снова отвечает, новые соединения идут через VPN")
+		case !useDirect && was:
+			logger.Warn("Discord: прямой путь перестал работать, соединения идут через VPN", "причина", reason)
+		}
+		down := vpnFails >= 2 && reason != ""
+		if down && !bothDown {
+			logger.Warn("Discord не отвечает ни через VPN, ни напрямую", "vpn", vpnErr, "напрямую", reason)
+		}
+		bothDown = down
+		wait := 2 * time.Minute
+		switch {
+		case vpnFails == 1:
+			wait = 10 * time.Second
+		case vpnFails >= 2 && reason == "" && !useDirect:
+			wait = 5 * time.Second
+		case vpnFails >= 2:
+			wait = 30 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
 }
 
 var discordAssetRef = regexp.MustCompile(`/assets/[A-Za-z0-9._-]+\.js`)
