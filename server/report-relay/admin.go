@@ -129,6 +129,7 @@ label{display:grid;gap:.2rem}input,button{padding:.45rem;font:inherit}button{cur
 </section>{{else}}<p>Статистика активности недоступна.</p>{{end}}
 <form action="/admin">
 {{if .Back}}<input type="hidden" name="group_service" value="{{.GroupService}}">{{end}}
+{{if .ListQuery}}<input type="hidden" name="list" value="{{.ListQuery}}">{{end}}
 {{range .Filters}}<label>{{.Label}} <input name="{{.Key}}" value="{{.Value}}" maxlength="100"></label>{{end}}
 <button>Фильтровать</button> <a href="/admin">Сбросить</a>
 </form>
@@ -161,6 +162,7 @@ type adminView struct {
 	Bot, Next    string
 	Back         string
 	GroupService string
+	ListQuery    string
 	Confirm      bool
 	Authorized   bool
 	Activity     *activityCounts
@@ -317,13 +319,26 @@ func (r *relay) showAdmin(w http.ResponseWriter, req *http.Request) {
 	}
 	prefix += ")"
 	drill := p.Has("group_service")
+	listParams := p
+	if drill {
+		listParams, _ = url.ParseQuery(p.Get("list"))
+	}
+	list := make(url.Values)
+	for _, filter := range view.Filters {
+		if v := strings.TrimSpace(listParams.Get(filter.Key)); v != "" {
+			list.Set(filter.Key, truncateRunes(v, 100))
+		}
+	}
+	for _, key := range []string{"before", "before_service"} {
+		if listParams.Has(key) {
+			list.Set(key, truncateRunes(listParams.Get(key), 100))
+		}
+	}
+	listQuery := list.Encode()
 	var query string
 	if drill {
-		back := req.URL.Query()
-		back.Del("group_service")
-		back.Del("before")
-		back.Del("before_service")
-		view.Back = "/admin?" + back.Encode()
+		view.ListQuery = listQuery
+		view.Back = (&url.URL{Path: "/admin", RawQuery: listQuery}).String()
 		query = prefix + ` SELECT ` + columns + `, 1, received, received FROM members WHERE service = ?`
 		view.GroupService = truncateRunes(p.Get("group_service"), 100)
 		args = append(args, view.GroupService)
@@ -377,6 +392,10 @@ func (r *relay) showAdmin(w http.ResponseWriter, req *http.Request) {
 			detail := req.URL.Query()
 			detail.Del("before")
 			detail.Del("before_service")
+			detail.Del("list")
+			if listQuery != "" {
+				detail.Set("list", listQuery)
+			}
 			detail.Set("install", row.Install)
 			detail.Set("kind", row.Kind)
 			detail.Set("group_service", row.Service)

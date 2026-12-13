@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -296,10 +297,34 @@ func TestAdminGroupsReportsByInstallServiceAndKind(t *testing.T) {
 	if strings.Contains(filtered, "Instagram —") || strings.Contains(filtered, "Отчётов: 2") || !strings.Contains(filtered, "Threads — 2") {
 		t.Fatalf("filters did not apply to groups and totals: %s", filtered)
 	}
-	drill := page("/admin?group_service=Threads&kind=bypass_broken&install=" + installA)
+	groupPath := func(body string) string {
+		t.Helper()
+		for _, part := range strings.Split(body, `href="`)[1:] {
+			href, _, _ := strings.Cut(part, `"`)
+			path, err := url.Parse(html.UnescapeString(href))
+			if err == nil && path.Query().Get("group_service") == "Threads" && path.Query().Get("install") == installA {
+				return path.String()
+			}
+		}
+		t.Fatalf("group link missing: %s", body)
+		return ""
+	}
+	drill := page(groupPath(grouped))
 	if !strings.Contains(drill, "/admin/report/1") || !strings.Contains(drill, "/admin/report/2") ||
 		strings.Contains(drill, "/admin/report/3") || strings.Contains(drill, "/admin/report/4") {
 		t.Fatalf("incorrect group membership: %s", drill)
+	}
+	if !strings.Contains(drill, `href="/admin">← К группам`) {
+		t.Fatalf("back link from unfiltered table did not clear group filters: %s", drill)
+	}
+	list := "/admin?before=10&before_service=Threads&service=Threads&version=2.0.107"
+	for _, path := range []string{groupPath(page(list)), groupPath(page(list)) + "&before=2&before_service=Discord"} {
+		if got := page(path); !strings.Contains(got, `href="`+html.EscapeString(list)+`">← К группам`) {
+			t.Fatalf("back link did not preserve original filters and cursor: %s", got)
+		}
+	}
+	if got := page("/admin?group_service=Threads&kind=bypass_broken&install=" + installA); !strings.Contains(got, `href="/admin">← К группам`) {
+		t.Fatalf("direct group link did not fall back to /admin: %s", got)
 	}
 }
 
