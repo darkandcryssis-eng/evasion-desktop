@@ -222,6 +222,20 @@ func TestEvolverRunsOnPhysicalAdapterWithTUN(t *testing.T) {
 	}
 }
 
+func TestEvolverRouteCurrentIgnoresNonTunnelDefaultAdapterChange(t *testing.T) {
+	start := netbind.Route{Default: netbind.Adapter{Index: 1}, Physical: netbind.Adapter{Index: 1}}
+	current := start
+	current.Default.Index = 2
+	detect := func() (netbind.Route, error) { return current, nil }
+	if !discordEvolverRouteCurrent(start, detect) {
+		t.Fatal("unbound selection should follow the new default when the physical adapter is unchanged")
+	}
+	start.Tunnel, current.Tunnel = true, true
+	if discordEvolverRouteCurrent(start, detect) {
+		t.Fatal("bound selection must wait for interception to be rebuilt when the TUN changes")
+	}
+}
+
 func TestEvolverFallsBackToSiteWhenManifestIsFrozen(t *testing.T) {
 	cfg, err := loadConfig(filepath.Join("..", "..", "examples", "config.json"))
 	if err != nil {

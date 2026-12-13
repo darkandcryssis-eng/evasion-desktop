@@ -114,7 +114,8 @@ func discordEvolverRouteDial(route netbind.Route, bind func(uint32) netbind.Dial
 func discordEvolverRouteCurrent(start netbind.Route, detect func() (netbind.Route, error)) bool {
 	current, err := detect()
 	return err == nil && current.Tunnel == start.Tunnel &&
-		current.Default.Index == start.Default.Index && current.Physical.Index == start.Physical.Index
+		(!start.Tunnel || current.Default.Index == start.Default.Index) &&
+		current.Physical.Index == start.Physical.Index
 }
 
 func newDiscordEvolver(provider proxy.MultiGroupProvider, dial netbind.DialContextFunc, logger *slog.Logger) *discordEvolver {
