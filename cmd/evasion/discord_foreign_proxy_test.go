@@ -20,6 +20,9 @@ func TestParseWindowsProxyServer(t *testing.T) {
 	}{
 		{"proxy.test:3128", "http", "proxy.test:3128"},
 		{"HTTP=other.test:8080; HTTPS=proxy.test:443", "http", "proxy.test:443"},
+		{"http=127.0.0.1:8080;socks=127.0.0.1:1080", "socks5", "127.0.0.1:1080"},
+		{"socks5=other.test:1080; https=proxy.test:443", "http", "proxy.test:443"},
+		{"socks=other.test:1080; proxy.test:3128", "http", "proxy.test:3128"},
 		{"socks=proxy.test:1080", "socks5", "proxy.test:1080"},
 		{"http://proxy.test:3128", "http", "proxy.test:3128"},
 		{"https://proxy.test:8443", "https", "proxy.test:8443"},

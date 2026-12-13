@@ -27,15 +27,16 @@ func parseWindowsProxyServer(value string) (windowsProxyEndpoint, bool) {
 	var best windowsProxyEndpoint
 	var priority int
 	for entry := range strings.SplitSeq(value, ";") {
-		scheme, rank := "http", 2
+		scheme, rank := "http", 3
 		if key, endpoint, found := strings.Cut(entry, "="); found {
 			entry = endpoint
 			switch strings.ToLower(strings.TrimSpace(key)) {
 			case "https":
 				rank = 3
 			case "http":
+				rank = 1
 			case "socks", "socks5":
-				scheme, rank = "socks5", 1
+				scheme, rank = "socks5", 2
 			default:
 				continue
 			}
