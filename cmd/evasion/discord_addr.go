@@ -469,12 +469,10 @@ func discordAddrPublic(ip string) bool {
 }
 
 func (p *discordAddrPicker) scan(ctx context.Context) bool {
-	own, pool := p.candidates(ctx)
 	p.mu.Lock()
 	prior := append([]string(nil), p.good...)
 	had := len(prior) > 0 && !p.restored
 	p.mu.Unlock()
-	own, pool = discordAddrWithout(own, prior), discordAddrWithout(pool, prior)
 	// Первый же прошедший адрес идёт в дело сразу: замороженные соседи
 	// отвечают только по таймауту, ждать их клиенту незачем.
 	var pickMu sync.Mutex
@@ -509,14 +507,17 @@ func (p *discordAddrPicker) scan(ctx context.Context) bool {
 	// Группы проверяются одновременно. Адрес прошлого итога берётся первым,
 	// за ним собственные адреса Discord, последними посторонние той же сети.
 	priorDone, ownDone, poolDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	var ownGood, ownReport, poolGood, poolReport []string
+	var own, ownGood, ownReport, poolGood, poolReport []string
 	go func() {
-		defer close(ownDone)
-		ownGood, ownReport = p.test(ctx, own, after(priorDone, discordAddrPriorGrace))
-	}()
-	go func() {
-		defer close(poolDone)
+		var pool []string
+		own, pool = p.candidates(ctx)
+		own, pool = discordAddrWithout(own, prior), discordAddrWithout(pool, prior)
+		go func() {
+			defer close(ownDone)
+			ownGood, ownReport = p.test(ctx, own, after(priorDone, discordAddrPriorGrace))
+		}()
 		poolGood, poolReport = p.test(ctx, pool, after(ownDone, discordAddrPoolGrace))
+		close(poolDone)
 	}()
 	good, report := p.test(ctx, prior, early)
 	close(priorDone)

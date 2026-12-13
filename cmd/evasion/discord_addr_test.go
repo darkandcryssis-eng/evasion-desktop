@@ -274,6 +274,49 @@ func TestDiscordAddrClientDoesNotWaitWithoutAnyWorkingAddress(t *testing.T) {
 	}
 }
 
+func TestDiscordAddrRestoredAddressDoesNotWaitForNewDNSCandidates(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const saved = "8.6.112.0"
+		const host = "discord.com"
+		f := newAddrFixture(nil, map[string]bool{saved: true}, map[string]bool{saved + "|" + host: true})
+		f.p.good, f.p.restored = []string{saved}, true
+		f.p.base = func(_ context.Context, network, addr string) (net.Conn, error) {
+			if network != "tcp4" || addr != saved+":443" {
+				t.Fatalf("dialed %s %s rather than the working restored address", network, addr)
+			}
+			conn, peer := net.Pipe()
+			peer.Close()
+			return conn, nil
+		}
+		dnsStarted := make(chan struct{})
+		var once sync.Once
+		f.p.lookup = func(ctx context.Context, _ string) ([]string, error) {
+			once.Do(func() { close(dnsStarted) })
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			f.p.scan(ctx)
+		}()
+		<-dnsStarted
+		start := time.Now()
+		conn, err := f.p.dial(t.Context(), "tcp", host+":443")
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		if elapsed := time.Since(start); elapsed >= discordAddrFirstWait {
+			t.Errorf("live dial waited %v for new DNS candidates", elapsed)
+		}
+		cancel()
+		<-done
+	})
+}
+
 // Адрес прошлого запуска сегодня заморожен: клиент ждёт проверку и уходит на
 // первый рабочий адрес, не дожидаясь таймаута замороженных.
 func TestDiscordAddrStaleRestoredAddressIsReplacedBeforeClientConnects(t *testing.T) {
