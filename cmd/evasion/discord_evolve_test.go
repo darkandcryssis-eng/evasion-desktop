@@ -291,7 +291,7 @@ func TestDiscordStartupHealthWakesEvolverForStalledHost(t *testing.T) {
 				return nil, context.Canceled
 			}, slog.New(slog.DiscardHandler))
 			e.wake = wake
-			health := discordTunnelHealth{startupFailure: func(host string) { wake <- host }}
+			health := discordTunnelHealth{onDirectFailure: func(host string) { wake <- host }}
 			health.check(ctx, nil, nil,
 				func(context.Context, netbind.DialContextFunc) error {
 					if want == discordGatewayHost {
