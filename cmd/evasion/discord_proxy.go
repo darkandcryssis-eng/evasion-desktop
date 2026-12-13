@@ -46,7 +46,18 @@ func startDiscordDirectProxy(parent context.Context, route netbind.Route, listen
 	p := &discordDirectProxy{Listen: ln.Addr().String(), cancel: cancel, done: make(chan struct{})}
 	discordVPNFallback.Store(false)
 	dials := newDiscordTunnelDials(route, netbind.Dialer)
+	var picker *discordAddrPicker
+	if route.Tunnel && route.Physical.Index != 0 {
+		dials, picker = newDiscordTunnelPicker(dials, discordAddrPath, logger)
+	}
 	server := newDiscordDirectServer(discordTunnelDials{direct: traceDiscordDial(trace, dials.direct), vpn: dials.vpn}, logger)
+	pickerDone := make(chan struct{})
+	go func() {
+		defer close(pickerDone)
+		if picker != nil {
+			picker.run(ctx)
+		}
+	}()
 	healthDone := make(chan struct{})
 	go func() {
 		defer close(healthDone)
@@ -54,6 +65,9 @@ func startDiscordDirectProxy(parent context.Context, route netbind.Route, listen
 			watchDiscordTunnelHealth(ctx, dials, logger, onDirectFailure)
 		}
 	}()
+	if route.Tunnel {
+		startDiscordSelfCheck(ctx, dials, logger)
+	}
 	voice := newVoiceRouter(route.Physical, logger)
 	voice.Preload()
 	stopVoice := startVoiceObserver(ctx, route, voice, func() int {
@@ -63,6 +77,7 @@ func startDiscordDirectProxy(parent context.Context, route netbind.Route, listen
 		_ = server.Serve(ctx, ln)
 		cancel()
 		<-healthDone
+		<-pickerDone
 		discordVPNFallback.Store(false)
 		stopVoice()
 		voice.Close()
@@ -73,6 +88,14 @@ func startDiscordDirectProxy(parent context.Context, route netbind.Route, listen
 
 type discordTunnelDials struct {
 	vpn, direct netbind.DialContextFunc
+}
+
+func newDiscordTunnelPicker(dials discordTunnelDials, savedPath string, logger *slog.Logger) (discordTunnelDials, *discordAddrPicker) {
+	picker := newDiscordAddrPicker(dials.direct, logger)
+	picker.serves = discordAddrServes(selfProbeDial(dials.direct))
+	picker.restoreFrom(savedPath)
+	dials.direct = picker.dial
+	return dials, picker
 }
 
 func newDiscordTunnelDials(route netbind.Route, bind func(uint32) netbind.DialContextFunc) discordTunnelDials {
@@ -278,7 +301,7 @@ var discordSelfCheckHosts = []string{"updates.discord.com", "discord.com", "gate
 // проверяет TCP и TLS до узлов Discord и пишет итог в журнал: по маршруту по
 // умолчанию и, если он занят VPN, отдельно через физический адаптер. Журнал
 // тогда сам отвечает, где рвётся соединение, без ручных команд.
-func startDiscordSelfCheck(ctx context.Context, route netbind.Route, logger *slog.Logger) {
+func startDiscordSelfCheck(ctx context.Context, dials discordTunnelDials, logger *slog.Logger) {
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -289,18 +312,14 @@ func startDiscordSelfCheck(ctx context.Context, route netbind.Route, logger *slo
 			name string
 			dial netbind.DialContextFunc
 		}{{"по умолчанию", (&net.Dialer{}).DialContext}}
-		if route.Tunnel {
-			dials := newDiscordTunnelDials(route, netbind.Dialer)
-			paths[0].name, paths[0].dial = "мимо VPN", dials.direct
+		if dials.direct != nil {
+			paths[0].name, paths[0].dial = "мимо VPN", selfProbeDial(dials.direct)
 			paths = append(paths, struct {
 				name string
 				dial netbind.DialContextFunc
-			}{"через VPN", dials.vpn})
+			}{"через VPN", selfProbeDial(dials.vpn)})
 		}
 		for _, path := range paths {
-			if route.Tunnel {
-				path.dial = selfProbeDial(path.dial)
-			}
 			result := "ok: Hello, пинг и ответ на вход получены"
 			if err := discordGatewayExchange(ctx, path.dial); err != nil {
 				result = "СОРВАН: " + err.Error()

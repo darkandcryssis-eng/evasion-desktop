@@ -381,13 +381,14 @@ func runIntercept(opts interceptOptions) error {
 		// Telegram: без него звонки теряют резервный туннель WARP.
 		voice = voiceMode{enabled: voice.enabled && !voice.probe, telegramOnly: true}
 		logger.Info("Discord выключен в списке сервисов: его трафик не трогается")
-	} else {
-		startDiscordSelfCheck(ctx, route, logger)
+	} else if !route.Tunnel {
+		startDiscordSelfCheck(ctx, discordTunnelDials{}, logger)
 	}
 	if !opts.discordOff && route.Tunnel && discordListen == "" {
 		dp, err := startDiscordDirectProxy(ctx, route, defaultDiscordTunnelListen, logger, wakeDiscord, discordTrace)
 		if err != nil {
 			logger.Error("прямой маршрут Discord мимо VPN недоступен", "err", err)
+			startDiscordSelfCheck(ctx, newDiscordTunnelDials(route, netbind.Dialer), logger)
 		} else {
 			discordListen, discordForce = dp.Listen, true
 			defer dp.Close()

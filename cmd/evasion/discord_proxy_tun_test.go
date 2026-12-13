@@ -4,12 +4,15 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -223,6 +226,59 @@ func TestDiscordTUNServerUsesDetectedAdapterIndexes(t *testing.T) {
 	discordVPNFallback.Store(true)
 	if !server.Reroute("gateway.discord.gg") {
 		t.Fatal("proven VPN fallback does not route new gateway connections")
+	}
+}
+
+func TestDiscordTUNPickerUsesSavedAddressOnPhysicalAdapterOnly(t *testing.T) {
+	const physical, vpn = 13, 42
+	const saved, target = "8.6.112.0", discordGatewayHost + ":443"
+	type dialCall struct {
+		index            uint32
+		network, address string
+	}
+	var calls []dialCall
+	dials := newDiscordTunnelDials(netbind.Route{
+		Tunnel: true, Default: netbind.Adapter{Index: vpn}, Physical: netbind.Adapter{Index: physical},
+	}, func(index uint32) netbind.DialContextFunc {
+		return func(_ context.Context, network, address string) (net.Conn, error) {
+			calls = append(calls, dialCall{index, network, address})
+			conn, peer := net.Pipe()
+			peer.Close()
+			return conn, nil
+		}
+	})
+	path := t.TempDir() + "/addr.json"
+	data, err := json.Marshal(discordAddrSaved{Addrs: []string{saved}, At: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.DiscardHandler)
+	dials, picker := newDiscordTunnelPicker(dials, path, logger)
+	if len(picker.good) != 1 || picker.good[0] != saved || picker.pin != nil || picker.path != "" {
+		t.Fatalf("TUN picker should load the saved address without rewriting shared state: %v", picker.good)
+	}
+	picker.probe(t.Context(), saved)
+	picker.serves(t.Context(), saved, discordGatewayHost)
+	picker.served[saved+"|"+discordGatewayHost] = true
+	picker.settle()
+
+	server := newDiscordDirectServer(dials, logger)
+	for _, dial := range []netbind.DialContextFunc{netbind.DialContextFunc(server.Dial), selfProbeDial(dials.direct), dials.vpn} {
+		conn, err := dial(t.Context(), "tcp", target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+	}
+	want := []dialCall{
+		{physical, "tcp4", saved + ":443"}, {physical, "tcp4", saved + ":443"},
+		{physical, "tcp4", saved + ":443"}, {physical, "tcp4", saved + ":443"}, {vpn, "tcp", target},
+	}
+	if !slices.Equal(calls, want) {
+		t.Fatalf("dial calls = %v, want %v", calls, want)
 	}
 }
 

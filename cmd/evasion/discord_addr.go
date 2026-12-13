@@ -153,17 +153,21 @@ func newDiscordAddrPicker(base netbind.DialContextFunc, logger *slog.Logger) *di
 	p.probe = func(ctx context.Context, ip string) (string, bool) {
 		return discordDownloadCheck(ctx, selfProbeDial(pinnedDial(base, ip)))
 	}
-	p.serves = func(ctx context.Context, ip, host string) bool {
+	p.serves = discordAddrServes(base)
+	return p
+}
+
+func discordAddrServes(dial netbind.DialContextFunc) func(context.Context, string, string) bool {
+	return func(ctx context.Context, ip, host string) bool {
 		ctx, cancel := context.WithTimeout(ctx, discordAddrVerify)
 		defer cancel()
-		raw, err := base(ctx, "tcp4", net.JoinHostPort(ip, "443"))
+		raw, err := dial(ctx, "tcp4", net.JoinHostPort(ip, "443"))
 		if err != nil {
 			return false
 		}
 		defer raw.Close()
 		return tls.Client(raw, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}).HandshakeContext(ctx) == nil
 	}
-	return p
 }
 
 func pinnedDial(base netbind.DialContextFunc, ip string) netbind.DialContextFunc {
@@ -441,10 +445,14 @@ func (p *discordAddrPicker) servesCached(ctx context.Context, ip, host string) b
 // проверки соединения клиента ждут (awaitFirst): адрес прошлого запуска
 // сегодня может быть заморожен, а застрявшее соединение клиент повторяет нескоро.
 func (p *discordAddrPicker) restore() {
-	if p.path == "" {
+	p.restoreFrom(p.path)
+}
+
+func (p *discordAddrPicker) restoreFrom(path string) {
+	if path == "" {
 		return
 	}
-	data, err := os.ReadFile(p.path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return
 	}
@@ -623,10 +631,10 @@ func (p *discordAddrPicker) dial(ctx context.Context, network, addr string) (net
 	if err != nil || !discordAddrPorts[port] || !discordAddrHost(host) || net.ParseIP(host) != nil {
 		return p.base(ctx, network, addr)
 	}
-	start := time.Now()
-	dialCtx, cancelDial := context.WithDeadline(ctx, start.Add(discordAddrConnect))
+	dialCtx, cancelDial := context.WithTimeout(ctx, discordAddrConnect)
 	defer cancelDial()
-	pickCtx, cancelPick := context.WithDeadline(dialCtx, start.Add(discordAddrConnect-discordAddrFallbackReserve))
+	deadline, _ := dialCtx.Deadline()
+	pickCtx, cancelPick := context.WithDeadline(dialCtx, deadline.Add(-discordAddrFallbackReserve))
 	defer cancelPick()
 	p.awaitFirst(pickCtx)
 	p.mu.Lock()

@@ -172,6 +172,28 @@ func TestDiscordAddrSlowCandidatesLeaveTimeForGatewayFallback(t *testing.T) {
 	}
 }
 
+func TestDiscordAddrShortHealthDeadlineLeavesTimeForDirectDial(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+		defer cancel()
+		const host = "discord.com:443"
+		picker := newDiscordAddrPicker(func(ctx context.Context, _, address string) (net.Conn, error) {
+			deadline, _ := ctx.Deadline()
+			if address != host || time.Until(deadline) != discordAddrFallbackReserve {
+				t.Fatalf("fallback to %s with %v left", address, time.Until(deadline))
+			}
+			conn, peer := net.Pipe()
+			peer.Close()
+			return conn, nil
+		}, nil)
+		conn, err := picker.dial(ctx, "tcp4", host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+	})
+}
+
 func TestDiscordAddrAdoptsFirstWorkingAddressPinsHostsAndRemembers(t *testing.T) {
 	f := newAddrFixture(
 		map[string][]string{"discord.com": {"162.159.136.232", "162.159.138.232"}},
