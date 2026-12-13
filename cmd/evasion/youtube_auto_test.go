@@ -849,6 +849,7 @@ func TestYouTubeVerifiedCandidateKeepsFallbackUntilDirectIsStable(t *testing.T) 
 	a, _ := recoveryFixture(t)
 	var routes []bool
 	a.route = func(enabled bool) { routes = append(routes, enabled) }
+	a.tunnelMeasure = func(context.Context, string, bool) []youtubeCheck { return goodYouTubeChecks(true) }
 	a.media = a.p.media
 	a.setFallback(true)
 	a.measure = func(_ context.Context, name string, _ bool) []youtubeCheck {

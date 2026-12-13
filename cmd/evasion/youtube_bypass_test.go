@@ -114,6 +114,38 @@ func TestYouTubeVPNModeDoesNotReselectGatewayFailingOneTLSShape(t *testing.T) {
 	}
 }
 
+func TestYouTubeVPNModeReturnsToVerifiedDirectWhenReserveFails(t *testing.T) {
+	a, _ := recoveryFixture(t)
+	a.media, _ = a.p.mediaHost()
+	b := newYouTubeBypass(a.p, nil, nil, nil)
+	b.bindRecovery(a, quietLog)
+	vpnWorks := true
+	a.tunnelMeasure = func(context.Context, string, bool) []youtubeCheck {
+		checks := goodYouTubeChecks(true)
+		if !vpnWorks {
+			checks[2] = youtubeCheck{Target: "media_transport", Stage: "tls"}
+		}
+		return checks
+	}
+	a.measure = func(_ context.Context, name string, _ bool) []youtubeCheck {
+		return goodYouTubeChecks(name == "split-forward")
+	}
+	a.enableFallback(t.Context(), a.identity(), a.media, false, false)
+	if !b.Router.UsingTunnel() {
+		t.Fatal("healthy VPN reserve was not selected")
+	}
+
+	vpnWorks = false
+	a.round(t.Context())
+	if !b.Router.UsingTunnel() || a.p.current() != "current" {
+		t.Fatal("route changed before a direct profile was verified")
+	}
+	a.round(t.Context())
+	if a.p.current() != "split-forward" || a.fallback || b.Router.UsingTunnel() || a.state.Route != "direct" {
+		t.Fatalf("failing VPN was retained after verifying direct profile: profile=%q route=%q", a.p.current(), a.state.Route)
+	}
+}
+
 func TestYouTubeDeepSiteCheckNeedsFullPage(t *testing.T) {
 	for _, tc := range []struct {
 		name string

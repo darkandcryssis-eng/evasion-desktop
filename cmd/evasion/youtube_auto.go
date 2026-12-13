@@ -1434,6 +1434,9 @@ func (a *youtubeRecovery) adopt(ctx context.Context, name, id, media string, obs
 	a.checkedShape = [2]bool{true, true}
 	a.state.Failures = 0
 	a.directGood = 0
+	if a.fallback && a.tunnelMeasure != nil && !a.tunnelCheckedAt.IsZero() && !youtubeHealthy(a.tunnelChecks) {
+		a.setFallback(false)
+	}
 	a.state.Phase = "recovered"
 	if observed {
 		a.store(id, name, media)
