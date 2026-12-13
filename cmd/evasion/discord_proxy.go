@@ -322,12 +322,12 @@ func startDiscordSelfCheck(ctx context.Context, route netbind.Route, logger *slo
 }
 
 type discordTunnelHealth struct {
-	onDirectFailure     func(string)
-	checked             bool
-	fallbackFailureHost string
-	vpn                 discordVPNFallbackGate
-	directFails         int
-	directPasses        int
+	onDirectFailure func(string)
+	checked         bool
+	recoveryHost    string
+	vpn             discordVPNFallbackGate
+	directFails     int
+	directPasses    int
 }
 
 func (h *discordTunnelHealth) check(ctx context.Context, direct, viaVPN netbind.DialContextFunc,
@@ -355,10 +355,10 @@ func (h *discordTunnelHealth) check(ctx context.Context, direct, viaVPN netbind.
 		}
 		h.checked = true
 		defer func() {
-			if !useVPN {
-				h.fallbackFailureHost = ""
-			} else if directErr != nil && host != h.fallbackFailureHost && ctx.Err() == nil {
-				h.fallbackFailureHost = host
+			if !useVPN && vpnErr == nil {
+				h.recoveryHost = ""
+			} else if directErr != nil && host != h.recoveryHost && ctx.Err() == nil {
+				h.recoveryHost = host
 				h.onDirectFailure(host)
 			}
 		}()

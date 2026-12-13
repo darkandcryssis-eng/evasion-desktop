@@ -140,6 +140,34 @@ func TestDiscordTunnelHealthWakesDirectSelectionWhileOnVPN(t *testing.T) {
 	}
 }
 
+func TestDiscordTunnelHealthWakesSelectionWhenBothRoutesFailAfterStartup(t *testing.T) {
+	ctx := t.Context()
+	var requests []string
+	health := discordTunnelHealth{onDirectFailure: func(host string) { requests = append(requests, host) }}
+	failed := false
+	gateway := func(context.Context, netbind.DialContextFunc) error {
+		if failed {
+			return errors.New("gateway stalled on both routes")
+		}
+		return nil
+	}
+	download := func(context.Context, netbind.DialContextFunc) (string, bool) { return "ok", true }
+	update := func(context.Context, netbind.DialContextFunc) (string, string, bool) { return "ok", "", true }
+	for i := range 4 {
+		failed = i > 0
+		useVPN, _, vpnErr := health.check(ctx, nil, nil, gateway, download, update)
+		if useVPN || (vpnErr != nil) != (i >= 2) {
+			t.Fatalf("poll %d: useVPN=%v vpnErr=%v", i, useVPN, vpnErr)
+		}
+		if i < 2 && len(requests) != 0 {
+			t.Fatalf("poll %d woke selection before both routes failed: %v", i, requests)
+		}
+	}
+	if len(requests) != 1 || requests[0] != discordGatewayHost {
+		t.Fatalf("selection requests = %v, want [%s]", requests, discordGatewayHost)
+	}
+}
+
 func TestDiscordTUNServerUsesDetectedAdapterIndexes(t *testing.T) {
 	const vpnIndex, physicalIndex = 42, 13
 	vpnErr, directErr := errors.New("VPN adapter"), errors.New("physical adapter")
