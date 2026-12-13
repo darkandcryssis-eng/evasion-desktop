@@ -46,12 +46,13 @@ func startDiscordDirectProxy(parent context.Context, route netbind.Route, listen
 	ctx, cancel := context.WithCancel(parent)
 	p := &discordDirectProxy{Listen: ln.Addr().String(), cancel: cancel, done: make(chan struct{})}
 	discordDirectProven.Store(false)
-	server := newDiscordDirectServer(route, logger)
+	dials := newDiscordTunnelDials(route, netbind.Dialer)
+	server := newDiscordDirectServer(dials, logger)
 	healthDone := make(chan struct{})
 	go func() {
 		defer close(healthDone)
 		if route.Tunnel {
-			watchDiscordTunnelHealth(ctx, route, logger)
+			watchDiscordTunnelHealth(ctx, dials, logger)
 		}
 	}()
 	voice := newVoiceRouter(route.Physical, logger)
@@ -71,10 +72,18 @@ func startDiscordDirectProxy(parent context.Context, route netbind.Route, listen
 	return p, nil
 }
 
-func newDiscordDirectServer(route netbind.Route, logger *slog.Logger) *discordproxy.Server {
+type discordTunnelDials struct {
+	vpn, direct netbind.DialContextFunc
+}
+
+func newDiscordTunnelDials(route netbind.Route, bind func(uint32) netbind.DialContextFunc) discordTunnelDials {
+	return discordTunnelDials{vpn: bind(route.Default.Index), direct: bind(route.Physical.Index)}
+}
+
+func newDiscordDirectServer(dials discordTunnelDials, logger *slog.Logger) *discordproxy.Server {
 	return &discordproxy.Server{
-		Dial:        discordproxy.DialContextFunc(netbind.Dialer(route.Physical.Index)),
-		Passthrough: (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		Dial:        discordproxy.DialContextFunc(dials.direct),
+		Passthrough: discordproxy.DialContextFunc(dials.vpn),
 		// Сигнальные соединения голосовых серверов остаются в VPN всегда:
 		// проверка прямого пути их не покрывает, а на прямом пути провайдер
 		// душит их после рукопожатия — клиент виснет на аутентификации.
@@ -258,10 +267,12 @@ func startDiscordSelfCheck(ctx context.Context, route netbind.Route, logger *slo
 			dial netbind.DialContextFunc
 		}{{"по умолчанию", (&net.Dialer{}).DialContext}}
 		if route.Tunnel {
+			dials := newDiscordTunnelDials(route, netbind.Dialer)
+			paths[0].name, paths[0].dial = "через VPN", dials.vpn
 			paths = append(paths, struct {
 				name string
 				dial netbind.DialContextFunc
-			}{"мимо VPN", netbind.Dialer(route.Physical.Index)})
+			}{"мимо VPN", dials.direct})
 		}
 		for _, path := range paths {
 			result := "ok: Hello, пинг и ответ на вход получены"
@@ -292,6 +303,7 @@ type discordTunnelHealth struct {
 func (h *discordTunnelHealth) check(ctx context.Context, viaVPN, direct netbind.DialContextFunc,
 	gateway func(context.Context, netbind.DialContextFunc) error,
 	download func(context.Context, netbind.DialContextFunc) (string, bool),
+	update func(context.Context, netbind.DialContextFunc) (string, string, bool),
 ) (useDirect bool, vpnErr error, directReason string) {
 	probe := func(dial netbind.DialContextFunc) error {
 		if err := gateway(ctx, dial); err != nil {
@@ -299,6 +311,9 @@ func (h *discordTunnelHealth) check(ctx context.Context, viaVPN, direct netbind.
 		}
 		if result, ok := download(ctx, dial); !ok {
 			return fmt.Errorf("загрузка: %s", result)
+		}
+		if result, host, ok := update(ctx, dial); !ok {
+			return fmt.Errorf("обновление (%s): %s", host, result)
 		}
 		return nil
 	}
@@ -322,20 +337,18 @@ func (h *discordTunnelHealth) check(ctx context.Context, viaVPN, direct netbind.
 	return useDirect, vpnErr, directReason
 }
 
-func watchDiscordTunnelHealth(ctx context.Context, route netbind.Route, logger *slog.Logger) {
+func watchDiscordTunnelHealth(ctx context.Context, dials discordTunnelDials, logger *slog.Logger) {
 	// При стороннем VPN Discord идёт через VPN, пока тот отвечает: на
 	// прямом пути провайдер то пропускает соединения, то замораживает их
 	// после рукопожатия, и разовая удачная проверка этого не ловит. Прямой
 	// путь — резерв: на него Discord уходит, только когда путь через VPN
-	// дважды подряд не прошёл обмен или загрузку, а прямой дважды прошёл обе проверки.
+	// дважды подряд не прошёл проверку, а прямой дважды прошёл все проверки.
 	// Проверка идёт всё время работы и возвращает Discord в VPN, как только
 	// тот оживает.
-	direct := netbind.Dialer(route.Physical.Index)
-	viaVPN := (&net.Dialer{Timeout: 10 * time.Second}).DialContext
 	var health discordTunnelHealth
 	bothDown := false
 	for ctx.Err() == nil {
-		useDirect, vpnErr, reason := health.check(ctx, viaVPN, direct, discordGatewayExchange, discordDownloadCheck)
+		useDirect, vpnErr, reason := health.check(ctx, dials.vpn, dials.direct, discordGatewayExchange, discordDownloadCheck, discordUpdateCheckAttempt)
 		if ctx.Err() != nil {
 			return
 		}
@@ -343,7 +356,7 @@ func watchDiscordTunnelHealth(ctx context.Context, route netbind.Route, logger *
 		was := discordDirectProven.Swap(useDirect)
 		switch {
 		case useDirect && !was:
-			logger.Warn("Discord: путь через VPN не прошёл проверку, прямой прошёл обмен и загрузку — новые соединения идут напрямую", "vpn", vpnErr)
+			logger.Warn("Discord: путь через VPN не прошёл проверку, прямой прошёл обмен, загрузку и обновление — новые соединения идут напрямую", "vpn", vpnErr)
 		case !useDirect && was && vpnFails == 0:
 			logger.Info("Discord: путь через VPN снова отвечает, новые соединения идут через VPN")
 		case !useDirect && was:
@@ -351,7 +364,7 @@ func watchDiscordTunnelHealth(ctx context.Context, route netbind.Route, logger *
 		}
 		down := vpnFails >= 2 && reason != ""
 		if down && !bothDown {
-			logger.Warn("Discord не отвечает ни через VPN, ни напрямую", "vpn", vpnErr, "напрямую", reason)
+			logger.Warn("Discord: ни VPN, ни прямой путь не прошли проверку запуска", "vpn", vpnErr, "напрямую", reason)
 		}
 		bothDown = down
 		wait := 2 * time.Minute
