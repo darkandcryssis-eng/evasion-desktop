@@ -94,3 +94,36 @@ func TestDiscordPacketTraceCapsSampling(t *testing.T) {
 		}
 	})
 }
+
+type blockedTraceWriter struct{ started, release chan struct{} }
+
+func (w blockedTraceWriter) Write(p []byte) (int, error) {
+	close(w.started)
+	<-w.release
+	return len(p), nil
+}
+
+func TestDiscordPacketTraceLogDoesNotHoldLock(t *testing.T) {
+	for _, via := range []string{"timer", "close"} {
+		t.Run(via, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				writer := blockedTraceWriter{started: make(chan struct{}), release: make(chan struct{})}
+				defer close(writer.release)
+				trace := &discordPacketTrace{
+					logger: slog.New(slog.NewTextHandler(writer, nil)),
+					flows:  make(map[discordPacketKey]*discordPacketSample),
+				}
+				key := discordPacketKey{netip.MustParseAddrPort("192.168.1.7:50403"), netip.MustParseAddrPort("162.159.1.2:443")}
+				trace.track(key, "discord.com", time.Now())
+				if via == "close" {
+					go trace.close()
+				}
+				<-writer.started
+				if !trace.mu.TryLock() {
+					t.Fatal("trace mutex held while the log writer is blocked")
+				}
+				trace.mu.Unlock()
+			})
+		})
+	}
+}

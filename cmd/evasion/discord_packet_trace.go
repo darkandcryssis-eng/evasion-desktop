@@ -156,22 +156,26 @@ func (t *discordPacketTrace) track(key discordPacketKey, host string, now time.T
 	t.flows[key] = s
 	time.AfterFunc(discordPacketTraceWindow, func() {
 		t.mu.Lock()
-		defer t.mu.Unlock()
-		if t.flows[key] == s {
-			t.emit(key, s)
+		ownsSample := t.flows[key] == s
+		if ownsSample {
 			delete(t.flows, key)
+		}
+		t.mu.Unlock()
+		if ownsSample {
+			t.emit(key, s)
 		}
 	})
 }
 
 func (t *discordPacketTrace) close() {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	t.closed = true
-	for key, sample := range t.flows {
+	flows := t.flows
+	t.flows = nil
+	t.mu.Unlock()
+	for key, sample := range flows {
 		t.emit(key, sample)
 	}
-	clear(t.flows)
 }
 
 func (t *discordPacketTrace) emit(key discordPacketKey, s *discordPacketSample) {
