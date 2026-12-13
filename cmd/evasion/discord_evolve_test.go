@@ -1,18 +1,23 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/capture"
 	"github.com/fitting-1c/evasion/internal/core"
 	"github.com/fitting-1c/evasion/internal/flow"
 	"github.com/fitting-1c/evasion/internal/intercept"
+	"github.com/fitting-1c/evasion/internal/netbind"
 	"github.com/fitting-1c/evasion/internal/packetexec"
 	"github.com/fitting-1c/evasion/internal/proxy"
 	"github.com/fitting-1c/evasion/internal/rotationstore"
@@ -181,6 +186,59 @@ func TestRotationRestoresLearnedDiscordSelectionOnNetworkReturn(t *testing.T) {
 	}
 }
 
+func TestEvolverRunsOnPhysicalAdapterWithTUN(t *testing.T) {
+	route := netbind.Route{
+		Tunnel: true, Default: netbind.Adapter{Index: 42}, Physical: netbind.Adapter{Index: 13},
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var boundIndex uint32
+	var dials atomic.Int32
+	bind := func(index uint32) netbind.DialContextFunc {
+		boundIndex = index
+		return func(context.Context, string, string) (net.Conn, error) {
+			dials.Add(1)
+			cancel()
+			return nil, context.Canceled
+		}
+	}
+	dial := discordEvolverRouteDial(route, bind)
+	if dial == nil || boundIndex != route.Physical.Index {
+		t.Fatalf("TUN strategy selection bound adapter %d, want %d", boundIndex, route.Physical.Index)
+	}
+	current := route
+	e := newDiscordEvolver(evolveTestProvider(t), dial, slog.New(slog.DiscardHandler))
+	e.routeCurrent = func() bool {
+		return discordEvolverRouteCurrent(route, func() (netbind.Route, error) { return current, nil })
+	}
+	current.Physical.Index++
+	if err := e.cycleForHost(ctx, ""); err == nil || dials.Load() != 0 {
+		t.Fatalf("cycle on changed route: dials=%d err=%v", dials.Load(), err)
+	}
+	current = route
+	if err := e.cycleForHost(ctx, ""); !errors.Is(err, context.Canceled) || dials.Load() != 1 {
+		t.Fatalf("cycle on current TUN route: dials=%d err=%v", dials.Load(), err)
+	}
+	route.Physical = netbind.Adapter{}
+	if discordEvolverRouteDial(route, bind) != nil {
+		t.Fatal("TUN without a physical adapter must not run on the default route")
+	}
+}
+
+func TestEvolverRouteCurrentIgnoresNonTunnelDefaultAdapterChange(t *testing.T) {
+	start := netbind.Route{Default: netbind.Adapter{Index: 1}, Physical: netbind.Adapter{Index: 1}}
+	current := start
+	current.Default.Index = 2
+	detect := func() (netbind.Route, error) { return current, nil }
+	if !discordEvolverRouteCurrent(start, detect) {
+		t.Fatal("unbound selection should follow the new default when the physical adapter is unchanged")
+	}
+	start.Tunnel, current.Tunnel = true, true
+	if discordEvolverRouteCurrent(start, detect) {
+		t.Fatal("bound selection must wait for interception to be rebuilt when the TUN changes")
+	}
+}
+
 func TestEvolverFallsBackToSiteWhenManifestIsFrozen(t *testing.T) {
 	cfg, err := loadConfig(filepath.Join("..", "..", "examples", "config.json"))
 	if err != nil {
@@ -209,5 +267,90 @@ func TestEvolverFallsBackToSiteWhenManifestIsFrozen(t *testing.T) {
 	}
 	if want := 1 + len(provider.Strategies(evolveUpdatesGrp)); dials != want {
 		t.Fatalf("манифест запрошен %d раз, ждали %d (без приёма и на каждой стратегии)", dials, want)
+	}
+}
+
+func TestEvolverRejectsTimedOutUrgentPackageAfterMinimumBytes(t *testing.T) {
+	e := discordEvolver{minBytes: discordUpdateMinBytes, probeGroup: evolveReferenceGrp}
+	data := make([]byte, discordUpdateMinBytes)
+	body := io.MultiReader(bytes.NewReader(data), iotest.ErrReader(context.DeadlineExceeded))
+	if got, reason := e.scoreDownload(t.Context(), body, discordUpdatePackageSize); got != core.OutcomeFail || reason != core.ReasonTimeout {
+		t.Fatalf("partially read package: outcome=%v reason=%v", got, reason)
+	}
+	if got, _ := e.scoreDownload(t.Context(), bytes.NewReader(data), discordUpdatePackageSize); got != core.OutcomeOK {
+		t.Fatalf("completed package: outcome=%v", got)
+	}
+}
+
+func TestDiscordAppCheckRejectsStalledScriptAfterSuccessfulPage(t *testing.T) {
+	const asset = "/assets/startup.js"
+	requests := 0
+	_, ok := discordDownloadApp(func(target string) ([]byte, int64, error) {
+		requests++
+		switch target {
+		case evolveFallbackURL:
+			return []byte(asset), int64(len(asset)), nil
+		case "https://discord.com" + asset:
+			return nil, 0, context.DeadlineExceeded
+		default:
+			t.Fatalf("unexpected request %s", target)
+			return nil, 0, nil
+		}
+	})
+	if ok || requests != 2 {
+		t.Fatalf("app asset stall: ok=%v requests=%d", ok, requests)
+	}
+}
+
+func TestDiscordStartupHealthWakesEvolverForStalledHost(t *testing.T) {
+	for _, want := range []string{discordGatewayHost, "discord.com", "updates.discord.com", "media.discordapp.net"} {
+		t.Run(want, func(t *testing.T) {
+			cfg, err := loadConfig(filepath.Join("..", "..", "examples", "config.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			provider, err := proxy.NewMultiGroupProvider([]proxy.GroupRule{
+				{Name: evolveReferenceGrp, Matcher: suffixMatcher("media.discordapp.net"), Strategies: cfg.StrategiesRotation[evolveReferenceGrp]},
+				{Name: "discord_gateway", Matcher: suffixMatcher(discordGatewayHost), Strategies: cfg.StrategiesRotation["discord_gateway"]},
+				{Name: "discord_web", Matcher: suffixMatcher("discord.com"), Strategies: cfg.StrategiesRotation["discord_web"]},
+				{Name: evolveUpdatesGrp, Matcher: suffixMatcher("updates.discord.com"), Strategies: cfg.StrategiesRotation[evolveUpdatesGrp]},
+			}, nil, suffixMatcher("none.test"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			wake, dialed := make(chan string, 1), make(chan string, 1)
+			e := newDiscordEvolver(provider, func(_ context.Context, _, address string) (net.Conn, error) {
+				dialed <- address
+				cancel()
+				return nil, context.Canceled
+			}, slog.New(slog.DiscardHandler))
+			e.wake = wake
+			health := discordTunnelHealth{onDirectFailure: func(host string) { wake <- host }}
+			health.check(ctx, nil, nil,
+				func(context.Context, netbind.DialContextFunc) error {
+					if want == discordGatewayHost {
+						return errors.New("stalled gateway")
+					}
+					return nil
+				},
+				func(context.Context, netbind.DialContextFunc) (string, bool) { return "app", want != "discord.com" },
+				func(context.Context, netbind.DialContextFunc) (string, string, bool) {
+					if want != "updates.discord.com" && want != "media.discordapp.net" {
+						t.Fatal("startup health continued past the failed probe")
+					}
+					return "stalled manifest", want, false
+				})
+			e.run(ctx)
+			select {
+			case got := <-dialed:
+				if got != net.JoinHostPort(want, "443") {
+					t.Fatalf("first urgent probe dialed %q, want %q", got, want)
+				}
+			default:
+				t.Fatal("selection did not wake before the background delay")
+			}
+		})
 	}
 }

@@ -96,7 +96,7 @@ type discordAddrPicker struct {
 	lookup func(ctx context.Context, host string) ([]string, error)
 	// probe скачивает страницу Discord через данный адрес.
 	probe func(ctx context.Context, ip string) (string, bool)
-	// serves проверяет, что адрес отдаёт верный сертификат узла.
+	// serves проверяет TLS узла, а для gateway — обмен WebSocket.
 	serves func(ctx context.Context, ip, host string) bool
 
 	// onPick вызывается, когда набор рабочих адресов сменился: зависшие
@@ -153,17 +153,28 @@ func newDiscordAddrPicker(base netbind.DialContextFunc, logger *slog.Logger) *di
 	p.probe = func(ctx context.Context, ip string) (string, bool) {
 		return discordDownloadCheck(ctx, selfProbeDial(pinnedDial(base, ip)))
 	}
-	p.serves = func(ctx context.Context, ip, host string) bool {
+	p.serves = discordAddrServes(base, checkDiscordGatewayCandidate)
+	return p
+}
+
+func checkDiscordGatewayCandidate(ctx context.Context, dial netbind.DialContextFunc) error {
+	return discordGatewayExchange(ctx, selfProbeDial(dial))
+}
+
+func discordAddrServes(dial netbind.DialContextFunc, gatewayCheck func(context.Context, netbind.DialContextFunc) error) func(context.Context, string, string) bool {
+	return func(ctx context.Context, ip, host string) bool {
 		ctx, cancel := context.WithTimeout(ctx, discordAddrVerify)
 		defer cancel()
-		raw, err := base(ctx, "tcp4", net.JoinHostPort(ip, "443"))
+		if strings.EqualFold(strings.TrimSuffix(host, "."), discordGatewayHost) {
+			return gatewayCheck(ctx, pinnedDial(dial, ip)) == nil
+		}
+		raw, err := dial(ctx, "tcp4", net.JoinHostPort(ip, "443"))
 		if err != nil {
 			return false
 		}
 		defer raw.Close()
 		return tls.Client(raw, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}).HandshakeContext(ctx) == nil
 	}
-	return p
 }
 
 func pinnedDial(base netbind.DialContextFunc, ip string) netbind.DialContextFunc {
@@ -191,12 +202,21 @@ func discordAddrHost(host string) bool {
 }
 
 func (p *discordAddrPicker) candidates(ctx context.Context) (own, pool []string) {
-	seen := map[string]bool{}
-	collect := func(hosts []string) []string {
-		var out []string
-		for _, host := range hosts {
+	hosts := slices.Concat(discordAddrOwnHosts, discordAddrPoolHosts)
+	results := make([][]string, len(hosts))
+	var lookups sync.WaitGroup
+	for i, host := range hosts {
+		lookups.Go(func() {
 			ips, _ := p.lookup(ctx, host)
-			sort.Strings(ips)
+			results[i] = slices.Clone(ips)
+			sort.Strings(results[i])
+		})
+	}
+	lookups.Wait()
+	seen := map[string]bool{}
+	collect := func(results [][]string) []string {
+		var out []string
+		for _, ips := range results {
 			for _, ip := range ips {
 				if !seen[ip] {
 					seen[ip] = true
@@ -206,7 +226,7 @@ func (p *discordAddrPicker) candidates(ctx context.Context) (own, pool []string)
 		}
 		return out
 	}
-	own = collect(discordAddrOwnHosts)
+	own = collect(results[:len(discordAddrOwnHosts)])
 	p.mu.Lock()
 	for _, ip := range p.known {
 		if !seen[ip] {
@@ -216,7 +236,7 @@ func (p *discordAddrPicker) candidates(ctx context.Context) (own, pool []string)
 	}
 	p.known = append([]string(nil), own...)
 	p.mu.Unlock()
-	return own, collect(discordAddrPoolHosts)
+	return own, collect(results[len(discordAddrOwnHosts):])
 }
 
 // test проверяет адреса параллельно и возвращает прошедшие в исходном порядке.
@@ -279,6 +299,17 @@ func (p *discordAddrPicker) adopt(ctx context.Context, good []string, save bool)
 		p.settle()
 	}
 	if !changed && !repin {
+		if save && p.path != "" && len(good) > 0 {
+			data, err := os.ReadFile(p.path)
+			var saved discordAddrSaved
+			if err == nil && json.Unmarshal(data, &saved) == nil && slices.Equal(saved.Addrs, good) {
+				known := p.knownAddresses()
+				if !slices.Equal(saved.Known, known) {
+					saved.Known = known
+					p.saveAddresses(saved)
+				}
+			}
+		}
 		return false
 	}
 	var entries []hosts.Entry
@@ -298,21 +329,28 @@ func (p *discordAddrPicker) adopt(ctx context.Context, good []string, save bool)
 		}
 	}
 	if save && p.path != "" && len(good) > 0 {
-		p.mu.Lock()
-		known := append([]string(nil), p.known...)
-		p.mu.Unlock()
 		pinned := make(map[string]string, len(entries))
 		for _, e := range entries {
 			pinned[e.Host] = e.IP
 		}
-		if data, err := json.Marshal(discordAddrSaved{Addrs: good, Known: known, Pinned: pinned, At: time.Now().UTC()}); err == nil {
-			_ = os.WriteFile(p.path, data, 0o644)
-		}
+		p.saveAddresses(discordAddrSaved{Addrs: good, Known: p.knownAddresses(), Pinned: pinned, At: time.Now().UTC()})
 	}
 	if drop && p.onPick != nil {
 		p.onPick()
 	}
 	return changed
+}
+
+func (p *discordAddrPicker) knownAddresses() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.known)
+}
+
+func (p *discordAddrPicker) saveAddresses(saved discordAddrSaved) {
+	if data, err := json.Marshal(saved); err == nil {
+		_ = os.WriteFile(p.path, data, 0o644)
+	}
 }
 
 // discordAddrLost сообщает, что из набора выпал адрес, на котором сидят
@@ -414,10 +452,14 @@ func (p *discordAddrPicker) servesCached(ctx context.Context, ip, host string) b
 // проверки соединения клиента ждут (awaitFirst): адрес прошлого запуска
 // сегодня может быть заморожен, а застрявшее соединение клиент повторяет нескоро.
 func (p *discordAddrPicker) restore() {
-	if p.path == "" {
+	p.restoreFrom(p.path)
+}
+
+func (p *discordAddrPicker) restoreFrom(path string) {
+	if path == "" {
 		return
 	}
-	data, err := os.ReadFile(p.path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return
 	}
@@ -460,12 +502,10 @@ func discordAddrPublic(ip string) bool {
 }
 
 func (p *discordAddrPicker) scan(ctx context.Context) bool {
-	own, pool := p.candidates(ctx)
 	p.mu.Lock()
 	prior := append([]string(nil), p.good...)
 	had := len(prior) > 0 && !p.restored
 	p.mu.Unlock()
-	own, pool = discordAddrWithout(own, prior), discordAddrWithout(pool, prior)
 	// Первый же прошедший адрес идёт в дело сразу: замороженные соседи
 	// отвечают только по таймауту, ждать их клиенту незачем.
 	var pickMu sync.Mutex
@@ -500,14 +540,17 @@ func (p *discordAddrPicker) scan(ctx context.Context) bool {
 	// Группы проверяются одновременно. Адрес прошлого итога берётся первым,
 	// за ним собственные адреса Discord, последними посторонние той же сети.
 	priorDone, ownDone, poolDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	var ownGood, ownReport, poolGood, poolReport []string
+	var own, ownGood, ownReport, poolGood, poolReport []string
 	go func() {
-		defer close(ownDone)
-		ownGood, ownReport = p.test(ctx, own, after(priorDone, discordAddrPriorGrace))
-	}()
-	go func() {
-		defer close(poolDone)
+		var pool []string
+		own, pool = p.candidates(ctx)
+		own, pool = discordAddrWithout(own, prior), discordAddrWithout(pool, prior)
+		go func() {
+			defer close(ownDone)
+			ownGood, ownReport = p.test(ctx, own, after(priorDone, discordAddrPriorGrace))
+		}()
 		poolGood, poolReport = p.test(ctx, pool, after(ownDone, discordAddrPoolGrace))
+		close(poolDone)
 	}()
 	good, report := p.test(ctx, prior, early)
 	close(priorDone)
@@ -588,17 +631,17 @@ func (p *discordAddrPicker) recheck() {
 	}
 }
 
-// dial ведёт узлы Discord за Cloudflare на подобранный адрес, если тот отдаёт
-// сертификат этого узла; всё остальное и любой отказ идут обычным путём.
+// dial ведёт узлы Discord за Cloudflare на подобранный адрес, если тот прошёл
+// проверку узла; всё остальное и любой отказ идут обычным путём.
 func (p *discordAddrPicker) dial(ctx context.Context, network, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil || !discordAddrPorts[port] || !discordAddrHost(host) || net.ParseIP(host) != nil {
 		return p.base(ctx, network, addr)
 	}
-	start := time.Now()
-	dialCtx, cancelDial := context.WithDeadline(ctx, start.Add(discordAddrConnect))
+	dialCtx, cancelDial := context.WithTimeout(ctx, discordAddrConnect)
 	defer cancelDial()
-	pickCtx, cancelPick := context.WithDeadline(dialCtx, start.Add(discordAddrConnect-discordAddrFallbackReserve))
+	deadline, _ := dialCtx.Deadline()
+	pickCtx, cancelPick := context.WithDeadline(dialCtx, deadline.Add(-discordAddrFallbackReserve))
 	defer cancelPick()
 	p.awaitFirst(pickCtx)
 	p.mu.Lock()

@@ -66,6 +66,8 @@ type Options struct {
 	// на каждом распознанном исходящем TCP ClientHello. Используется для
 	// пополнения таблицы соответствия домен→IP прозрачного TCP-редиректа.
 	OnClientHelloAddr func(sni string, remote netip.AddrPort)
+	// OnHelloDecision reports the terminal strategy result for a parsed ClientHello.
+	OnHelloDecision func(pkt capture.Packet, sni string, strategy core.StrategyID, outcome string)
 	// OnPassive — необязательный приёмник пассивных наблюдений срыва (5.10):
 	// вызывается при повторной отправке ClientHello на уже решённом потоке.
 	// Повтор означает, что первая попытка осталась без ответа, — бесплатный
@@ -166,6 +168,7 @@ type Engine struct {
 	now                   func() time.Time
 	onCH                  func(sni string)
 	onCHAddr              func(sni string, remote netip.AddrPort)
+	onHelloDecision       func(capture.Packet, string, core.StrategyID, string)
 	onPsv                 func(PassiveEvent)
 	onStall               func(sni string, desynced bool)
 	ignoreFailure         func(localPort uint16) bool
@@ -320,6 +323,7 @@ func New(opts Options) (*Engine, error) {
 		now:                   opts.Now,
 		onCH:                  opts.OnClientHello,
 		onCHAddr:              opts.OnClientHelloAddr,
+		onHelloDecision:       opts.OnHelloDecision,
 		onPsv:                 opts.OnPassive,
 		onStall:               opts.OnStall,
 		ignoreFailure:         opts.IgnoreFailure,

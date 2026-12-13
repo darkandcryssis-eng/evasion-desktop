@@ -37,11 +37,11 @@ func TestWSFrameHelpers(t *testing.T) {
 	}
 }
 
-func TestDiscordDirectGate(t *testing.T) {
-	var gate discordDirectGate
+func TestDiscordVPNFallbackGate(t *testing.T) {
+	var gate discordVPNFallbackGate
 	steps := []struct{ ok, proven, changed bool }{
 		{true, false, false}, // одной проверки мало
-		{true, true, true},   // вторая подряд — прямой путь доказан
+		{true, true, true},   // вторая подряд — резервный VPN доказан
 		{true, true, false},
 		{false, false, true}, // первый срыв снимает сразу
 		{true, false, false},

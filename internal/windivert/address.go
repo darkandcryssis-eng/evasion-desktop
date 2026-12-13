@@ -1,5 +1,7 @@
 package windivert
 
+import "encoding/binary"
+
 // Address — непрозрачный адрес пакета WinDivert (WINDIVERT_ADDRESS, 80 байт).
 //
 // Движок хранит его целиком и возвращает в Send: без него повторная инъекция не
@@ -30,11 +32,15 @@ const (
 // пропустить (входящие).
 func (a Address) Outbound() bool { return a[flagsOffset]&flagOutbound != 0 }
 
+func (a Address) Impostor() bool { return a[flagsOffset]&(1<<3) != 0 }
+
 // IfIdx — индекс сетевого интерфейса пакета (слой Network: первое поле
 // объединения данных, сразу за 16-байтовым заголовком адреса).
 func (a Address) IfIdx() uint32 {
-	return uint32(a[16]) | uint32(a[17])<<8 | uint32(a[18])<<16 | uint32(a[19])<<24
+	return binary.LittleEndian.Uint32(a[16:20])
 }
+
+func (a Address) SubIfIdx() uint32 { return binary.LittleEndian.Uint32(a[20:24]) }
 
 // WithFinalTCPChecksums prevents WinDivert from repairing checksums after the
 // TCP executor calculated them and applied any deliberate checksum corruption.

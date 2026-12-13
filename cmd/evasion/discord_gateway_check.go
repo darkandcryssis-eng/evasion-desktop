@@ -20,16 +20,14 @@ import (
 
 const discordGatewayHost = "gateway.discord.gg"
 
-// discordDirectProven — Discord ведётся прямым путём (физический адаптер под
-// обходом): путь через сторонний VPN не отвечает, а прямой прошёл полный
-// обмен. Пока это не так, локальный прокси ведёт Discord через VPN.
-var discordDirectProven atomic.Bool
+// discordVPNFallback — прямой обход не отвечает, путь через VPN проверен.
+var discordVPNFallback atomic.Bool
 
-// discordDirectGate переводит Discord на прямой путь после двух проверок
+// discordVPNFallbackGate переводит Discord на резервный VPN после двух проверок
 // подряд и снимает с него после первого же срыва.
-type discordDirectGate struct{ passes int }
+type discordVPNFallbackGate struct{ passes int }
 
-func (g *discordDirectGate) observe(ok bool) (proven, changed bool) {
+func (g *discordVPNFallbackGate) observe(ok bool) (proven, changed bool) {
 	was := g.passes >= 2
 	if ok {
 		if g.passes < 2 {

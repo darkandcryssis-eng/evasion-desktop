@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/hosts"
+	"github.com/fitting-1c/evasion/internal/netbind"
 )
 
 type addrFixture struct {
@@ -44,6 +46,34 @@ func (f *addrFixture) dial(addr string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.dialed[0]
+}
+
+func TestDiscordAddrCandidateLookupsRunConcurrently(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newAddrFixture(nil, nil, nil)
+		f.p.known = []string{"192.0.2.3"}
+		f.p.lookup = func(_ context.Context, host string) ([]string, error) {
+			time.Sleep(time.Second)
+			switch host {
+			case discordAddrOwnHosts[0]:
+				return []string{"192.0.2.2", "192.0.2.1"}, nil
+			case discordAddrOwnHosts[1]:
+				return []string{"192.0.2.2"}, nil
+			case discordAddrPoolHosts[0]:
+				return []string{"192.0.2.4", "192.0.2.3"}, nil
+			default:
+				return nil, nil
+			}
+		}
+		start := time.Now()
+		own, pool := f.p.candidates(t.Context())
+		if elapsed := time.Since(start); elapsed != time.Second {
+			t.Fatalf("candidate lookups took %v, want one concurrent lookup interval", elapsed)
+		}
+		if !slices.Equal(own, []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"}) || !slices.Equal(pool, []string{"192.0.2.4"}) {
+			t.Fatalf("candidate order: own %v, pool %v", own, pool)
+		}
+	})
 }
 
 func TestDiscordAddrPrefersWorkingOwnAddress(t *testing.T) {
@@ -141,6 +171,64 @@ func TestDiscordAddrSlowCandidatesLeaveTimeForGatewayFallback(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestDiscordAddrSkipsCandidateWithFailedGatewayExchange(t *testing.T) {
+	const bad, good = "162.159.136.232", "162.159.138.232"
+	var dialed []string
+	base := func(_ context.Context, _, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		conn, peer := net.Pipe()
+		peer.Close()
+		return conn, nil
+	}
+	picker := newDiscordAddrPicker(base, nil)
+	picker.good = []string{bad, good}
+	picker.settle()
+	target := net.JoinHostPort(discordGatewayHost, "443")
+	picker.serves = discordAddrServes(base, func(ctx context.Context, probe netbind.DialContextFunc) error {
+		conn, err := probe(ctx, "tcp4", target)
+		if err != nil {
+			return err
+		}
+		conn.Close()
+		if dialed[len(dialed)-1] == bad+":443" {
+			return errors.New("WebSocket: HTTP 403")
+		}
+		return nil
+	})
+
+	conn, err := picker.dial(t.Context(), "tcp", target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	want := []string{bad + ":443", good + ":443", good + ":443"}
+	if !slices.Equal(dialed, want) {
+		t.Fatalf("dials = %v, want %v", dialed, want)
+	}
+}
+
+func TestDiscordAddrShortHealthDeadlineLeavesTimeForDirectDial(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+		defer cancel()
+		const host = "discord.com:443"
+		picker := newDiscordAddrPicker(func(ctx context.Context, _, address string) (net.Conn, error) {
+			deadline, _ := ctx.Deadline()
+			if address != host || time.Until(deadline) != discordAddrFallbackReserve {
+				t.Fatalf("fallback to %s with %v left", address, time.Until(deadline))
+			}
+			conn, peer := net.Pipe()
+			peer.Close()
+			return conn, nil
+		}, nil)
+		conn, err := picker.dial(ctx, "tcp4", host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+	})
 }
 
 func TestDiscordAddrAdoptsFirstWorkingAddressPinsHostsAndRemembers(t *testing.T) {
@@ -243,6 +331,99 @@ func TestDiscordAddrClientDoesNotWaitWithoutAnyWorkingAddress(t *testing.T) {
 	if time.Since(started) > time.Second {
 		t.Fatal("соединение ждало после завершённой проверки")
 	}
+}
+
+func TestDiscordAddrRestoredAddressDoesNotWaitForNewDNSCandidates(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const saved = "8.6.112.0"
+		const host = "discord.com"
+		f := newAddrFixture(nil, map[string]bool{saved: true}, map[string]bool{saved + "|" + host: true})
+		f.p.good, f.p.restored = []string{saved}, true
+		f.p.base = func(_ context.Context, network, addr string) (net.Conn, error) {
+			if network != "tcp4" || addr != saved+":443" {
+				t.Fatalf("dialed %s %s rather than the working restored address", network, addr)
+			}
+			conn, peer := net.Pipe()
+			peer.Close()
+			return conn, nil
+		}
+		dnsStarted := make(chan struct{})
+		var once sync.Once
+		f.p.lookup = func(ctx context.Context, _ string) ([]string, error) {
+			once.Do(func() { close(dnsStarted) })
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			f.p.scan(ctx)
+		}()
+		<-dnsStarted
+		start := time.Now()
+		conn, err := f.p.dial(t.Context(), "tcp", host+":443")
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		if elapsed := time.Since(start); elapsed >= discordAddrFirstWait {
+			t.Errorf("live dial waited %v for new DNS candidates", elapsed)
+		}
+		cancel()
+		<-done
+	})
+}
+
+func TestDiscordAddrPersistsNewCandidatesAfterEarlyRestore(t *testing.T) {
+	path := t.TempDir() + "/addr.json"
+	synctest.Test(t, func(t *testing.T) {
+		const working, backup = "162.159.138.232", "162.159.136.232"
+		const host = "discord.com"
+		f := newAddrFixture(nil, map[string]bool{working: true}, map[string]bool{working + "|" + host: true})
+		f.p.path = path
+		initial, err := json.Marshal(discordAddrSaved{Addrs: []string{working}, At: time.Now()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, initial, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f.p.restore()
+		pins := 0
+		f.p.pin = func(_ []hosts.Entry) error { pins++; return nil }
+		f.p.unpin = func() {}
+		dnsReady := make(chan struct{})
+		f.p.lookup = func(_ context.Context, name string) ([]string, error) {
+			<-dnsReady
+			if name == host {
+				return []string{backup}, nil
+			}
+			return nil, nil
+		}
+		done := make(chan bool, 1)
+		go func() { done <- f.p.scan(t.Context()) }()
+		synctest.Wait()
+		close(dnsReady)
+		if !<-done {
+			t.Fatal("scan lost the working address")
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved discordAddrSaved
+		if err := json.Unmarshal(data, &saved); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(saved.Addrs, []string{working}) || !slices.Equal(saved.Known, []string{backup}) {
+			t.Fatalf("saved addresses = %v, known = %v", saved.Addrs, saved.Known)
+		}
+		if saved.Pinned[host] != working || pins != 1 {
+			t.Fatalf("saved pins = %v, pin calls = %d", saved.Pinned, pins)
+		}
+	})
 }
 
 // Адрес прошлого запуска сегодня заморожен: клиент ждёт проверку и уходит на

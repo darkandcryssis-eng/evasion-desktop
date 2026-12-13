@@ -65,6 +65,8 @@ type youtubeLease struct {
 
 const youtubeTunnelLease = "tunnel"
 
+type youtubeVerifyProfileKey struct{}
+
 const (
 	youtubeRetryDelay = 200 * time.Millisecond
 	// youtubeRetryTimeout — бюджет повторной проверки после неудачи: TCP, TLS и
@@ -603,9 +605,13 @@ func (p *youtubeMux) probeImage(ctx context.Context, name string, short bool) yo
 
 func (p *youtubeMux) measure(ctx context.Context, name string, short bool) []youtubeCheck {
 	media, _ := p.mediaHost()
+	image := name
+	if ctx.Value(youtubeVerifyProfileKey{}) == true && p.imageProfile() != "" {
+		image = "active"
+	}
 	ch := make(chan youtubeCheck, 3)
 	go func() { ch <- p.probe(ctx, name, "site", "https://www.youtube.com/", short) }()
-	go func() { ch <- p.probeImage(ctx, name, short) }()
+	go func() { ch <- p.probeImage(ctx, image, short) }()
 	go func() { ch <- p.probe(ctx, name, "media_transport", "https://"+media+"/generate_204", short) }()
 	checks := make([]youtubeCheck, 0, cap(ch))
 	for range cap(ch) {
@@ -760,6 +766,7 @@ func (a *youtubeRecovery) takeScores() map[string]youtubeEvolveScore {
 
 // Verify both handshake shapes concurrently, retaining full probe timeouts.
 func (a *youtubeRecovery) verify(ctx context.Context, name string) ([]youtubeCheck, core.Outcome) {
+	ctx = context.WithValue(ctx, youtubeVerifyProfileKey{}, true)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type result struct {
@@ -1341,7 +1348,7 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		if now := time.Now(); now.Before(a.flakyUntil[name]) || now.Before(a.mediaStallUntil[name]) {
 			continue
 		}
-		ok, abort, inconclusive := a.adopt(ctx, name, old, id, media, observed)
+		ok, abort, inconclusive := a.adopt(ctx, name, id, media, observed)
 		if abort {
 			return 0
 		}
@@ -1370,7 +1377,7 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		return 3 * time.Second
 	}
 	// Готовые профили кончились: выводим новые из лучших по счёту.
-	if adopted, abort := a.evolve(ctx, old, id, media, observed); abort {
+	if adopted, abort := a.evolve(ctx, id, media, observed); abort {
 		return 0
 	} else if adopted {
 		return youtubeActiveInterval
@@ -1385,18 +1392,17 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 	return 30 * time.Second
 }
 
-// adopt ставит профиль name действующим и подтверждает его проверками живого
-// селектора; при любом срыве возвращает прежний. abort — круг надо прервать
+// adopt подтверждает профиль на выделенных соединениях и только потом
+// переключает живой трафик. abort — круг надо прервать
 // (отмена, смена сети, узла видео или режим белых списков); inconclusive —
 // проверка не дала ответа, и профиль не засчитывается ни в плюс, ни в минус.
-func (a *youtubeRecovery) adopt(ctx context.Context, name, old, id, media string, observed bool) (ok, abort, inconclusive bool) {
-	a.p.set(name)
+func (a *youtubeRecovery) adopt(ctx context.Context, name, id, media string, observed bool) (ok, abort, inconclusive bool) {
 	var verified []youtubeCheck
 	outcome := core.OutcomeInconclusive
 	passes := 0
 	for passes < youtubeScanPasses {
 		var checks []youtubeCheck
-		checks, outcome = a.verify(ctx, "active")
+		checks, outcome = a.verify(ctx, name)
 		if ctx.Err() != nil || outcome != core.OutcomeOK {
 			break
 		}
@@ -1404,11 +1410,9 @@ func (a *youtubeRecovery) adopt(ctx context.Context, name, old, id, media string
 		passes++
 	}
 	if ctx.Err() != nil || a.allowlist != nil && a.allowlist() {
-		a.p.set(old)
 		return false, true, false
 	}
 	if passes < youtubeScanPasses {
-		a.p.set(old)
 		if outcome == core.OutcomeInconclusive {
 			return false, false, true
 		}
@@ -1417,9 +1421,9 @@ func (a *youtubeRecovery) adopt(ctx context.Context, name, old, id, media string
 	}
 	latest, _ := a.p.mediaHost()
 	if a.identity() != id || latest != media {
-		a.p.set(old)
 		return false, true, false
 	}
+	a.p.set(name)
 	a.state.Profile = name
 	a.state.Checks = verified
 	a.state.CheckedAt = time.Now().UTC()
@@ -1429,7 +1433,11 @@ func (a *youtubeRecovery) adopt(ctx context.Context, name, old, id, media string
 	a.failureByShape = [2]int{}
 	a.checkedShape = [2]bool{true, true}
 	a.state.Failures = 0
-	a.setFallback(false)
+	a.directGood = 0
+	if a.fallback && a.tunnelMeasure != nil && !a.tunnelCheckedAt.IsZero() && !youtubeHealthy(a.tunnelChecks) &&
+		!a.p.deadMediaInUse(a.state.CheckedAt) {
+		a.setFallback(false)
+	}
 	a.state.Phase = "recovered"
 	if observed {
 		a.store(id, name, media)

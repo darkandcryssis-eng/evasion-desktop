@@ -161,6 +161,11 @@ func strategyCutsSLD(s *strategy.Strategy) bool {
 }
 
 func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []byte, cuts []core.CutPoint, baseSeq uint32, sni string, localPort uint16, flowID uint64, assembled bool, segmentLimit int, fallback func()) (forwardRaw bool) {
+	report := func(id core.StrategyID, outcome string) {
+		if e.onHelloDecision != nil {
+			e.onHelloDecision(tmpl, sni, id, outcome)
+		}
+	}
 	// Наблюдатель QUIC-only: факт TCP ClientHello по имени — признак того, что
 	// приложение на TCP работает (откат после блокировки QUIC состоялся).
 	// Зовётся ВСЕГДА, до выбора стратегии: трекер сам игнорирует имена, к
@@ -178,6 +183,7 @@ func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []
 	// (повторные провалы). Пропускаем сырьём, DPI увидит SNI → RST → Discord
 	// моментально следующий сервер (вместо TCP RTO backoff'а).
 	if e.block != nil && e.block.Contains(sni) {
+		report("", "blocklisted")
 		if e.obs != nil {
 			var zero core.StrategyID
 			e.obs.OnStrategyFailed(flowID, sni, zero, "blocklisted")
@@ -187,6 +193,7 @@ func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []
 
 	sel := e.prov.Select(e.packetConnMeta(tmpl, sni, localPort, len(payload)))
 	if sel.Strategy == nil {
+		report("", "no_strategy")
 		// Вне радиуса поражения — пропускаем прозрачно и МОЛЧА. В events не
 		// пишем: такое соединение не несёт сигнала о работе движка (мы его не
 		// трогаем), а на нагруженной машине (сотни посторонних ClientHello в
@@ -235,6 +242,7 @@ func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []
 	}
 	conn, err := packetexec.NewConnAt(sink, input, tmpl, baseSeq)
 	if err != nil {
+		report(sel.ID, "conn_build_failed")
 		// Штатный прозрачный откат, не ошибка: соединение проходит как есть.
 		// Debug, а не Warn: при поиске (генератор) такие кандидаты часты, и на
 		// Warn журнал залился бы — тот же довод, что у «стратегия применена».
@@ -286,6 +294,7 @@ func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []
 	finish := func(execErr error, sent bool, appliedID core.StrategyID) bool {
 		if execErr != nil {
 			if sent {
+				report(sel.ID, "exec_partial")
 				// Часть пакетов уже ушла: поток необратимо начат, пропускать
 				// оригинал нельзя — он лёг бы поверх уже отправленного. Это
 				// по-настоящему тревожный случай (полуотправленный поток), поэтому
@@ -298,6 +307,7 @@ func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []
 				return false
 			}
 			// Ничего не ушло: безопасно пропускаем оригинал как есть.
+			report(sel.ID, "exec_failed")
 			if e.obs != nil {
 				e.obs.OnStrategyFailed(flowID, sni, sel.ID, "exec_failed")
 			}
@@ -307,8 +317,10 @@ func (e *Engine) execDesync(ctx context.Context, tmpl capture.Packet, payload []
 		}
 
 		if !sent {
+			report(sel.ID, "no_packets_sent")
 			return true
 		}
+		report(appliedID, "applied")
 		if e.obs != nil {
 			e.obs.OnStrategyApplied(flowID, sni, appliedID)
 		}

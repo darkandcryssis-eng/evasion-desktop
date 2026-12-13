@@ -326,7 +326,7 @@ func (a *youtubeRecovery) evolveParents(scores map[string]youtubeEvolveScore) []
 
 // evolve выводит и проверяет потомков, когда готовые профили не помогли.
 // adopted — потомок принят и стал действующим; abort — круг надо прервать.
-func (a *youtubeRecovery) evolve(ctx context.Context, old, id, media string, observed bool) (adopted, abort bool) {
+func (a *youtubeRecovery) evolve(ctx context.Context, id, media string, observed bool) (adopted, abort bool) {
 	e := a.evo
 	if e == nil || e.key == "" || !e.due(e.key) {
 		return false, false
@@ -383,7 +383,7 @@ func (a *youtubeRecovery) evolve(ctx context.Context, old, id, media string, obs
 			e.reject(sid)
 			continue
 		}
-		ok, stop, inconclusive := a.adopt(ctx, name, old, id, media, observed)
+		ok, stop, inconclusive := a.adopt(ctx, name, id, media, observed)
 		if stop {
 			a.p.removeChoice(name)
 			return false, true

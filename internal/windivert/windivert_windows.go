@@ -112,7 +112,11 @@ func OpenScopedPriority(filter string, priority int16) (*Handle, error) {
 }
 
 // Observe copies packets without delaying or suppressing originals.
-func Observe(filter string) (*Handle, error) { return openNetwork(filter, 100, 1) }
+func Observe(filter string) (*Handle, error) { return ObservePriority(filter, 100) }
+
+func ObservePriority(filter string, priority int16) (*Handle, error) {
+	return openNetwork(filter, priority, 1)
+}
 
 func openNetwork(filter string, priority int16, flags uint64) (*Handle, error) {
 	api, err := defaultWinDivert()

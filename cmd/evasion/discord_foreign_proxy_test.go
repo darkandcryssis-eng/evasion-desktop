@@ -99,7 +99,7 @@ func TestDiscordWatchServerForeignProxyAndFallback(t *testing.T) {
 	var state discordForeignProxy
 	initial := proxyVPN{manual: foreign.URL}
 	state.update(initial)
-	server := newDiscordWatchServer(&state, picker, fallback, split, logger)
+	server := newDiscordWatchServer(&state, picker, fallback, split, logger, nil)
 	server.StatsFile = ""
 	server.NoReply = noReply
 	splitCalls := atomic.Int32{}

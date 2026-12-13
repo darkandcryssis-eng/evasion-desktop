@@ -343,6 +343,26 @@ func runIntercept(opts interceptOptions) error {
 	discordListen := ""
 	discordForce := false
 	route := detectBypassRoute(logger)
+	var discordTrace *discordPacketTrace
+	if runtime.GOOS == "windows" && !opts.discordOff {
+		var excluded uint32
+		if route.Tunnel {
+			excluded = route.Default.Index
+		}
+		trace, stop := startDiscordPacketTrace(ctx, logger, route.Tunnel, excluded)
+		discordTrace = trace
+		defer stop()
+	}
+	var discordWake chan string
+	if route.Tunnel && !opts.discordOff {
+		discordWake = make(chan string, 4)
+	}
+	wakeDiscord := func(host string) {
+		select {
+		case discordWake <- host:
+		default:
+		}
+	}
 	var foreignProxy discordForeignProxy
 	if !route.Tunnel && runtime.GOOS == "windows" {
 		initial := currentProxyVPN()
@@ -361,17 +381,18 @@ func runIntercept(opts interceptOptions) error {
 		// Telegram: без него звонки теряют резервный туннель WARP.
 		voice = voiceMode{enabled: voice.enabled && !voice.probe, telegramOnly: true}
 		logger.Info("Discord выключен в списке сервисов: его трафик не трогается")
-	} else {
-		startDiscordSelfCheck(ctx, route, logger)
+	} else if !route.Tunnel {
+		startDiscordSelfCheck(ctx, discordTunnelDials{}, logger)
 	}
 	if !opts.discordOff && route.Tunnel && discordListen == "" {
-		dp, err := startDiscordDirectProxy(ctx, route, defaultDiscordTunnelListen, logger)
+		dp, err := startDiscordDirectProxy(ctx, route, defaultDiscordTunnelListen, logger, wakeDiscord, discordTrace)
 		if err != nil {
 			logger.Error("прямой маршрут Discord мимо VPN недоступен", "err", err)
+			startDiscordSelfCheck(ctx, newDiscordTunnelDials(route, netbind.Dialer), logger)
 		} else {
 			discordListen, discordForce = dp.Listen, true
 			defer dp.Close()
-			logger.Info("Discord идёт через VPN; прямой путь — резерв на случай отказа VPN", "listen", discordListen, "адаптер", route.Physical.Name)
+			logger.Info("Discord идёт мимо VPN через физический адаптер, VPN — запасной путь", "listen", discordListen, "адаптер", route.Physical.Name)
 		}
 	}
 	// Резерв WARP для YouTube: когда ни один прямой профиль не проходит,
@@ -405,7 +426,7 @@ func runIntercept(opts interceptOptions) error {
 		}
 	}
 	if !opts.discordOff && !route.Tunnel && discordListen == "" {
-		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, logger, &foreignProxy)
+		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, logger, &foreignProxy, discordTrace)
 		if err != nil {
 			logger.Warn("локальный прокси Discord не поднят, клиент идёт без него", "err", err)
 		} else {
@@ -466,8 +487,11 @@ func runIntercept(opts interceptOptions) error {
 	var rotationProvider *proxy.MultiGroupProvider
 	if multi, ok := provider.(proxy.MultiGroupProvider); ok && !cfg.Observe {
 		rotationProvider = &multi
-		rotationProvider.SetOnExhausted(func(group string) {
+		rotationProvider.SetOnExhausted(func(group, sni string) {
 			logger.Warn("все стратегии группы сорвались", "группа", group)
+			if strings.HasPrefix(group, "discord_") {
+				wakeDiscord(sni)
+			}
 		})
 		rotationProvider.SetOnAdvance(func(group, sni string, from, to core.StrategyID) {
 			logger.Info("ротация: смена стратегии после срыва", "группа", group, "sni", sni, "было", from, "стало", to)
@@ -643,7 +667,8 @@ func runIntercept(opts interceptOptions) error {
 		Observer: diagObserver{next: observer, diag: diag},
 		// Два источника блокировки: статистика rtctrack и живой детектор
 		// дёрганья голоса. SNI обходится, если его помечает любой из них.
-		Blocklist: anyBlocklist{blocklist, churn},
+		Blocklist:       anyBlocklist{blocklist, churn},
+		OnHelloDecision: discordTrace.decision,
 	})
 	if err != nil {
 		return err
@@ -656,10 +681,16 @@ func runIntercept(opts interceptOptions) error {
 	go allowlist.run(ctx, logger, engine.WatchProbe, youtubeWake)
 	if rotationProvider != nil {
 		rotationProvider.SuspendRotationWhen(allowlist.active)
-		evolver := newDiscordEvolver(*rotationProvider, (&net.Dialer{}).DialContext, logger)
+		dial := discordEvolverRouteDial(route, netbind.Dialer)
+		if dial != nil {
+			dial = selfProbeDial(dial)
+		}
+		evolver := newDiscordEvolver(*rotationProvider, dial, logger)
 		if evolver != nil {
 			evolver.watchProbe = engine.WatchProbe
 			evolver.allowlist = allowlist.active
+			evolver.wake = discordWake
+			evolver.routeCurrent = func() bool { return discordEvolverRouteCurrent(route, netbind.Detect) }
 		}
 		stopRotationPersistence := startRotationPersistence(*rotationProvider, logger, evolver)
 		if evolver != nil {

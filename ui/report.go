@@ -165,6 +165,21 @@ type safeReport struct {
 	Telegram        reportTraffic        `json:"telegram"`
 	TelegramCalls   *reportTelegramCalls `json:"telegramCalls,omitempty"`
 	DiscordProxy    *reportDiscordProxy  `json:"discordProxy,omitempty"`
+	DiscordTCP      []string             `json:"discordTcp,omitempty"`
+}
+
+func reportDiscordTCP(lines []LogLine) []string {
+	var out []string
+	for _, line := range lines {
+		if line.Msg != "Discord TCP: диагностический снимок" || strings.TrimSpace(line.Attrs) == "" {
+			continue
+		}
+		out = append(out, scrubReportText(reportTime(line.At)+" "+line.Attrs, reportLogLine))
+		if len(out) == 20 {
+			break
+		}
+	}
+	return out
 }
 
 func allowed(value string, values ...string) string {
@@ -442,6 +457,7 @@ func (a *App) collectSafeReport() safeReport {
 	report.Engine = safeEngineReport(engine)
 	report.TelegramCalls = engine.telegramCalls
 	report.DiscordProxy = engine.discordProxyStats
+	report.DiscordTCP = reportDiscordTCP(a.engine.logHistory())
 	if report.DiscordProxy == nil {
 		report.DiscordProxy = discordProxyFileStats(dataDir())
 	}

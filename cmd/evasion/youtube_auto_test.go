@@ -279,8 +279,9 @@ func TestYouTubeTransportProbeFinishesAtHeaders(t *testing.T) {
 
 func TestYouTubeCDNChangeDuringValidationRejectsCandidate(t *testing.T) {
 	a, saved := recoveryFixture(t)
+	var candidateChecks atomic.Int32
 	a.measure = func(_ context.Context, name string, _ bool) []youtubeCheck {
-		if name == "active" && a.p.current() != "current" {
+		if name == "split-forward" && candidateChecks.Add(1) == 3 {
 			a.p.mu.Lock()
 			a.p.media = "rr3---example.googlevideo.com"
 			a.p.mu.Unlock()
@@ -316,17 +317,21 @@ func TestYouTubeRecoveryVerifiesBeforeSwitching(t *testing.T) {
 		t.Fatal("healthy profile churned")
 	}
 }
-func TestYouTubeRecoveryRollsBackAndRateLimitsFailedScan(t *testing.T) {
+func TestYouTubeRecoveryKeepsLiveProfileAndRateLimitsFailedScan(t *testing.T) {
 	a, saved := recoveryFixture(t)
 	var calls atomic.Int32
+	var candidateChecks atomic.Int32
 	a.measure = func(_ context.Context, name string, _ bool) []youtubeCheck {
 		calls.Add(1)
-		return goodYouTubeChecks(name == "split-forward")
+		if a.p.current() != "current" {
+			t.Error("unverified profile was exposed to live traffic")
+		}
+		return goodYouTubeChecks(name == "split-forward" && candidateChecks.Add(1) <= 2)
 	}
 	a.round(context.Background())
 	a.round(context.Background())
 	if a.p.current() != "current" || a.state.Rollbacks != 1 || *saved != 0 {
-		t.Fatal("failed production check was retained", a.state)
+		t.Fatal("failed candidate was retained", a.state)
 	}
 	before := calls.Load()
 	a.round(context.Background())
@@ -350,6 +355,7 @@ func TestYouTubeRecoveryCancellationAndNetworkChangeDiscardCandidate(t *testing.
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		var changed atomic.Bool
+		var candidateChecks atomic.Int32
 		a.identity = func() string {
 			if changed.Load() {
 				return "other-network"
@@ -357,7 +363,7 @@ func TestYouTubeRecoveryCancellationAndNetworkChangeDiscardCandidate(t *testing.
 			return "network"
 		}
 		a.measure = func(_ context.Context, name string, _ bool) []youtubeCheck {
-			if name == "active" && a.p.current() != "current" {
+			if name == "split-forward" && candidateChecks.Add(1) == 3 {
 				if change {
 					changed.Store(true)
 				} else {
@@ -836,6 +842,33 @@ func TestYouTubeFallbackReturnsAfterStableDirectChecks(t *testing.T) {
 	}
 	if len(routes) != 2 || !routes[0] || routes[1] {
 		t.Fatal("unexpected route transitions", routes)
+	}
+}
+
+func TestYouTubeVerifiedCandidateKeepsFallbackUntilDirectIsStable(t *testing.T) {
+	a, _ := recoveryFixture(t)
+	var routes []bool
+	a.route = func(enabled bool) { routes = append(routes, enabled) }
+	a.tunnelMeasure = func(context.Context, string, bool) []youtubeCheck { return goodYouTubeChecks(true) }
+	a.media = a.p.media
+	a.setFallback(true)
+	a.measure = func(_ context.Context, name string, _ bool) []youtubeCheck {
+		return goodYouTubeChecks(name == "split-forward" || name == "active" && a.p.current() == "split-forward")
+	}
+	a.round(t.Context())
+	a.round(t.Context())
+	if a.p.current() != "split-forward" || !a.fallback || len(routes) != 1 {
+		t.Fatalf("candidate disrupted the reserve before direct checks: profile=%s routes=%v", a.p.current(), routes)
+	}
+	for range 2 {
+		a.round(t.Context())
+		if !a.fallback {
+			t.Fatal("fallback was removed before three healthy direct rounds")
+		}
+	}
+	a.round(t.Context())
+	if a.fallback || len(routes) != 2 || routes[1] {
+		t.Fatalf("stable candidate did not restore direct routing: %v", routes)
 	}
 }
 
