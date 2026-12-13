@@ -371,7 +371,7 @@ func runIntercept(opts interceptOptions) error {
 		} else {
 			discordListen, discordForce = dp.Listen, true
 			defer dp.Close()
-			logger.Info("Discord идёт через VPN; прямой путь — резерв на случай отказа VPN", "listen", discordListen, "адаптер", route.Physical.Name)
+			logger.Info("Discord идёт мимо VPN через физический адаптер, VPN — запасной путь", "listen", discordListen, "адаптер", route.Physical.Name)
 		}
 	}
 	// Резерв WARP для YouTube: когда ни один прямой профиль не проходит,

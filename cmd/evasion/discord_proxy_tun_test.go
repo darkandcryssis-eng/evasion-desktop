@@ -12,35 +12,35 @@ import (
 	"github.com/fitting-1c/evasion/internal/netbind"
 )
 
-func TestDiscordTunnelHealthChecksVPNDownloadBeforeKeepingRoute(t *testing.T) {
+func TestDiscordTunnelHealthChecksDirectDownloadBeforeKeepingRoute(t *testing.T) {
 	vpnRoute := errors.New("VPN route")
 	viaVPN := func(context.Context, string, string) (net.Conn, error) { return nil, vpnRoute }
 	direct := func(context.Context, string, string) (net.Conn, error) { return nil, nil }
 	gateway := func(context.Context, netbind.DialContextFunc) error { return nil }
 	vpnDownloads, directDownloads := 0, 0
-	vpnDownloadOK := false
+	directDownloadOK := false
 	download := func(ctx context.Context, dial netbind.DialContextFunc) (string, bool) {
 		if _, err := dial(ctx, "tcp", ""); err == vpnRoute {
 			vpnDownloads++
-			return "app asset stalled", vpnDownloadOK
+			return "ok", true
 		}
 		directDownloads++
-		return "ok", true
+		return "app asset stalled", directDownloadOK
 	}
 	update := func(context.Context, netbind.DialContextFunc) (string, string, bool) { return "ok", "", true }
 	var health discordTunnelHealth
 	for round := 1; round <= 3; round++ {
-		useDirect, vpnErr, directReason := health.check(t.Context(), viaVPN, direct, gateway, download, update)
-		if useDirect != (round == 3) || vpnErr == nil || directReason != "" {
-			t.Fatalf("round %d = (%v, %v, %q); want direct only after two successful direct checks", round, useDirect, vpnErr, directReason)
+		useVPN, directErr, vpnErr := health.check(t.Context(), direct, viaVPN, gateway, download, update)
+		if useVPN != (round == 3) || directErr == nil || vpnErr != nil {
+			t.Fatalf("round %d = (%v, %v, %v); want VPN only after two failed direct checks and two successful VPN checks", round, useVPN, directErr, vpnErr)
 		}
-		if vpnDownloads != round || directDownloads != round-1 {
+		if directDownloads != round || vpnDownloads != round-1 {
 			t.Fatalf("round %d downloads: VPN %d, direct %d", round, vpnDownloads, directDownloads)
 		}
 	}
-	vpnDownloadOK = true
-	if useDirect, vpnErr, _ := health.check(t.Context(), viaVPN, direct, gateway, download, update); useDirect || vpnErr != nil || directDownloads != 2 {
-		t.Fatalf("healthy VPN: useDirect=%v VPN error=%v direct downloads=%d", useDirect, vpnErr, directDownloads)
+	directDownloadOK = true
+	if useVPN, directErr, _ := health.check(t.Context(), direct, viaVPN, gateway, download, update); useVPN || directErr != nil || vpnDownloads != 2 {
+		t.Fatalf("healthy direct route: useVPN=%v direct error=%v VPN downloads=%d", useVPN, directErr, vpnDownloads)
 	}
 }
 
@@ -50,22 +50,22 @@ func TestDiscordTunnelHealthRejectsRouteWithStalledUpdater(t *testing.T) {
 	direct := func(context.Context, string, string) (net.Conn, error) { return nil, nil }
 	gateway := func(context.Context, netbind.DialContextFunc) error { return nil }
 	download := func(context.Context, netbind.DialContextFunc) (string, bool) { return "ok", true }
-	directUpdateOK := false
+	vpnUpdateOK := false
 	update := func(ctx context.Context, dial netbind.DialContextFunc) (string, string, bool) {
-		if _, err := dial(ctx, "tcp", ""); err == vpnRoute || !directUpdateOK {
+		if _, err := dial(ctx, "tcp", ""); err != vpnRoute || !vpnUpdateOK {
 			return "manifest timed out", "updates.discord.com", false
 		}
 		return "ok", "", true
 	}
 	var health discordTunnelHealth
 	for round := 1; round <= 4; round++ {
-		directUpdateOK = round >= 3
-		useDirect, vpnErr, directReason := health.check(t.Context(), viaVPN, direct, gateway, download, update)
-		if useDirect != (round == 4) || vpnErr == nil || !strings.Contains(vpnErr.Error(), "updates.discord.com") {
-			t.Fatalf("round %d: useDirect=%v, VPN error=%v", round, useDirect, vpnErr)
+		vpnUpdateOK = round >= 3
+		useVPN, directErr, vpnErr := health.check(t.Context(), direct, viaVPN, gateway, download, update)
+		if useVPN != (round == 4) || directErr == nil || !strings.Contains(directErr.Error(), "updates.discord.com") {
+			t.Fatalf("round %d: useVPN=%v, direct error=%v", round, useVPN, directErr)
 		}
-		if (directReason != "") != (round == 2) {
-			t.Fatalf("round %d: unexpected direct failure %q", round, directReason)
+		if (vpnErr != nil) != (round == 2) {
+			t.Fatalf("round %d: unexpected VPN failure %v", round, vpnErr)
 		}
 	}
 }
@@ -96,6 +96,11 @@ func TestDiscordTUNServerUsesDetectedAdapterIndexes(t *testing.T) {
 	if _, err := server.Dial(t.Context(), "tcp", "updates.discord.com:443"); err != directErr {
 		t.Fatalf("direct dial selected %v, want %v", err, directErr)
 	}
+	defer discordVPNFallback.Store(false)
+	discordVPNFallback.Store(true)
+	if !server.Reroute("gateway.discord.gg") {
+		t.Fatal("proven VPN fallback does not route new gateway connections")
+	}
 }
 
 func TestDiscordTUNServerDialsIPv6OnlyDestination(t *testing.T) {
@@ -108,14 +113,18 @@ func TestDiscordTUNServerDialsIPv6OnlyDestination(t *testing.T) {
 	server := newDiscordDirectServer(newDiscordTunnelDials(netbind.Route{
 		Tunnel: true, Default: netbind.Adapter{Index: 42},
 	}, netbind.Dialer), logger)
-	conn, err := server.Passthrough(t.Context(), "tcp", listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
+	for _, dial := range []netbind.DialContextFunc{
+		netbind.DialContextFunc(server.Dial), netbind.DialContextFunc(server.Passthrough),
+	} {
+		conn, err := dial(t.Context(), "tcp", listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.Close()
 	}
-	_ = conn.Close()
 }
 
-func TestDiscordVPNDialRetriesAAAAOnlyHostname(t *testing.T) {
+func TestDiscordBoundDialRetriesAAAAOnlyHostname(t *testing.T) {
 	const target = "ipv6-only.example:443"
 	bound := func(context.Context, string, string) (net.Conn, error) {
 		return nil, &net.OpError{Op: "dial", Net: "tcp4", Err: &net.DNSError{IsNotFound: true}}
@@ -128,13 +137,13 @@ func TestDiscordVPNDialRetriesAAAAOnlyHostname(t *testing.T) {
 		triedIPv6 = true
 		return nil, nil
 	}
-	if _, err := discordVPNDial(bound, unbound)(t.Context(), "tcp", target); err != nil || !triedIPv6 {
+	if _, err := discordBoundDial(bound, unbound)(t.Context(), "tcp", target); err != nil || !triedIPv6 {
 		t.Fatalf("IPv6 fallback tried=%v, error=%v", triedIPv6, err)
 	}
 }
 
 func TestDiscordDirectProxyResetsRouteHealth(t *testing.T) {
-	defer discordDirectProven.Store(false)
+	defer discordVPNFallback.Store(false)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	route := netbind.Route{Tunnel: true}
 	server := newDiscordDirectServer(newDiscordTunnelDials(route, netbind.Dialer), logger)
@@ -143,14 +152,19 @@ func TestDiscordDirectProxyResetsRouteHealth(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	discordDirectProven.Store(true)
+	discordVPNFallback.Store(true)
 	p, err := startDiscordDirectProxy(ctx, route, "127.0.0.1:0", logger)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	if !server.Reroute("gateway.discord.gg") {
-		t.Fatal("TUN startup reused direct health from the old route")
+	for _, host := range []string{"gateway.discord.gg", "discord.com", "updates.discord.com", "cdn.discordapp.com"} {
+		if server.Reroute(host) {
+			t.Fatalf("TUN startup routed %s through VPN instead of starting on physical bypass", host)
+		}
+	}
+	if !server.Reroute("c-hel01.example.discord.media") {
+		t.Fatal("TUN startup changed voice signaling route")
 	}
 	p.Close()
 
@@ -159,27 +173,27 @@ func TestDiscordDirectProxyResetsRouteHealth(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer busy.Close()
-	discordDirectProven.Store(true)
+	discordVPNFallback.Store(true)
 	if p, err := startDiscordDirectProxy(ctx, route, busy.Addr().String(), logger); err == nil {
 		p.Close()
 		t.Fatal("TUN proxy unexpectedly listened on an occupied port")
 	}
-	if !discordDirectProven.Load() {
+	if !discordVPNFallback.Load() {
 		t.Fatal("failed listener changed route health")
 	}
 }
 
 func TestDiscordDirectProxyClearsHealthOnClose(t *testing.T) {
-	defer discordDirectProven.Store(false)
+	defer discordVPNFallback.Store(false)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	p, err := startDiscordDirectProxy(t.Context(), netbind.Route{}, "127.0.0.1:0", logger)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	discordDirectProven.Store(true)
+	discordVPNFallback.Store(true)
 	p.Close()
-	if discordDirectProven.Load() {
-		t.Fatal("closed TUN proxy left the old direct path marked healthy")
+	if discordVPNFallback.Load() {
+		t.Fatal("closed TUN proxy left the old VPN fallback enabled")
 	}
 }
