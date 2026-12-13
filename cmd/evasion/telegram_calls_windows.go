@@ -34,7 +34,7 @@ func newTelegramUDPOwner() telegramUDPOwner {
 type windowsDiscordUDPOwner struct{ *gamefilter.Owners }
 
 func (o windowsDiscordUDPOwner) OwnsUDP(ip netip.Addr, port uint16) bool {
-	return ip.IsValid() && port != 0 && o.Owns("udp", port)
+	return ip.IsValid() && port != 0 && o.OwnsCurrent("udp", port)
 }
 
 func newDiscordUDPOwner() telegramUDPOwner {
