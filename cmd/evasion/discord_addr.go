@@ -191,12 +191,21 @@ func discordAddrHost(host string) bool {
 }
 
 func (p *discordAddrPicker) candidates(ctx context.Context) (own, pool []string) {
-	seen := map[string]bool{}
-	collect := func(hosts []string) []string {
-		var out []string
-		for _, host := range hosts {
+	hosts := slices.Concat(discordAddrOwnHosts, discordAddrPoolHosts)
+	results := make([][]string, len(hosts))
+	var lookups sync.WaitGroup
+	for i, host := range hosts {
+		lookups.Go(func() {
 			ips, _ := p.lookup(ctx, host)
-			sort.Strings(ips)
+			results[i] = slices.Clone(ips)
+			sort.Strings(results[i])
+		})
+	}
+	lookups.Wait()
+	seen := map[string]bool{}
+	collect := func(results [][]string) []string {
+		var out []string
+		for _, ips := range results {
 			for _, ip := range ips {
 				if !seen[ip] {
 					seen[ip] = true
@@ -206,7 +215,7 @@ func (p *discordAddrPicker) candidates(ctx context.Context) (own, pool []string)
 		}
 		return out
 	}
-	own = collect(discordAddrOwnHosts)
+	own = collect(results[:len(discordAddrOwnHosts)])
 	p.mu.Lock()
 	for _, ip := range p.known {
 		if !seen[ip] {
@@ -216,7 +225,7 @@ func (p *discordAddrPicker) candidates(ctx context.Context) (own, pool []string)
 	}
 	p.known = append([]string(nil), own...)
 	p.mu.Unlock()
-	return own, collect(discordAddrPoolHosts)
+	return own, collect(results[len(discordAddrOwnHosts):])
 }
 
 // test проверяет адреса параллельно и возвращает прошедшие в исходном порядке.

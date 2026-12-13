@@ -284,46 +284,66 @@ func startDiscordSelfCheck(ctx context.Context, route netbind.Route, logger *slo
 	}()
 }
 
+type discordTunnelHealth struct {
+	direct   discordDirectGate
+	vpnFails int
+}
+
+func (h *discordTunnelHealth) check(ctx context.Context, viaVPN, direct netbind.DialContextFunc,
+	gateway func(context.Context, netbind.DialContextFunc) error,
+	download func(context.Context, netbind.DialContextFunc) (string, bool),
+) (useDirect bool, vpnErr error, directReason string) {
+	probe := func(dial netbind.DialContextFunc) error {
+		if err := gateway(ctx, dial); err != nil {
+			return fmt.Errorf("обмен с gateway: %w", err)
+		}
+		if result, ok := download(ctx, dial); !ok {
+			return fmt.Errorf("загрузка: %s", result)
+		}
+		return nil
+	}
+	vpnErr = probe(viaVPN)
+	if vpnErr == nil {
+		h.vpnFails = 0
+	} else {
+		h.vpnFails++
+	}
+	if h.vpnFails < 2 {
+		h.direct = discordDirectGate{}
+		return false, vpnErr, ""
+	}
+	if ctx.Err() != nil {
+		return false, vpnErr, ""
+	}
+	if err := probe(direct); err != nil {
+		directReason = err.Error()
+	}
+	useDirect, _ = h.direct.observe(directReason == "")
+	return useDirect, vpnErr, directReason
+}
+
 func watchDiscordTunnelHealth(ctx context.Context, route netbind.Route, logger *slog.Logger) {
 	// При стороннем VPN Discord идёт через VPN, пока тот отвечает: на
 	// прямом пути провайдер то пропускает соединения, то замораживает их
 	// после рукопожатия, и разовая удачная проверка этого не ловит. Прямой
 	// путь — резерв: на него Discord уходит, только когда путь через VPN
-	// дважды подряд не прошёл обмен, а прямой дважды подряд прошёл.
+	// дважды подряд не прошёл обмен или загрузку, а прямой дважды прошёл обе проверки.
 	// Проверка идёт всё время работы и возвращает Discord в VPN, как только
 	// тот оживает.
 	direct := netbind.Dialer(route.Physical.Index)
 	viaVPN := (&net.Dialer{Timeout: 10 * time.Second}).DialContext
-	var gate discordDirectGate
-	vpnFails, bothDown := 0, false
+	var health discordTunnelHealth
+	bothDown := false
 	for ctx.Err() == nil {
-		vpnErr := discordGatewayExchange(ctx, viaVPN)
+		useDirect, vpnErr, reason := health.check(ctx, viaVPN, direct, discordGatewayExchange, discordDownloadCheck)
 		if ctx.Err() != nil {
 			return
 		}
-		if vpnErr == nil {
-			vpnFails = 0
-		} else {
-			vpnFails++
-		}
-		useDirect, reason := false, ""
-		if vpnFails >= 2 {
-			if err := discordGatewayExchange(ctx, direct); err != nil {
-				reason = "обмен с gateway: " + err.Error()
-			} else if download, ok := discordDownloadCheck(ctx, direct); !ok {
-				reason = "загрузка: " + download
-			}
-			if ctx.Err() != nil {
-				return
-			}
-			useDirect, _ = gate.observe(reason == "")
-		} else {
-			gate = discordDirectGate{}
-		}
+		vpnFails := health.vpnFails
 		was := discordDirectProven.Swap(useDirect)
 		switch {
 		case useDirect && !was:
-			logger.Warn("Discord: путь через VPN не отвечает, прямой прошёл полный обмен — новые соединения идут напрямую", "vpn", vpnErr)
+			logger.Warn("Discord: путь через VPN не прошёл проверку, прямой прошёл обмен и загрузку — новые соединения идут напрямую", "vpn", vpnErr)
 		case !useDirect && was && vpnFails == 0:
 			logger.Info("Discord: путь через VPN снова отвечает, новые соединения идут через VPN")
 		case !useDirect && was:

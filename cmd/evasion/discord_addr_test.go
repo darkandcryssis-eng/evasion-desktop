@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -44,6 +45,34 @@ func (f *addrFixture) dial(addr string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.dialed[0]
+}
+
+func TestDiscordAddrCandidateLookupsRunConcurrently(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newAddrFixture(nil, nil, nil)
+		f.p.known = []string{"192.0.2.3"}
+		f.p.lookup = func(_ context.Context, host string) ([]string, error) {
+			time.Sleep(time.Second)
+			switch host {
+			case discordAddrOwnHosts[0]:
+				return []string{"192.0.2.2", "192.0.2.1"}, nil
+			case discordAddrOwnHosts[1]:
+				return []string{"192.0.2.2"}, nil
+			case discordAddrPoolHosts[0]:
+				return []string{"192.0.2.4", "192.0.2.3"}, nil
+			default:
+				return nil, nil
+			}
+		}
+		start := time.Now()
+		own, pool := f.p.candidates(t.Context())
+		if elapsed := time.Since(start); elapsed != time.Second {
+			t.Fatalf("candidate lookups took %v, want one concurrent lookup interval", elapsed)
+		}
+		if !slices.Equal(own, []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"}) || !slices.Equal(pool, []string{"192.0.2.4"}) {
+			t.Fatalf("candidate order: own %v, pool %v", own, pool)
+		}
+	})
 }
 
 func TestDiscordAddrPrefersWorkingOwnAddress(t *testing.T) {

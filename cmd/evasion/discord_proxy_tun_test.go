@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -9,6 +10,37 @@ import (
 
 	"github.com/fitting-1c/evasion/internal/netbind"
 )
+
+func TestDiscordTunnelHealthChecksVPNDownloadBeforeKeepingRoute(t *testing.T) {
+	vpnRoute := errors.New("VPN route")
+	viaVPN := func(context.Context, string, string) (net.Conn, error) { return nil, vpnRoute }
+	direct := func(context.Context, string, string) (net.Conn, error) { return nil, nil }
+	gateway := func(context.Context, netbind.DialContextFunc) error { return nil }
+	vpnDownloads, directDownloads := 0, 0
+	vpnDownloadOK := false
+	download := func(ctx context.Context, dial netbind.DialContextFunc) (string, bool) {
+		if _, err := dial(ctx, "tcp", ""); err == vpnRoute {
+			vpnDownloads++
+			return "app asset stalled", vpnDownloadOK
+		}
+		directDownloads++
+		return "ok", true
+	}
+	var health discordTunnelHealth
+	for round := 1; round <= 3; round++ {
+		useDirect, vpnErr, directReason := health.check(t.Context(), viaVPN, direct, gateway, download)
+		if useDirect != (round == 3) || vpnErr == nil || directReason != "" {
+			t.Fatalf("round %d = (%v, %v, %q); want direct only after two successful direct checks", round, useDirect, vpnErr, directReason)
+		}
+		if vpnDownloads != round || directDownloads != round-1 {
+			t.Fatalf("round %d downloads: VPN %d, direct %d", round, vpnDownloads, directDownloads)
+		}
+	}
+	vpnDownloadOK = true
+	if useDirect, vpnErr, _ := health.check(t.Context(), viaVPN, direct, gateway, download); useDirect || vpnErr != nil || directDownloads != 2 {
+		t.Fatalf("healthy VPN: useDirect=%v VPN error=%v direct downloads=%d", useDirect, vpnErr, directDownloads)
+	}
+}
 
 func TestDiscordDirectProxyResetsRouteHealth(t *testing.T) {
 	defer discordDirectProven.Store(false)
