@@ -96,7 +96,7 @@ type discordAddrPicker struct {
 	lookup func(ctx context.Context, host string) ([]string, error)
 	// probe скачивает страницу Discord через данный адрес.
 	probe func(ctx context.Context, ip string) (string, bool)
-	// serves проверяет, что адрес отдаёт верный сертификат узла.
+	// serves проверяет TLS узла, а для gateway — обмен WebSocket.
 	serves func(ctx context.Context, ip, host string) bool
 
 	// onPick вызывается, когда набор рабочих адресов сменился: зависшие
@@ -153,14 +153,21 @@ func newDiscordAddrPicker(base netbind.DialContextFunc, logger *slog.Logger) *di
 	p.probe = func(ctx context.Context, ip string) (string, bool) {
 		return discordDownloadCheck(ctx, selfProbeDial(pinnedDial(base, ip)))
 	}
-	p.serves = discordAddrServes(base)
+	p.serves = discordAddrServes(base, checkDiscordGatewayCandidate)
 	return p
 }
 
-func discordAddrServes(dial netbind.DialContextFunc) func(context.Context, string, string) bool {
+func checkDiscordGatewayCandidate(ctx context.Context, dial netbind.DialContextFunc) error {
+	return discordGatewayExchange(ctx, selfProbeDial(dial))
+}
+
+func discordAddrServes(dial netbind.DialContextFunc, gatewayCheck func(context.Context, netbind.DialContextFunc) error) func(context.Context, string, string) bool {
 	return func(ctx context.Context, ip, host string) bool {
 		ctx, cancel := context.WithTimeout(ctx, discordAddrVerify)
 		defer cancel()
+		if strings.EqualFold(strings.TrimSuffix(host, "."), discordGatewayHost) {
+			return gatewayCheck(ctx, pinnedDial(dial, ip)) == nil
+		}
 		raw, err := dial(ctx, "tcp4", net.JoinHostPort(ip, "443"))
 		if err != nil {
 			return false
@@ -624,8 +631,8 @@ func (p *discordAddrPicker) recheck() {
 	}
 }
 
-// dial ведёт узлы Discord за Cloudflare на подобранный адрес, если тот отдаёт
-// сертификат этого узла; всё остальное и любой отказ идут обычным путём.
+// dial ведёт узлы Discord за Cloudflare на подобранный адрес, если тот прошёл
+// проверку узла; всё остальное и любой отказ идут обычным путём.
 func (p *discordAddrPicker) dial(ctx context.Context, network, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil || !discordAddrPorts[port] || !discordAddrHost(host) || net.ParseIP(host) != nil {

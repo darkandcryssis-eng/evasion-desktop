@@ -92,7 +92,7 @@ type discordTunnelDials struct {
 
 func newDiscordTunnelPicker(dials discordTunnelDials, savedPath string, logger *slog.Logger) (discordTunnelDials, *discordAddrPicker) {
 	picker := newDiscordAddrPicker(dials.direct, logger)
-	picker.serves = discordAddrServes(selfProbeDial(dials.direct))
+	picker.serves = discordAddrServes(selfProbeDial(dials.direct), discordGatewayExchange)
 	picker.restoreFrom(savedPath)
 	dials.direct = picker.dial
 	return dials, picker

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/fitting-1c/evasion/internal/hosts"
+	"github.com/fitting-1c/evasion/internal/netbind"
 )
 
 type addrFixture struct {
@@ -169,6 +170,42 @@ func TestDiscordAddrSlowCandidatesLeaveTimeForGatewayFallback(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestDiscordAddrSkipsCandidateWithFailedGatewayExchange(t *testing.T) {
+	const bad, good = "162.159.136.232", "162.159.138.232"
+	var dialed []string
+	base := func(_ context.Context, _, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		conn, peer := net.Pipe()
+		peer.Close()
+		return conn, nil
+	}
+	picker := newDiscordAddrPicker(base, nil)
+	picker.good = []string{bad, good}
+	picker.settle()
+	target := net.JoinHostPort(discordGatewayHost, "443")
+	picker.serves = discordAddrServes(base, func(ctx context.Context, probe netbind.DialContextFunc) error {
+		conn, err := probe(ctx, "tcp4", target)
+		if err != nil {
+			return err
+		}
+		conn.Close()
+		if dialed[len(dialed)-1] == bad+":443" {
+			return errors.New("WebSocket: HTTP 403")
+		}
+		return nil
+	})
+
+	conn, err := picker.dial(t.Context(), "tcp", target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	want := []string{bad + ":443", good + ":443", good + ":443"}
+	if !slices.Equal(dialed, want) {
+		t.Fatalf("dials = %v, want %v", dialed, want)
 	}
 }
 
