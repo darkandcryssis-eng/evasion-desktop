@@ -288,6 +288,17 @@ func (p *discordAddrPicker) adopt(ctx context.Context, good []string, save bool)
 		p.settle()
 	}
 	if !changed && !repin {
+		if save && p.path != "" && len(good) > 0 {
+			data, err := os.ReadFile(p.path)
+			var saved discordAddrSaved
+			if err == nil && json.Unmarshal(data, &saved) == nil && slices.Equal(saved.Addrs, good) {
+				known := p.knownAddresses()
+				if !slices.Equal(saved.Known, known) {
+					saved.Known = known
+					p.saveAddresses(saved)
+				}
+			}
+		}
 		return false
 	}
 	var entries []hosts.Entry
@@ -307,21 +318,28 @@ func (p *discordAddrPicker) adopt(ctx context.Context, good []string, save bool)
 		}
 	}
 	if save && p.path != "" && len(good) > 0 {
-		p.mu.Lock()
-		known := append([]string(nil), p.known...)
-		p.mu.Unlock()
 		pinned := make(map[string]string, len(entries))
 		for _, e := range entries {
 			pinned[e.Host] = e.IP
 		}
-		if data, err := json.Marshal(discordAddrSaved{Addrs: good, Known: known, Pinned: pinned, At: time.Now().UTC()}); err == nil {
-			_ = os.WriteFile(p.path, data, 0o644)
-		}
+		p.saveAddresses(discordAddrSaved{Addrs: good, Known: p.knownAddresses(), Pinned: pinned, At: time.Now().UTC()})
 	}
 	if drop && p.onPick != nil {
 		p.onPick()
 	}
 	return changed
+}
+
+func (p *discordAddrPicker) knownAddresses() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.known)
+}
+
+func (p *discordAddrPicker) saveAddresses(saved discordAddrSaved) {
+	if data, err := json.Marshal(saved); err == nil {
+		_ = os.WriteFile(p.path, data, 0o644)
+	}
 }
 
 // discordAddrLost сообщает, что из набора выпал адрес, на котором сидят

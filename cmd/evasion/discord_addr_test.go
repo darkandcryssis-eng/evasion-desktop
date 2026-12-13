@@ -317,6 +317,56 @@ func TestDiscordAddrRestoredAddressDoesNotWaitForNewDNSCandidates(t *testing.T) 
 	})
 }
 
+func TestDiscordAddrPersistsNewCandidatesAfterEarlyRestore(t *testing.T) {
+	path := t.TempDir() + "/addr.json"
+	synctest.Test(t, func(t *testing.T) {
+		const working, backup = "162.159.138.232", "162.159.136.232"
+		const host = "discord.com"
+		f := newAddrFixture(nil, map[string]bool{working: true}, map[string]bool{working + "|" + host: true})
+		f.p.path = path
+		initial, err := json.Marshal(discordAddrSaved{Addrs: []string{working}, At: time.Now()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, initial, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f.p.restore()
+		pins := 0
+		f.p.pin = func(_ []hosts.Entry) error { pins++; return nil }
+		f.p.unpin = func() {}
+		dnsReady := make(chan struct{})
+		f.p.lookup = func(_ context.Context, name string) ([]string, error) {
+			<-dnsReady
+			if name == host {
+				return []string{backup}, nil
+			}
+			return nil, nil
+		}
+		done := make(chan bool, 1)
+		go func() { done <- f.p.scan(t.Context()) }()
+		synctest.Wait()
+		close(dnsReady)
+		if !<-done {
+			t.Fatal("scan lost the working address")
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved discordAddrSaved
+		if err := json.Unmarshal(data, &saved); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(saved.Addrs, []string{working}) || !slices.Equal(saved.Known, []string{backup}) {
+			t.Fatalf("saved addresses = %v, known = %v", saved.Addrs, saved.Known)
+		}
+		if saved.Pinned[host] != working || pins != 1 {
+			t.Fatalf("saved pins = %v, pin calls = %d", saved.Pinned, pins)
+		}
+	})
+}
+
 // Адрес прошлого запуска сегодня заморожен: клиент ждёт проверку и уходит на
 // первый рабочий адрес, не дожидаясь таймаута замороженных.
 func TestDiscordAddrStaleRestoredAddressIsReplacedBeforeClientConnects(t *testing.T) {
