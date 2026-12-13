@@ -110,9 +110,10 @@ func newDiscordDirectServer(dials discordTunnelDials, logger *slog.Logger) *disc
 		// Сигнальные соединения голосовых серверов остаются в VPN всегда:
 		// проверка прямого пути их не покрывает, а на прямом пути провайдер
 		// душит их после рукопожатия — клиент виснет на аутентификации.
-		Reroute:   func(host string) bool { return isDiscordVoiceHost(host) || discordVPNFallback.Load() },
-		Logger:    logger,
-		StatsFile: discordProxyStatsPath,
+		Reroute:       func(host string) bool { return isDiscordVoiceHost(host) || discordVPNFallback.Load() },
+		DirectNoReply: discordNoReply,
+		Logger:        logger,
+		StatsFile:     discordProxyStatsPath,
 	}
 }
 
