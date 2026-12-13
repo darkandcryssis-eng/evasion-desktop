@@ -343,6 +343,16 @@ func runIntercept(opts interceptOptions) error {
 	discordListen := ""
 	discordForce := false
 	route := detectBypassRoute(logger)
+	var discordTrace *discordPacketTrace
+	if runtime.GOOS == "windows" && !opts.discordOff {
+		var excluded uint32
+		if route.Tunnel {
+			excluded = route.Default.Index
+		}
+		trace, stop := startDiscordPacketTrace(ctx, logger, route.Tunnel, excluded)
+		discordTrace = trace
+		defer stop()
+	}
 	var discordWake chan string
 	if route.Tunnel && !opts.discordOff {
 		discordWake = make(chan string, 4)
@@ -375,7 +385,7 @@ func runIntercept(opts interceptOptions) error {
 		startDiscordSelfCheck(ctx, route, logger)
 	}
 	if !opts.discordOff && route.Tunnel && discordListen == "" {
-		dp, err := startDiscordDirectProxy(ctx, route, defaultDiscordTunnelListen, logger, wakeDiscord)
+		dp, err := startDiscordDirectProxy(ctx, route, defaultDiscordTunnelListen, logger, wakeDiscord, discordTrace)
 		if err != nil {
 			logger.Error("прямой маршрут Discord мимо VPN недоступен", "err", err)
 		} else {
@@ -415,7 +425,7 @@ func runIntercept(opts interceptOptions) error {
 		}
 	}
 	if !opts.discordOff && !route.Tunnel && discordListen == "" {
-		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, logger, &foreignProxy)
+		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, logger, &foreignProxy, discordTrace)
 		if err != nil {
 			logger.Warn("локальный прокси Discord не поднят, клиент идёт без него", "err", err)
 		} else {
@@ -656,7 +666,8 @@ func runIntercept(opts interceptOptions) error {
 		Observer: diagObserver{next: observer, diag: diag},
 		// Два источника блокировки: статистика rtctrack и живой детектор
 		// дёрганья голоса. SNI обходится, если его помечает любой из них.
-		Blocklist: anyBlocklist{blocklist, churn},
+		Blocklist:       anyBlocklist{blocklist, churn},
+		OnHelloDecision: discordTrace.decision,
 	})
 	if err != nil {
 		return err

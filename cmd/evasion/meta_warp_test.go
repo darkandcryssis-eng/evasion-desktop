@@ -26,7 +26,7 @@ func TestSiteReserveStartsWhenDiscordPortIsBusy(t *testing.T) {
 	}
 	defer busy.Close()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if p, err := startDiscordWatchProxy(t.Context(), busy.Addr().String(), logger, nil); err == nil {
+	if p, err := startDiscordWatchProxy(t.Context(), busy.Addr().String(), logger, nil, nil); err == nil {
 		p.Close()
 		t.Fatal("Discord proxy unexpectedly acquired the occupied port")
 	}

@@ -37,7 +37,7 @@ type discordDirectProxy struct {
 	once   sync.Once
 }
 
-func startDiscordDirectProxy(parent context.Context, route netbind.Route, listen string, logger *slog.Logger, onDirectFailure func(string)) (*discordDirectProxy, error) {
+func startDiscordDirectProxy(parent context.Context, route netbind.Route, listen string, logger *slog.Logger, onDirectFailure func(string), trace *discordPacketTrace) (*discordDirectProxy, error) {
 	ln, err := net.Listen("tcp4", listen)
 	if err != nil {
 		return nil, fmt.Errorf("не удалось открыть локальный прокси Discord: %w", err)
@@ -46,7 +46,7 @@ func startDiscordDirectProxy(parent context.Context, route netbind.Route, listen
 	p := &discordDirectProxy{Listen: ln.Addr().String(), cancel: cancel, done: make(chan struct{})}
 	discordVPNFallback.Store(false)
 	dials := newDiscordTunnelDials(route, netbind.Dialer)
-	server := newDiscordDirectServer(dials, logger)
+	server := newDiscordDirectServer(discordTunnelDials{direct: traceDiscordDial(trace, dials.direct), vpn: dials.vpn}, logger)
 	healthDone := make(chan struct{})
 	go func() {
 		defer close(healthDone)
@@ -120,7 +120,7 @@ func newDiscordDirectServer(dials discordTunnelDials, logger *slog.Logger) *disc
 // Маршрут он не меняет: соединения идут обычным путём под десинк. Нужен он,
 // чтобы журнал показывал, на каком узле застрял клиент, и чтобы соединение без
 // ответа обрывалось сразу — клиент повторяет его уже со следующей стратегией.
-func startDiscordWatchProxy(parent context.Context, listen string, logger *slog.Logger, foreign *discordForeignProxy) (*discordDirectProxy, error) {
+func startDiscordWatchProxy(parent context.Context, listen string, logger *slog.Logger, foreign *discordForeignProxy, trace *discordPacketTrace) (*discordDirectProxy, error) {
 	ln, err := net.Listen("tcp4", listen)
 	if err != nil {
 		return nil, fmt.Errorf("не удалось открыть локальный прокси Discord: %w", err)
@@ -134,7 +134,7 @@ func startDiscordWatchProxy(parent context.Context, listen string, logger *slog.
 	var server *discordproxy.Server
 	picker.onPick = func() { server.Drop(discordAddrHost) }
 	split := newHelloSplit(logger)
-	server = newDiscordWatchServer(foreign, picker, dial, split, logger)
+	server = newDiscordWatchServer(foreign, picker, dial, split, logger, trace)
 	reconnectVoice := func() { server.Drop(isDiscordVoiceHost) }
 	voiceReconnect.Store(&reconnectVoice)
 	context.AfterFunc(ctx, func() { voiceReconnect.CompareAndSwap(&reconnectVoice, nil) })
@@ -149,10 +149,10 @@ func startDiscordWatchProxy(parent context.Context, listen string, logger *slog.
 	return p, nil
 }
 
-func newDiscordWatchServer(foreign *discordForeignProxy, picker *discordAddrPicker, passthrough discordproxy.DialContextFunc, split *helloSplit, logger *slog.Logger) *discordproxy.Server {
+func newDiscordWatchServer(foreign *discordForeignProxy, picker *discordAddrPicker, passthrough discordproxy.DialContextFunc, split *helloSplit, logger *slog.Logger, trace *discordPacketTrace) *discordproxy.Server {
 	return &discordproxy.Server{
-		Dial:        foreign.dial(picker.dial),
-		Passthrough: foreign.dial(passthrough),
+		Dial:        foreign.dial(traceDiscordDial(trace, discordproxy.DialContextFunc(picker.dial))),
+		Passthrough: foreign.dial(traceDiscordDial(trace, passthrough)),
 		NoReply:     discordNoReply,
 		Logger:      logger,
 		StatsFile:   discordProxyStatsPath,

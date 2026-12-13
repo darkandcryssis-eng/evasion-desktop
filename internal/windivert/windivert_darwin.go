@@ -116,6 +116,8 @@ func Observe(filter string) (*Handle, error) {
 	return openInboundBPFObserver(filter)
 }
 
+func ObservePriority(filter string, _ int16) (*Handle, error) { return Observe(filter) }
+
 func OpenPriority(filter string, priority int16) (*Handle, error) {
 	f, err := ParseFilter(filter)
 	if err != nil {

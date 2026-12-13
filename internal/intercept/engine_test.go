@@ -306,6 +306,36 @@ func buildEngine(t *testing.T, src capture.PacketSource, sink capture.PacketSink
 	return e
 }
 
+func TestHelloDecisionObservesApplyAndNoStrategy(t *testing.T) {
+	for _, name := range []string{"applied", "no_strategy"} {
+		t.Run(name, func(t *testing.T) {
+			const host = "discord.com"
+			var provider fakeProvider
+			var wantID core.StrategyID
+			if name == "applied" {
+				wantID = "frag"
+				provider = fakeProvider{matchSNI: host, sel: proxy.Selection{Strategy: fragStrategy(5), ID: wantID}}
+			}
+			pkt := packetV4(t, helloPayload, core.DirectionOutbound)
+			src := capture.NewSyntheticSource(pkt)
+			e := buildEngine(t, src, &capture.SyntheticSink{}, fixedParser(host), provider)
+			calls := 0
+			e.onHelloDecision = func(seen capture.Packet, sni string, id core.StrategyID, result string) {
+				calls++
+				if !bytes.Equal(seen.Data, pkt.Data) || sni != host || id != wantID || result != name {
+					t.Errorf("decision: host=%q id=%q outcome=%q", sni, id, result)
+				}
+			}
+			if err := e.Run(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if calls != 1 {
+				t.Fatalf("decision calls=%d, want 1", calls)
+			}
+		})
+	}
+}
+
 // TestAppliesStrategyAndDropsOriginal — на ClientHello в радиусе стратегия
 // применяется (две части), а оригинал НЕ пропускается.
 func TestAppliesStrategyAndDropsOriginal(t *testing.T) {

@@ -14,6 +14,28 @@ import (
 	"github.com/fitting-1c/evasion-ui/internal/tgproxy"
 )
 
+func TestReportDiscordTCPIncludesOnlyBoundedScrubbedPacketRows(t *testing.T) {
+	var engine engineManager
+	engine.consumeLogLine(`{"msg":"unrelated","level":"INFO","host":"example.org"}`)
+	for range 24 {
+		engine.consumeLogLine(`{"msg":"Discord TCP: диагностический снимок","level":"INFO","host":"discord.com","src":"192.168.2.6","port":50002,"engine":"applied","hello_if":"12/2","secret":"https://example.org/my-secret"}`)
+	}
+	got := reportDiscordTCP(engine.logHistory())
+	if len(got) != 20 {
+		t.Fatalf("got %d packet rows, want 20", len(got))
+	}
+	for _, row := range got {
+		for _, want := range []string{"host=discord.com", "src=<ip>", "hello_if=12/2", "engine=applied", "secret=<url>"} {
+			if !strings.Contains(row, want) {
+				t.Errorf("missing %q in %q", want, row)
+			}
+		}
+		if strings.Contains(row, "192.168.2.6") || strings.Contains(row, "example.org") || strings.Contains(row, "my-secret") {
+			t.Errorf("sensitive packet row: %q", row)
+		}
+	}
+}
+
 func TestLiveAppServiceReport(t *testing.T) {
 	if os.Getenv("EVASION_SERVICES_LIVE") != "1" {
 		t.Skip("opt-in public diagnostics")
