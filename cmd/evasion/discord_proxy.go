@@ -319,8 +319,9 @@ func startDiscordSelfCheck(ctx context.Context, route netbind.Route, logger *slo
 }
 
 type discordTunnelHealth struct {
-	vpn         discordVPNFallbackGate
-	directFails int
+	vpn          discordVPNFallbackGate
+	directFails  int
+	directPasses int
 }
 
 func (h *discordTunnelHealth) check(ctx context.Context, direct, viaVPN netbind.DialContextFunc,
@@ -340,13 +341,22 @@ func (h *discordTunnelHealth) check(ctx context.Context, direct, viaVPN netbind.
 		}
 		return nil
 	}
+	onVPN := h.vpn.passes >= 2
 	directErr = probe(direct)
 	if directErr == nil {
 		h.directFails = 0
+		if onVPN {
+			h.directPasses++
+			if h.directPasses < 2 {
+				return true, nil, nil
+			}
+		}
 	} else {
 		h.directFails++
+		h.directPasses = 0
 	}
-	if h.directFails < 2 {
+	if directErr == nil || (!onVPN && h.directFails < 2) {
+		h.directPasses = 0
 		h.vpn = discordVPNFallbackGate{}
 		return false, directErr, nil
 	}
@@ -383,6 +393,8 @@ func watchDiscordTunnelHealth(ctx context.Context, dials discordTunnelDials, log
 		bothDown = down
 		wait := 2 * time.Minute
 		switch {
+		case useVPN && health.directPasses == 1:
+			wait = 5 * time.Second
 		case directFails == 1:
 			wait = 10 * time.Second
 		case directFails >= 2 && vpnErr == nil && !useVPN:

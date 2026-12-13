@@ -39,6 +39,9 @@ func TestDiscordTunnelHealthChecksDirectDownloadBeforeKeepingRoute(t *testing.T)
 		}
 	}
 	directDownloadOK = true
+	if useVPN, directErr, _ := health.check(t.Context(), direct, viaVPN, gateway, download, update); !useVPN || directErr != nil || vpnDownloads != 2 {
+		t.Fatalf("first passing direct probe: useVPN=%v direct error=%v VPN downloads=%d", useVPN, directErr, vpnDownloads)
+	}
 	if useVPN, directErr, _ := health.check(t.Context(), direct, viaVPN, gateway, download, update); useVPN || directErr != nil || vpnDownloads != 2 {
 		t.Fatalf("healthy direct route: useVPN=%v direct error=%v VPN downloads=%d", useVPN, directErr, vpnDownloads)
 	}
@@ -66,6 +69,36 @@ func TestDiscordTunnelHealthRejectsRouteWithStalledUpdater(t *testing.T) {
 		}
 		if (vpnErr != nil) != (round == 2) {
 			t.Fatalf("round %d: unexpected VPN failure %v", round, vpnErr)
+		}
+	}
+}
+
+func TestDiscordTunnelHealthStaysOnVPNWhileDirectProbesAlternate(t *testing.T) {
+	directErr := errors.New("direct gateway stalled")
+	directOK := false
+	direct := func(context.Context, string, string) (net.Conn, error) {
+		if !directOK {
+			return nil, directErr
+		}
+		return nil, nil
+	}
+	viaVPN := func(context.Context, string, string) (net.Conn, error) { return nil, nil }
+	gateway := func(ctx context.Context, dial netbind.DialContextFunc) error {
+		_, err := dial(ctx, "tcp", "gateway.discord.gg:443")
+		return err
+	}
+	download := func(context.Context, netbind.DialContextFunc) (string, bool) { return "ok", true }
+	update := func(context.Context, netbind.DialContextFunc) (string, string, bool) { return "ok", "", true }
+	var health discordTunnelHealth
+	for round, step := range []struct{ directOK, wantVPN bool }{
+		{false, false}, {false, false}, {false, true},
+		{true, true}, {false, true}, {true, true}, {false, true},
+		{true, true}, {true, false},
+	} {
+		directOK = step.directOK
+		useVPN, _, vpnErr := health.check(t.Context(), direct, viaVPN, gateway, download, update)
+		if useVPN != step.wantVPN || vpnErr != nil {
+			t.Fatalf("round %d: directOK=%v useVPN=%v VPN error=%v; want useVPN=%v", round+1, directOK, useVPN, vpnErr, step.wantVPN)
 		}
 	}
 }
