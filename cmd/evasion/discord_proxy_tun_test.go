@@ -1,13 +1,18 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fitting-1c/evasion/internal/netbind"
 )
@@ -245,6 +250,76 @@ func TestDiscordDirectProxyResetsRouteHealth(t *testing.T) {
 	}
 	if !discordVPNFallback.Load() {
 		t.Fatal("failed listener changed route health")
+	}
+}
+
+func TestDiscordTUNProxyPreservesDelayedServerHello(t *testing.T) {
+	discordVPNFallback.Store(false)
+	for _, tc := range []struct {
+		host string
+		vpn  bool
+	}{
+		{host: "gateway.discord.gg"},
+		{host: "c-hel01.example.discord.media", vpn: true},
+	} {
+		t.Run(tc.host, func(t *testing.T) {
+			t.Parallel()
+			const delay = 8100 * time.Millisecond
+			upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, "ok")
+			}))
+			upstream.TLS = &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+				time.Sleep(delay)
+				return nil, nil
+			}}
+			upstream.StartTLS()
+			defer upstream.Close()
+			dial := func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, upstream.Listener.Addr().String())
+			}
+			wrongDial := func(context.Context, string, string) (net.Conn, error) {
+				return nil, errors.New("unexpected route")
+			}
+			dials := discordTunnelDials{direct: dial, vpn: wrongDial}
+			if tc.vpn {
+				dials.direct, dials.vpn = wrongDial, dial
+			}
+			server := newDiscordDirectServer(dials, slog.New(slog.DiscardHandler))
+			server.StatsFile = ""
+			listener, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_ = server.Serve(ctx, listener)
+			}()
+			defer func() { cancel(); <-done }()
+			conn, err := (&net.Dialer{}).DialContext(ctx, "tcp4", listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			deadline, _ := ctx.Deadline()
+			_ = conn.SetDeadline(deadline)
+			target := net.JoinHostPort(tc.host, "443")
+			if _, err := io.WriteString(conn, "CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\n\r\n"); err != nil {
+				t.Fatal(err)
+			}
+			response, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect})
+			if err != nil || response.StatusCode != http.StatusOK {
+				t.Fatalf("CONNECT response = %v, %v", response, err)
+			}
+			config := upstream.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+			config.ServerName = "127.0.0.1"
+			client := tls.Client(conn, config)
+			if err := client.HandshakeContext(ctx); err != nil {
+				t.Fatalf("first TLS reply after %v was lost: %v", delay, err)
+			}
+		})
 	}
 }
 
