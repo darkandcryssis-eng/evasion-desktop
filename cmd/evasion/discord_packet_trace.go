@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"strconv"
 	"sync"
@@ -71,35 +72,60 @@ type discordPacketTrace struct {
 	next     int
 }
 
-func startDiscordPacketTrace(ctx context.Context, logger *slog.Logger, tun bool, excluded uint32) (*discordPacketTrace, func()) {
-	handle, err := windivert.ObservePriority(discordPacketTraceFilter, discordPacketTracePriority)
-	if err != nil {
-		logger.Warn("Discord TCP: наблюдение пакетов недоступно", "err", err)
-		return nil, func() {}
+type discordTraceCapture interface {
+	capture.PacketSource
+	Close() error
+}
+
+func newDiscordPacketTrace(logger *slog.Logger, tun bool, excluded uint32) *discordPacketTrace {
+	if os.Getenv("EVASION_DISCORD_PACKET_TRACE") != "1" {
+		return nil
 	}
-	trace := &discordPacketTrace{logger: logger, excluded: excluded, tun: tun, flows: make(map[discordPacketKey]*discordPacketSample)}
+	return &discordPacketTrace{logger: logger, tun: tun, excluded: excluded}
+}
+
+func openDiscordPacketTrace() (discordTraceCapture, error) {
+	return windivert.ObservePriority(discordPacketTraceFilter, discordPacketTracePriority)
+}
+
+func (t *discordPacketTrace) start(ctx context.Context, open func() (discordTraceCapture, error)) func() {
+	if t == nil || ctx.Err() != nil {
+		return nil
+	}
+	handle, err := open()
+	if err != nil {
+		t.logger.Warn("Discord TCP: наблюдение пакетов недоступно", "err", err)
+		return nil
+	}
+	t.mu.Lock()
+	t.flows = make(map[discordPacketKey]*discordPacketSample)
+	t.mu.Unlock()
 	traceCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	stopClose := context.AfterFunc(traceCtx, func() { _ = handle.Close() })
+	var once sync.Once
+	closeHandle := func() { once.Do(func() { _ = handle.Close() }) }
+	stopClose := context.AfterFunc(traceCtx, closeHandle)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		defer trace.close()
+		defer t.close()
 		defer cancel()
+		defer closeHandle()
 		for traceCtx.Err() == nil {
 			pkt, err := handle.Recv()
 			if err != nil {
 				if traceCtx.Err() == nil {
-					logger.Warn("Discord TCP: наблюдение пакетов остановлено", "err", err)
+					t.logger.Warn("Discord TCP: наблюдение пакетов остановлено", "err", err)
 				}
 				return
 			}
-			trace.observe(pkt, time.Now())
+			t.observe(pkt, time.Now())
 		}
 	}()
-	return trace, func() {
+	return func() {
 		cancel()
-		<-done
 		stopClose()
+		closeHandle()
+		<-done
 	}
 }
 
@@ -131,7 +157,7 @@ func traceDiscordDial[D ~func(context.Context, string, string) (net.Conn, error)
 func (t *discordPacketTrace) track(key discordPacketKey, host string, now time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.closed || t.count >= discordPacketTraceLimit || t.flows[key] != nil {
+	if t.closed || t.flows == nil || t.count >= discordPacketTraceLimit || t.flows[key] != nil {
 		return
 	}
 	t.count++
