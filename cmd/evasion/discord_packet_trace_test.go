@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
 	"log/slog"
 	"net/netip"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -15,6 +17,50 @@ import (
 	"github.com/fitting-1c/evasion/internal/packet"
 	"github.com/fitting-1c/evasion/internal/windivert"
 )
+
+type blockedDiscordTraceCapture struct{ closed chan struct{} }
+
+func (c blockedDiscordTraceCapture) Recv() (capture.Packet, error) {
+	<-c.closed
+	return capture.Packet{}, io.EOF
+}
+
+func (c blockedDiscordTraceCapture) Close() error {
+	close(c.closed)
+	return nil
+}
+
+func TestDiscordPacketTraceActivatesOnlyAfterCaptureOpens(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		trace := &discordPacketTrace{logger: slog.New(slog.NewTextHandler(&logs, nil))}
+		key := discordPacketKey{netip.MustParseAddrPort("192.168.1.7:50403"), netip.MustParseAddrPort("162.159.1.2:443")}
+		trace.track(key, "discord.com", time.Now())
+		stop := trace.start(t.Context(), func() (discordTraceCapture, error) {
+			return nil, syscall.Errno(windivert.ErrFWPInUse)
+		})
+		if stop != nil {
+			t.Fatal("failed open registered a stop function")
+		}
+		trace.track(key, "discord.com", time.Now())
+		if trace.count != 0 || !strings.Contains(logs.String(), "наблюдение пакетов недоступно") {
+			t.Fatalf("failed observer sampled traffic or did not warn: count=%d log=%s", trace.count, logs.String())
+		}
+
+		stream := blockedDiscordTraceCapture{closed: make(chan struct{})}
+		stop = trace.start(t.Context(), func() (discordTraceCapture, error) { return stream, nil })
+		if stop == nil {
+			t.Fatal("successful open did not register a stop function")
+		}
+		trace.track(key, "discord.com", time.Now())
+		synctest.Wait()
+		stop()
+		stop()
+		if count := strings.Count(logs.String(), discordPacketTraceMessage); count != 1 {
+			t.Fatalf("expected one sample from active observer, got %d: %s", count, logs.String())
+		}
+	})
+}
 
 func traceTestPacket(key discordPacketKey, inbound bool, iface uint32, flags byte, payload []byte) capture.Packet {
 	from, to, dir := key.local, key.remote, core.DirectionOutbound

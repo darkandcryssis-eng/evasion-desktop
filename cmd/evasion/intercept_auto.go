@@ -43,7 +43,7 @@ const interceptReplan = 30 * time.Second
 // WinDivert и их взаимодействие в бою проверяются только на машине владельца.
 // На не-Windows windivert.Open возвращает ошибку (стаб), и команда честно
 // откажет.
-func runInterceptAuto(ctx context.Context, cfg *config.Config, domainSet *config.DomainSet, logger *slog.Logger, jsonOut, search bool, voice voiceMode, discordListen string, discordForce bool, ipListPath string) error {
+func runInterceptAuto(ctx context.Context, cfg *config.Config, domainSet *config.DomainSet, logger *slog.Logger, jsonOut, search bool, voice voiceMode, discordListen string, discordForce bool, ipListPath string, discordTrace *discordPacketTrace) error {
 	if len(cfg.ProbeTargets) == 0 {
 		return fmt.Errorf("для --auto нужны probe_targets в конфиге: на них песочница подбирает стратегию")
 	}
@@ -254,6 +254,9 @@ func runInterceptAuto(ctx context.Context, cfg *config.Config, domainSet *config
 			return err
 		}
 		defer voiceStop()
+	}
+	if stop := discordTrace.start(ctx, openDiscordPacketTrace); stop != nil {
+		defer stop()
 	}
 
 	// Диагностика SNI радиуса — та же, что в пути без автопилота. Подключаем

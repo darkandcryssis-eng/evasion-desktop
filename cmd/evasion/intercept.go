@@ -349,9 +349,7 @@ func runIntercept(opts interceptOptions) error {
 		if route.Tunnel {
 			excluded = route.Default.Index
 		}
-		trace, stop := startDiscordPacketTrace(ctx, logger, route.Tunnel, excluded)
-		discordTrace = trace
-		defer stop()
+		discordTrace = &discordPacketTrace{logger: logger, tun: route.Tunnel, excluded: excluded}
 	}
 	var discordWake chan string
 	if route.Tunnel && !opts.discordOff {
@@ -468,7 +466,7 @@ func runIntercept(opts interceptOptions) error {
 		if redirect {
 			logger.Warn("--rtc-redirect не поддержан вместе с --auto, проигнорирован")
 		}
-		return runInterceptAuto(ctx, cfg, domainSet, logger, jsonOut, search, voice, discordListen, discordForce, ipListPath)
+		return runInterceptAuto(ctx, cfg, domainSet, logger, jsonOut, search, voice, discordListen, discordForce, ipListPath, discordTrace)
 	}
 	if search {
 		logger.Warn("--search действует только вместе с --auto, проигнорирован")
@@ -711,6 +709,8 @@ func runIntercept(opts interceptOptions) error {
 	}
 	pipeline.add(startUnifiedInboundObserver(ctx, engine, youtube, logger, diag))
 	pipeline.add(startSynAckWSize(ctx, cfg.SynAckWSize, cfg.Observe, logger))
+	// Optional diagnostics must not be the first to open WinDivert.
+	pipeline.add(discordTrace.start(ctx, openDiscordPacketTrace))
 	if runtime.GOOS == "darwin" {
 		if dp, derr := dnsproxy.Start(ctx, dnsproxy.Options{Listen: dnsproxy.DefaultListen, Logger: logger}); derr == nil {
 			pipeline.add(dp.Close)
