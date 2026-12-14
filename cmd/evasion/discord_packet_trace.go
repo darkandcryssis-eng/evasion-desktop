@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"strconv"
 	"sync"
@@ -74,6 +75,13 @@ type discordPacketTrace struct {
 type discordTraceCapture interface {
 	capture.PacketSource
 	Close() error
+}
+
+func newDiscordPacketTrace(logger *slog.Logger, tun bool, excluded uint32) *discordPacketTrace {
+	if os.Getenv("EVASION_DISCORD_PACKET_TRACE") != "1" {
+		return nil
+	}
+	return &discordPacketTrace{logger: logger, tun: tun, excluded: excluded}
 }
 
 func openDiscordPacketTrace() (discordTraceCapture, error) {

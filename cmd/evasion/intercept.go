@@ -344,12 +344,16 @@ func runIntercept(opts interceptOptions) error {
 	discordForce := false
 	route := detectBypassRoute(logger)
 	var discordTrace *discordPacketTrace
+	var onHelloDecision func(capture.Packet, string, core.StrategyID, string)
 	if runtime.GOOS == "windows" && !opts.discordOff {
 		var excluded uint32
 		if route.Tunnel {
 			excluded = route.Default.Index
 		}
-		discordTrace = &discordPacketTrace{logger: logger, tun: route.Tunnel, excluded: excluded}
+		discordTrace = newDiscordPacketTrace(logger, route.Tunnel, excluded)
+		if discordTrace != nil {
+			onHelloDecision = discordTrace.decision
+		}
 	}
 	var discordWake chan string
 	if route.Tunnel && !opts.discordOff {
@@ -671,7 +675,7 @@ func runIntercept(opts interceptOptions) error {
 		// Два источника блокировки: статистика rtctrack и живой детектор
 		// дёрганья голоса. SNI обходится, если его помечает любой из них.
 		Blocklist:       anyBlocklist{blocklist, churn},
-		OnHelloDecision: discordTrace.decision,
+		OnHelloDecision: onHelloDecision,
 	})
 	if err != nil {
 		return err

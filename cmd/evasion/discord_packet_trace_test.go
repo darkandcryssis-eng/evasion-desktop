@@ -30,6 +30,30 @@ func (c blockedDiscordTraceCapture) Close() error {
 	return nil
 }
 
+func TestDiscordPacketTraceCaptureRequiresOptIn(t *testing.T) {
+	for _, tt := range []struct {
+		name, value string
+		wantOpen    bool
+	}{
+		{name: "default"},
+		{name: "disabled", value: "0"},
+		{name: "enabled", value: "1", wantOpen: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("EVASION_DISCORD_PACKET_TRACE", tt.value)
+			trace := newDiscordPacketTrace(slog.New(slog.DiscardHandler), false, 0)
+			opened := false
+			stop := trace.start(t.Context(), func() (discordTraceCapture, error) {
+				opened = true
+				return nil, syscall.Errno(windivert.ErrFWPInUse)
+			})
+			if opened != tt.wantOpen || stop != nil {
+				t.Fatalf("opened = %t, want %t; failed open must not register a stop function", opened, tt.wantOpen)
+			}
+		})
+	}
+}
+
 func TestDiscordPacketTraceActivatesOnlyAfterCaptureOpens(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var logs bytes.Buffer
