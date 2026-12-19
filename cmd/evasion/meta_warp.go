@@ -48,8 +48,20 @@ const (
 	metaWARPStateFile = "warp-meta.json" // своё устройство: общий ключ с голосом или игрой рвал бы оба туннеля
 	metaWARPProfile   = "warp-meta-profile"
 	metaHostsFile     = "warp-meta-hosts.json"
+	discordWARPFile   = "warp-discord.json"
 	metaStatusFile    = "meta-reserve.json"
 )
+
+var discordWARPDomains = []string{"discord.com", "discord.gg", "discordapp.com", "discordapp.net", "discord.media", "discord.co", "discordstatus.com"}
+
+type warpDiscordConn struct {
+	net.Conn
+}
+
+func isWARPDiscordConn(c net.Conn) bool {
+	_, ok := c.(*warpDiscordConn)
+	return ok
+}
 
 type metaReserveStatus struct {
 	State     string    `json:"state"`
@@ -72,7 +84,11 @@ func writeMetaReserveStatus(dir string, status metaReserveStatus, log *slog.Logg
 }
 
 func startSiteReserve(parent context.Context, listen, dir string, metaDomains, youtubeDomains []string, observe bool, settings pacSettings, logger *slog.Logger) (*metaReserve, func(), error) {
-	if observe || (len(metaDomains) == 0 && len(youtubeDomains) == 0) {
+	return startSiteReserveDomains(parent, listen, dir, metaDomains, youtubeDomains, nil, observe, settings, logger)
+}
+
+func startSiteReserveDomains(parent context.Context, listen, dir string, metaDomains, youtubeDomains, discordDomains []string, observe bool, settings pacSettings, logger *slog.Logger) (*metaReserve, func(), error) {
+	if observe || (len(metaDomains) == 0 && len(youtubeDomains) == 0 && len(discordDomains) == 0) {
 		return nil, func() {}, nil
 	}
 	ln, err := net.Listen("tcp4", listen)
@@ -83,6 +99,7 @@ func startSiteReserve(parent context.Context, listen, dir string, metaDomains, y
 	direct := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	reserve := newMetaReserve(ctx, dir, metaDomains, dnsshield.Default.Dial(direct), settings, ln.Addr().String(), logger)
 	reserve.allowYouTube(youtubeDomains)
+	reserve.allowDiscord(discordDomains)
 	if tr := startSiteTransparentRedirect(ctx, reserve, settings, logger); tr != nil {
 		reserve.setTransparent(tr)
 	}
@@ -91,7 +108,7 @@ func startSiteReserve(parent context.Context, listen, dir string, metaDomains, y
 			return reserve.dialDNS(ctx, network, addr)
 		}
 		host, _, err := net.SplitHostPort(addr)
-		if err != nil || (reserve.domain(host) == "" && !reserve.youtubeDomain(host)) {
+		if err != nil || (reserve.domain(host) == "" && !reserve.youtubeDomain(host) && !reserve.discordDomain(host)) {
 			return nil, fmt.Errorf("узел вне резерва сайтов: %q", addr)
 		}
 		return reserve.Dial(ctx, network, addr)
@@ -149,19 +166,22 @@ type metaDialer interface {
 
 type metaReserve struct {
 	ctx          context.Context
-	domains      []string          // домены группы, только они могут уйти в туннель
-	youtube      []string          // домены YouTube: уходят в туннель только по решению автоподбора
-	onYouTube    func(host string) // узел YouTube пошёл через туннель: автоподбор не видит его в перехвате
-	direct       func(context.Context, string, string) (net.Conn, error)
-	open         func(context.Context) (metaDialer, error)
-	probeHealth  func(context.Context, tunnel.TunnelDialer) error
-	settings     pacSettings
-	listen       string
-	prefix       string
-	file         string
-	log          *slog.Logger
-	now          func() time.Time
-	foreignRetry time.Duration
+	domains        []string          // домены группы, только они могут уйти в туннель
+	youtube        []string          // домены YouTube: уходят в туннель только по решению автоподбора
+	discord        []string          // домены Discord: уходят в туннель, когда все прямые адреса заморожены
+	onYouTube      func(host string) // узел YouTube пошёл через туннель: автоподбор не видит его в перехвате
+	onDiscordReady func()            // туннель WARP готов для Discord: можно оборвать зависшие прямые соединения
+	direct         func(context.Context, string, string) (net.Conn, error)
+	open           func(context.Context) (metaDialer, error)
+	probeHealth    func(context.Context, tunnel.TunnelDialer) error
+	settings       pacSettings
+	listen         string
+	prefix         string
+	file           string
+	discordFile    string
+	log            *slog.Logger
+	now            func() time.Time
+	foreignRetry   time.Duration
 
 	mu               sync.Mutex
 	stalls           map[string][]time.Time
@@ -180,6 +200,8 @@ type metaReserve struct {
 	closed           bool
 	youtubeOn        bool
 	youtubePublished bool
+	discordOn        bool
+	discordUntil     time.Time
 	gateway          tunnel.TunnelDialer
 	youtubeGateway   bool
 	transparent      transparentRedirector
@@ -215,7 +237,7 @@ const metaForeignRetry = 20 * time.Second
 
 func newMetaReserve(ctx context.Context, dir string, domains []string, direct func(context.Context, string, string) (net.Conn, error), settings pacSettings, listen string, logger *slog.Logger) *metaReserve {
 	r := &metaReserve{ctx: ctx, direct: direct, settings: settings, listen: listen, prefix: "http://" + listen + "/proxy.pac",
-		file: filepath.Join(dir, metaHostsFile), log: logger, now: time.Now, stalls: map[string][]time.Time{}, until: map[string]time.Time{}, foreignRetry: metaForeignRetry,
+		file: filepath.Join(dir, metaHostsFile), discordFile: filepath.Join(dir, discordWARPFile), log: logger, now: time.Now, stalls: map[string][]time.Time{}, until: map[string]time.Time{}, foreignRetry: metaForeignRetry,
 		probeHealth: tunnel.VerifyHTTPS}
 	for _, d := range domains {
 		if d = strings.ToLower(strings.TrimSuffix(d, ".")); siteHostOK(d) {
@@ -231,13 +253,17 @@ func newMetaReserve(ctx context.Context, dir string, domains []string, direct fu
 	tunneled := func(host string) bool {
 		d := r.domain(host)
 		yt := r.youtubeDomain(host)
-		if d == "" && !yt {
+		dc := r.discordDomain(host)
+		if d == "" && !yt && !dc {
 			return false
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if yt {
 			return r.youtubeOn
+		}
+		if dc {
+			return r.discordOn && (r.discordUntil.IsZero() || r.now().Before(r.discordUntil))
 		}
 		return (!r.youtubeGateway || r.tunnel != nil) && r.now().Before(r.until[d])
 	}
@@ -285,6 +311,192 @@ func (r *metaReserve) youtubeDomain(host string) bool {
 		}
 	}
 	return false
+}
+
+// allowDiscord разрешает уводить в туннель домены Discord, когда провайдер
+// замораживает все прямые адреса Cloudflare.
+func (r *metaReserve) allowDiscord(domains []string) {
+	r.mu.Lock()
+	for _, d := range domains {
+		if d = strings.ToLower(strings.TrimSuffix(d, ".")); siteHostOK(d) {
+			r.discord = append(r.discord, d)
+		}
+	}
+	hasDiscord := len(r.discord) > 0
+	r.mu.Unlock()
+	if hasDiscord {
+		r.restoreDiscord()
+	}
+}
+
+func (r *metaReserve) discordDomain(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, d := range r.discord {
+		if host == d || strings.HasSuffix(host, "."+d) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *metaReserve) ObserveDiscordReady(fn func()) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.onDiscordReady = fn
+	ready := r.discordOn && r.tunnel != nil
+	r.mu.Unlock()
+	if ready && fn != nil {
+		fn()
+	}
+}
+
+func (r *metaReserve) DiscordOn() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !r.closed && r.discordOn && (r.discordUntil.IsZero() || r.now().Before(r.discordUntil))
+}
+
+func (r *metaReserve) SetDiscord(enabled bool) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	if r.closed || len(r.discord) == 0 {
+		r.mu.Unlock()
+		return
+	}
+	was := r.discordOn
+	if enabled {
+		r.discordOn = true
+		r.discordUntil = r.now().Add(metaHostTTL)
+	} else {
+		r.discordOn = false
+		r.discordUntil = time.Time{}
+	}
+	readyCb := r.onDiscordReady
+	r.mu.Unlock()
+	if !enabled {
+		if was {
+			r.clearDiscordPersist()
+			if r.log != nil {
+				r.log.Info("резерв Discord: прямые адреса снова отвечают, Discord возвращён на прямой обход")
+			}
+			go r.publish()
+		}
+		return
+	}
+	r.persistDiscord()
+	if !was && r.log != nil {
+		r.log.Warn("резерв Discord: прямые адреса Discord заморожены, Discord переводится в WARP", "на", metaHostTTL.String())
+	}
+	go func() {
+		if r.engage() {
+			if !was && r.log != nil {
+				r.log.Info("резерв Discord: Discord идёт через WARP", "доменов", len(r.discord))
+			}
+			if readyCb != nil {
+				readyCb()
+			}
+		}
+	}()
+}
+
+func (r *metaReserve) restoreDiscord() {
+	if r.discordFile == "" {
+		return
+	}
+	data, err := os.ReadFile(r.discordFile)
+	if err != nil || len(data) > 4096 {
+		return
+	}
+	var saved struct {
+		Until time.Time `json:"until"`
+	}
+	if json.Unmarshal(data, &saved) != nil {
+		return
+	}
+	now := r.now()
+	if !now.Before(saved.Until) || saved.Until.Sub(now) > metaHostTTL {
+		return
+	}
+	r.mu.Lock()
+	if r.closed || len(r.discord) == 0 {
+		r.mu.Unlock()
+		return
+	}
+	r.discordOn = true
+	r.discordUntil = saved.Until
+	r.mu.Unlock()
+	if r.log != nil {
+		r.log.Info("резерв Discord: Discord из прошлого запуска сразу идёт через WARP")
+	}
+	go func() {
+		if r.engage() {
+			r.mu.Lock()
+			cb := r.onDiscordReady
+			r.mu.Unlock()
+			if cb != nil {
+				cb()
+			}
+		}
+	}()
+}
+
+func (r *metaReserve) persistDiscord() {
+	if r.discordFile == "" {
+		return
+	}
+	r.mu.Lock()
+	until := r.discordUntil
+	r.mu.Unlock()
+	data, err := json.Marshal(struct {
+		Until time.Time `json:"until"`
+	}{Until: until})
+	if err == nil {
+		_ = os.MkdirAll(filepath.Dir(r.discordFile), 0o755)
+		_ = os.WriteFile(r.discordFile, data, 0o600)
+	}
+}
+
+func (r *metaReserve) clearDiscordPersist() {
+	if r.discordFile != "" {
+		_ = os.Remove(r.discordFile)
+	}
+}
+
+// dialDiscord оборачивает прямой dialer прокси Discord: когда активен резерв
+// WARP для Discord, соединения идут через туннель WARP.
+func (r *metaReserve) dialDiscord(fallback discordproxy.DialContextFunc) discordproxy.DialContextFunc {
+	if r == nil {
+		return fallback
+	}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		r.mu.Lock()
+		on := !r.closed && r.discordOn && (r.discordUntil.IsZero() || r.now().Before(r.discordUntil))
+		tn := r.tunnel
+		r.mu.Unlock()
+		if on {
+			if tn == nil {
+				r.ensure()
+			} else {
+				conn, err := r.viaTunnel(ctx, tn, network, addr, false)
+				if err == nil {
+					return &warpDiscordConn{Conn: conn}, nil
+				}
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+			}
+		}
+		return fallback(ctx, network, addr)
+	}
 }
 
 // SetYouTube уводит домены YouTube в туннель WARP или возвращает их на прямой
@@ -403,6 +615,14 @@ func (r *metaReserve) tunneledLocked() []string {
 	}
 	if r.youtubeOn {
 		out = append(out, r.youtube...)
+	}
+	if r.discordOn {
+		if !r.discordUntil.IsZero() && !now.Before(r.discordUntil) {
+			r.discordOn = false
+			r.discordUntil = time.Time{}
+		} else {
+			out = append(out, r.discord...)
+		}
 	}
 	sort.Strings(out)
 	return out
@@ -681,6 +901,28 @@ func (r *metaReserve) routed(host string) metaDialer {
 	if r.youtubeDomain(host) {
 		r.mu.Lock()
 		on, tn := r.youtubeOn, r.tunnel
+		r.mu.Unlock()
+		if on && tn == nil {
+			r.ensure()
+		}
+		if !on {
+			return nil
+		}
+		return tn
+	}
+	if r.discordDomain(host) {
+		r.mu.Lock()
+		on, until, tn := r.discordOn, r.discordUntil, r.tunnel
+		if on && !until.IsZero() && !r.now().Before(until) {
+			r.discordOn = false
+			r.discordUntil = time.Time{}
+			r.mu.Unlock()
+			if r.log != nil {
+				r.log.Info("резерв Discord: срок резерва истёк, Discord снова пробуется напрямую")
+			}
+			go func() { r.clearDiscordPersist(); r.publish() }()
+			return nil
+		}
 		r.mu.Unlock()
 		if on && tn == nil {
 			r.ensure()

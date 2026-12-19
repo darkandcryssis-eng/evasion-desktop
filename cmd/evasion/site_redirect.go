@@ -196,6 +196,14 @@ func seedCandidatesForDomains(domains []string) []string {
 			add("static.cdninstagram.com")
 		case "fbcdn.net":
 			add("scontent.xx.fbcdn.net")
+		case "discord.com":
+			add("updates.discord.com")
+		case "discord.gg":
+			add("gateway.discord.gg")
+		case "discordapp.com":
+			add("cdn.discordapp.com")
+		case "discordapp.net":
+			add("media.discordapp.net")
 		}
 	}
 	out := make([]string, 0, len(seen))

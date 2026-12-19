@@ -412,8 +412,12 @@ func runIntercept(opts interceptOptions) error {
 			}
 		}
 	}
+	var discordReserveDomains []string
+	if !opts.discordOff && !cfg.Observe {
+		discordReserveDomains = discordWARPDomains
+	}
 	if !route.Tunnel {
-		reserve, stopReserve, err := startSiteReserve(ctx, defaultSiteReserveListen, defaultStateDir, metaReserveDomains(cfg.Groups, groupNames), youtubeWARPDomains, cfg.Observe, windowsPACSettings{}, logger)
+		reserve, stopReserve, err := startSiteReserveDomains(ctx, defaultSiteReserveListen, defaultStateDir, metaReserveDomains(cfg.Groups, groupNames), youtubeWARPDomains, discordReserveDomains, cfg.Observe, windowsPACSettings{}, logger)
 		if err != nil {
 			logger.Warn("резерв сайтов не поднят", "err", err)
 			writeMetaReserveStatus(defaultStateDir, metaReserveStatus{State: "listen_failed"}, logger)
@@ -433,7 +437,7 @@ func runIntercept(opts interceptOptions) error {
 		writeMetaReserveStatus(defaultStateDir, metaReserveStatus{State: "foreign_tun"}, logger)
 	}
 	if !opts.discordOff && !route.Tunnel && discordListen == "" {
-		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, logger, &foreignProxy, discordTrace)
+		dp, err := startDiscordWatchProxy(ctx, defaultDiscordTunnelListen, logger, &foreignProxy, warpReserve, discordTrace)
 		if err != nil {
 			logger.Warn("локальный прокси Discord не поднят, клиент идёт без него", "err", err)
 		} else {

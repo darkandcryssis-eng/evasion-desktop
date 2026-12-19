@@ -102,6 +102,15 @@ type discordAddrPicker struct {
 	// onPick вызывается, когда набор рабочих адресов сменился: зависшие
 	// соединения клиента пора оборвать, чтобы он переподключился.
 	onPick func()
+	// onEmpty вызывается, когда полный перебор не нашёл ни одного рабочего
+	// прямого адреса (провайдер заморозил всю сеть Cloudflare).
+	onEmpty func()
+	// onFound вызывается, когда перебор подтвердил хотя бы один рабочий прямой
+	// адрес: резерв WARP можно снять.
+	onFound func()
+	// warpActive сообщает, что Discord сейчас идёт через резерв WARP: тогда
+	// перебор повторяется раз в discordAddrRescan, а не каждые 45 секунд.
+	warpActive func() bool
 	// pin закрепляет узлы за адресом в hosts (nil — не закреплять), чтобы на
 	// рабочий адрес шли и программы мимо локального прокси; unpin снимает.
 	pin   func(entries []hosts.Entry) error
@@ -570,8 +579,15 @@ func (p *discordAddrPicker) scan(ctx context.Context) bool {
 	}
 	p.adopt(ctx, good, true)
 	p.settle()
-	if len(good) == 0 && p.path != "" {
-		_ = os.Remove(p.path)
+	if len(good) == 0 {
+		if p.path != "" {
+			_ = os.Remove(p.path)
+		}
+		if p.onEmpty != nil {
+			p.onEmpty()
+		}
+	} else if p.onFound != nil {
+		p.onFound()
 	}
 	if p.log == nil {
 		return len(good) > 0
@@ -605,7 +621,7 @@ func (p *discordAddrPicker) run(ctx context.Context) {
 			ok = p.scan(ctx)
 			fullAt = time.Now()
 		}
-		if ok {
+		if ok || (p.warpActive != nil && p.warpActive()) {
 			pause = discordAddrRescan
 		}
 		timer := time.NewTimer(pause)
