@@ -41,6 +41,7 @@ function fixture(file, deps = {}, globals = {}) {
     require: key => key === "react" ? react : deps[key] || (key === "../ui" ? ui : {}),
   });
   return {
+    exports,
     render(name, props, mount = () => {}) {
       stateIndex = refIndex = effectIndex = 0;
       pending = [];
@@ -155,7 +156,7 @@ test("dialog isolates ancestors, recovers escaped/disabled focus and restores th
   }
   const body = document.body = new Element(null);
   const app = new Element(body), external = new Element(body, { inert: true });
-  const startupStage = new Element(app, { inert: true });
+  const startupStage = new Element(app);
   const page = new Element(app), navigation = new Element(app), scrim = new Element(page), content = new Element(page);
   const panel = new Element(scrim), first = new Element(panel), last = new Element(panel);
   const controls = [first, last];
@@ -164,6 +165,7 @@ test("dialog isolates ancestors, recovers escaped/disabled focus and restores th
   const f = fixture("ui.tsx", {}, { document, HTMLElement: Element, window: {
     addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name),
   } });
+  const releaseStartup = f.exports.holdInert(startupStage);
   f.render("Dialog", { open: true, onClose: () => { closed = true; }, title: "Editor", icon: "plus" }, view => {
     byType(view, "section").props.ref.current = panel;
     // React mounts native autoFocus children before the Dialog's effect.
@@ -175,7 +177,8 @@ test("dialog isolates ancestors, recovers escaped/disabled focus and restores th
   assert.equal(content.inert, true);
   assert.equal(external.inert, true);
   assert.equal(panel.inert, false);
-  startupStage.inert = false; // startup finishes while the close dialog is open
+  releaseStartup(); // startup finishes while the close dialog is open
+  assert.equal(startupStage.inert, true, "the open dialog still isolates the stage after startup finishes");
   const key = (key, shiftKey = false) => {
     let prevented = false;
     listeners.get("keydown")({ key, shiftKey, preventDefault: () => { prevented = true; } });
@@ -211,4 +214,10 @@ test("dialog isolates ancestors, recovers escaped/disabled focus and restores th
   assert.equal(startupStage.inert, false);
   assert.equal(document.activeElement, navigation);
   assert.equal(docListeners.size + listeners.size, 0);
+  const endStartup = f.exports.holdInert(startupStage);
+  const endDialog = f.exports.holdInert(startupStage);
+  endDialog(); // the confirmation can also close before the splash ends
+  assert.equal(startupStage.inert, true);
+  endStartup();
+  assert.equal(startupStage.inert, false);
 });

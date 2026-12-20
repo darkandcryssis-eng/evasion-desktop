@@ -189,6 +189,24 @@ export function Ticker({ value, format }: { value: number; format?: (n: number) 
 }
 
 /* ───────────── Диалог ───────────── */
+const inertOwners = new WeakMap<HTMLElement, { count: number; previous: boolean }>();
+// Startup and stacked dialogs can isolate the same element concurrently.
+export function holdInert(element: HTMLElement) {
+  const entry = inertOwners.get(element) ?? { count: 0, previous: element.inert };
+  entry.count++;
+  inertOwners.set(element, entry);
+  element.inert = true;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (--entry.count === 0) {
+      inertOwners.delete(element);
+      element.inert = entry.previous;
+    }
+  };
+}
+
 export function Dialog({ open, onClose, title, text, icon, children }: { open: boolean; onClose: () => void; title: string; text?: string; icon: IconName; children: ReactNode }) {
   const root = useRef<HTMLElement>(null);
   const close = useRef(onClose);
@@ -201,12 +219,11 @@ export function Dialog({ open, onClose, title, text, icon, children }: { open: b
     if (!panel) return;
     // A dialog can live inside a page, not just beside it. Isolate siblings
     // along the whole ancestor chain without making the dialog itself inert.
-    const background = new Set<HTMLElement>();
+    const releaseBackground: (() => void)[] = [];
     for (let branch = panel.parentElement; branch && branch !== document.body; branch = branch.parentElement) {
       for (const sibling of Array.from(branch.parentElement?.children ?? [])) {
-        if (sibling !== branch && sibling instanceof HTMLElement && !sibling.inert) {
-          background.add(sibling);
-          sibling.inert = true;
+        if (sibling !== branch && sibling instanceof HTMLElement) {
+          releaseBackground.push(holdInert(sibling));
         }
       }
     }
@@ -235,9 +252,7 @@ export function Dialog({ open, onClose, title, text, icon, children }: { open: b
     return () => {
       document.removeEventListener("focusin", containFocus);
       window.removeEventListener("keydown", onKey);
-      // Do not reinstate an older owner's inert=true after that owner (e.g.
-      // the startup animation) has already finished and released the page.
-      background.forEach(element => { element.inert = false; });
+      releaseBackground.forEach(release => release());
       previous?.focus();
     };
   }, [open]);
