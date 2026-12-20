@@ -481,7 +481,7 @@ func (p *trayPopup) makeFonts() {
 		size, weight int32
 		italic       uintptr
 		face         string
-	}{{17, 600, 0, "Segoe UI"}, {13, 600, 0, "Segoe UI"}, {11, 400, 0, "Segoe UI"}} {
+	}{{20, 500, 0, "Segoe UI"}, {14, 500, 0, "Segoe UI"}, {12, 400, 0, "Segoe UI"}} {
 		p.fonts[i] = trayG("CreateFontW", trayInt(-p.px(item.size)), 0, 0, 0, trayInt(item.weight), item.italic, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(trayString(item.face))))
 	}
 }

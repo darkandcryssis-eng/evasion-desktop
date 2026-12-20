@@ -2,7 +2,7 @@ package main
 
 import "math"
 
-// The tray panel is drawn here, in plain Go, so every edge, glow and toggle is
+// The tray panel is drawn here, in plain Go, so every edge and toggle is
 // anti-aliased and the picture can be checked on any platform. The Windows side
 // only blits the result and lays system text over it.
 
@@ -15,8 +15,8 @@ const (
 )
 
 const (
-	trayPanelWidth, trayPanelHeight = 296, 312
-	trayPanelRadius                 = 20
+	trayPanelWidth, trayPanelHeight = 320, 352
+	trayPanelRadius                 = 26
 	// Clear space around the panel for its shadow, in panel units.
 	trayShadow = 16
 )
@@ -24,11 +24,11 @@ const (
 type trayBox struct{ X, Y, W, H float64 }
 
 var trayBoxes = map[int]trayBox{
-	trayDPIButton:      {12, 62, 272, 64},
-	trayTelegramButton: {12, 132, 272, 64},
-	trayDiagnoseButton: {12, 202, 272, 46},
-	trayOpenButton:     {12, 258, 180, 40},
-	trayExitButton:     {200, 258, 84, 40},
+	trayDPIButton:      {16, 72, 288, 76},
+	trayTelegramButton: {16, 158, 288, 70},
+	trayDiagnoseButton: {16, 238, 288, 46},
+	trayOpenButton:     {16, 298, 198, 38},
+	trayExitButton:     {224, 298, 80, 38},
 }
 
 type trayTone struct{ R, G, B float64 }
@@ -42,18 +42,18 @@ func (t trayTone) mix(o trayTone, k float64) trayTone {
 }
 
 type trayTheme struct {
-	dark                                                                       bool
-	background, tile, raised, line, ink, muted, faint, accent, solid, solidInk trayTone
-	track, knob, warning                                                       trayTone
+	background, tile, raised, ink, muted, faint, accent, solid, solidInk trayTone
+	track, knob, warning, green                                          trayTone
 }
 
 func trayThemeFor(dark bool) trayTheme {
 	if dark {
-		return trayTheme{dark: true, background: trayHex(0x050506), tile: trayHex(0x121214), raised: trayHex(0x1c1c20), line: trayHex(0x232327), ink: trayHex(0xf5f5f7), muted: trayHex(0xa9a9b4), faint: trayHex(0x70707c),
-			accent: trayHex(0x7c6cff), solid: trayHex(0xf5f5f7), solidInk: trayHex(0x0a0a0c), track: trayHex(0x2a2a30), knob: trayHex(0x8a8a96), warning: trayHex(0xff9c5b)}
+		return trayTheme{background: trayHex(0x000000), tile: trayHex(0x101011), raised: trayHex(0x1c1c1e), ink: trayHex(0xf6f6f5), muted: trayHex(0xadaeb4), faint: trayHex(0x88878b),
+			accent: trayHex(0xffab72), solid: trayHex(0xf7f6f4), solidInk: trayHex(0x111111), track: trayHex(0xa7a5a4), knob: trayHex(0xffffff), warning: trayHex(0xffab72), green: trayHex(0x68e0b0)}
 	}
-	return trayTheme{background: trayHex(0xe3e3e8), tile: trayHex(0xf4f4f7), raised: trayHex(0xffffff), line: trayHex(0xd3d3da), ink: trayHex(0x0b0b0e), muted: trayHex(0x53535e), faint: trayHex(0x868692),
-		accent: trayHex(0x4d38ff), solid: trayHex(0x0b0b0e), solidInk: trayHex(0xffffff), track: trayHex(0xcfcfd8), knob: trayHex(0xffffff), warning: trayHex(0xc2530a)}
+	// Keep the existing preference API compatible with the main window's light palette.
+	return trayTheme{background: trayHex(0xf5f4f1), tile: trayHex(0xffffff), raised: trayHex(0xf4f3f1), ink: trayHex(0x1d1c20), muted: trayHex(0x646267), faint: trayHex(0x88878b),
+		accent: trayHex(0xb1420c), solid: trayHex(0x1d1c20), solidInk: trayHex(0xffffff), track: trayHex(0xa7a5a4), knob: trayHex(0xffffff), warning: trayHex(0xb1420c), green: trayHex(0x107952)}
 }
 
 // trayCanvas is a window of device pixels (BGRX, top-down) onto the panel,
@@ -189,37 +189,19 @@ func (c *trayCanvas) seal() {
 // paintTray draws the whole panel, controls included.
 func paintTray(c *trayCanvas, v trayView, press trayPress) {
 	th := trayThemeFor(v.Dark)
-	violet := trayHex(0x5a46ff)
-	panel := trayBox{0, 0, trayPanelWidth, trayPanelHeight}
 	c.fillBox(trayBox{-2, -2, trayPanelWidth + 4, trayPanelHeight + 4}, 0, th.background, 1)
-	if v.DPIOn {
-		// The same violet air that surrounds the ring in the main window.
-		if th.dark {
-			c.glow(30, 34, 0, 62, violet, .3)
-		} else {
-			c.each(0, 0, trayPanelWidth, trayPanelHeight, func(i int, x, y float64) {
-				d := math.Hypot(x-30, y-34)
-				c.blend(i, violet, .2*math.Exp(-d*d/(2*62*62)))
-			})
-		}
-	}
-	c.strokeBox(panel, trayPanelRadius, 1, th.line, 1)
 
-	// The selected ev ligature stays intact in every connection state.
-	const mx, my = 30.0, 34.0
-	c.fillBox(trayBox{mx - 16, my - 16, 32, 32}, 10, trayHex(0x000000), 1)
-	c.brandMark(trayBox{mx - 16, my - 16, 32, 32}, trayHex(0xf7f7f5))
+	// The same unboxed orange ev mark as the main window, in every state.
+	c.brandMark(trayBox{18, 20, 32, 32}, trayHex(0xff9344))
 
 	// Status pill at the right of the header.
-	pill := trayBox{trayPanelWidth - 12 - 98, 22, 98, 24}
+	pill := trayBox{trayPanelWidth - 16 - 100, 26, 100, 24}
 	c.fillBox(pill, 12, th.tile, 1)
-	c.strokeBox(pill, 12, 1, th.line, 1)
 	dot := th.faint
-	if v.DPIOn || v.DPIBusy {
+	if v.DPIBusy {
 		dot = th.accent
-		if th.dark {
-			c.glow(pill.X+13, pill.Y+12, 0, 3.2, violet, .7)
-		}
+	} else if v.DPIOn {
+		dot = th.green
 	}
 	c.disc(pill.X+13, pill.Y+12, 3, dot, 1)
 
@@ -230,26 +212,33 @@ func paintTray(c *trayCanvas, v trayView, press trayPress) {
 			on, busy = v.TelegramOn, v.TelegramBusy
 		}
 		fill := th.tile
-		if press.hover == id || press.pressed == id {
+		if press.hover == id {
 			fill = th.raised
 		}
-		c.fillBox(b, 18, fill, 1)
-		if on {
-			c.fillBox(b, 18, th.accent, .12)
-			c.strokeBox(b, 18, 1, th.accent, .5)
-		} else {
-			c.strokeBox(b, 18, 1, th.line, 1)
+		if press.pressed == id {
+			fill = th.raised.mix(th.accent, .14)
 		}
-		if press.focus == id || press.pressed == id {
-			c.strokeBox(b, 18, 1.5, th.accent, 1)
+		c.fillBox(b, 24, fill, 1)
+		if id == trayDPIButton {
+			// A small version of Prism's warm, reeded connection card. Clip
+			// the tint to this tile; the panel itself stays matte and unoutlined.
+			strength := .13
+			if on || busy {
+				strength = .32
+			}
+			c.each(b.X, b.Y, b.X+b.W, b.Y+b.H, func(i int, x, y float64) {
+				warmth := math.Exp(-math.Pow((x-(b.X+b.W-35))/72, 2) - math.Pow((y-b.Y-25)/62, 2))
+				reed := .78 + .22*math.Cos((x-b.X)*math.Pi/5)
+				c.blend(i, trayHex(0xff812e), strength*warmth*reed*c.cover(roundBoxDistance(x, y, b, 24)))
+			})
+		}
+		if press.focus == id {
+			c.strokeBox(b, 24, 1.5, th.accent, 1)
 		}
 		track := trayBox{b.X + b.W - 14 - 44, b.Y + (b.H-26)/2, 44, 26}
 		tone, knob, kx := th.track, th.knob, track.X+13
 		if on {
-			tone, knob, kx = th.accent, trayHex(0xffffff), track.X+31
-			if th.dark {
-				c.glow(track.X+22, track.Y+13, 6, 9, violet, .34)
-			}
+			tone, knob, kx = th.solid, th.solidInk, track.X+31
 		}
 		if busy {
 			tone = th.track.mix(th.accent, .5)
@@ -260,17 +249,17 @@ func paintTray(c *trayCanvas, v trayView, press trayPress) {
 
 	b := trayBoxes[trayDiagnoseButton]
 	fill := th.tile
-	well := th.raised
-	if press.hover == trayDiagnoseButton || press.pressed == trayDiagnoseButton {
-		fill, well = th.raised, th.raised.mix(th.accent, .22)
+	if press.hover == trayDiagnoseButton {
+		fill = th.raised
+	}
+	if press.pressed == trayDiagnoseButton {
+		fill = th.raised.mix(th.accent, .14)
 	}
 	c.fillBox(b, 18, fill, 1)
-	c.strokeBox(b, 18, 1, th.line, 1)
-	if press.focus == trayDiagnoseButton || press.pressed == trayDiagnoseButton {
+	if press.focus == trayDiagnoseButton {
 		c.strokeBox(b, 18, 1.5, th.accent, 1)
 	}
 	ix, iy := b.X+25, b.Y+b.H/2
-	c.disc(ix, iy, 15, well, 1)
 	pulse := th.muted
 	if v.Diagnosing {
 		pulse = th.accent
@@ -292,12 +281,14 @@ func paintTray(c *trayCanvas, v trayView, press trayPress) {
 
 	b = trayBoxes[trayExitButton]
 	fill = th.tile
-	if press.hover == trayExitButton || press.pressed == trayExitButton {
+	if press.hover == trayExitButton {
 		fill = th.raised
 	}
+	if press.pressed == trayExitButton {
+		fill = th.raised.mix(th.accent, .14)
+	}
 	c.fillBox(b, 20, fill, 1)
-	c.strokeBox(b, 20, 1, th.line, 1)
-	if press.focus == trayExitButton || press.pressed == trayExitButton {
+	if press.focus == trayExitButton {
 		c.strokeBox(b, 20, 1.5, th.accent, 1)
 	}
 }
@@ -324,14 +315,14 @@ func trayLabels(v trayView, id int, disabled bool) []trayLabel {
 	case 0:
 		status, tone := "Выключен", th.muted
 		switch {
-		case v.DPIOn:
-			status, tone = "Работает", th.ink
 		case v.DPIBusy:
-			status, tone = "Секунду…", th.ink
+			status, tone = "Секунду…", th.accent
+		case v.DPIOn:
+			status, tone = "Работает", th.green
 		}
 		return []trayLabel{
-			{Text: "evasion", X: 56, Y: 22, W: 110, H: 24, Font: 0, Tone: th.ink},
-			{Text: status, X: trayPanelWidth - 12 - 98 + 22, Y: 22, W: 72, H: 24, Font: 2, Tone: tone},
+			{Text: "evasion", X: 60, Y: 22, W: 128, H: 28, Font: 0, Tone: th.ink},
+			{Text: status, X: trayPanelWidth - 16 - 100 + 22, Y: 26, W: 74, H: 24, Font: 2, Tone: tone},
 		}
 	case trayDPIButton, trayTelegramButton:
 		label, detail := "Обход", v.DPI
@@ -339,8 +330,8 @@ func trayLabels(v trayView, id int, disabled bool) []trayLabel {
 			label, detail = "Telegram", v.Telegram
 		}
 		return []trayLabel{
-			{Text: label, X: b.X + 16, Y: b.Y + 13, W: b.W - 86, H: 18, Font: 1, Tone: ink},
-			{Text: detail, X: b.X + 16, Y: b.Y + 33, W: b.W - 86, H: 16, Font: 2, Tone: th.muted},
+			{Text: label, X: b.X + 18, Y: b.Y + b.H/2 - 21, W: b.W - 90, H: 20, Font: 1, Tone: ink},
+			{Text: detail, X: b.X + 18, Y: b.Y + b.H/2 + 4, W: b.W - 90, H: 18, Font: 2, Tone: th.muted},
 		}
 	case trayDiagnoseButton:
 		label := "Проверить связь"
