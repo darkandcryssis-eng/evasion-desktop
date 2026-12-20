@@ -432,11 +432,21 @@ func readCrashOutput(path string, after, now time.Time) (string, time.Time) {
 		return "", time.Time{}
 	}
 	defer f.Close()
-	b, _ := io.ReadAll(io.LimitReader(f, 256<<10))
+	const limit = 256 << 10
+	b, _ := io.ReadAll(io.LimitReader(f, limit))
 	if len(b) == 0 {
 		return "", time.Time{}
 	}
-	return string(b), info.ModTime()
+	text := string(b)
+	if info.Size() > limit && panicStack(strings.Split(text, "\n")) == "" {
+		if _, err := f.Seek(-limit, io.SeekEnd); err == nil {
+			tail, _ := io.ReadAll(io.LimitReader(f, limit))
+			if _, rest, ok := strings.Cut(string(tail), "\n"); ok && panicStack(strings.Split(rest, "\n")) != "" {
+				text = rest
+			}
+		}
+	}
+	return text, info.ModTime()
 }
 
 // stderr содержит полный вывод Windows runtime; файл SetCrashOutput может
@@ -452,6 +462,12 @@ func (r *autoReporter) takeCrashOutputs(crashPath, stderrPath string, started ti
 		if !at.Before(started) && panicStack(strings.Split(stderr, "\n")) != "" {
 			if started.IsZero() || seen.Before(started) {
 				older = text
+			} else if primary, fallback := appCrashStack(stderr), appCrashStack(text); !hasStackFrames(primary) && hasStackFrames(fallback) {
+				if stackExceptionRe.MatchString(firstLine(primary)) {
+					stderr = primary + "\n" + fallback
+				} else {
+					stderr = fallback
+				}
 			}
 			text = stderr
 			if at.After(seen) {
@@ -469,6 +485,37 @@ func (r *autoReporter) takeCrashOutputs(crashPath, stderrPath string, started ti
 
 type appCrash struct{ summary, stack string }
 
+func hasStackFrames(text string) bool {
+	for _, line := range strings.Split(text, "\n") {
+		if stackFileRe.MatchString(strings.TrimSpace(line)) {
+			return true
+		}
+	}
+	return false
+}
+
+func appCrashStack(text string) string {
+	stack := panicStack(strings.Split(text, "\n"))
+	head, tail, _ := strings.Cut(stack, "\n")
+	const fatal = "fatal error:"
+	msg := strings.TrimSpace(head)
+	if !strings.HasPrefix(msg, fatal) {
+		return stack
+	}
+	msg = strings.TrimSpace(strings.TrimPrefix(msg, fatal))
+	if !strings.HasPrefix(msg, fatal) {
+		return stack
+	}
+	for strings.HasPrefix(msg, fatal) {
+		msg = strings.TrimSpace(strings.TrimPrefix(msg, fatal))
+	}
+	line, _, _ := strings.Cut(tail, "\n")
+	if msg == "" && stackExceptionRe.MatchString(strings.TrimSpace(line)) {
+		return tail
+	}
+	return strings.TrimSpace(fatal + " " + msg + "\n" + tail)
+}
+
 func (r *autoReporter) previousAppCrashes(dir string, unclean bool, started time.Time) []appCrash {
 	path := filepath.Join(dir, "crash.previous.log")
 	var older, latest string
@@ -482,7 +529,7 @@ func (r *autoReporter) previousAppCrashes(dir string, unclean bool, started time
 		if text == "" {
 			continue
 		}
-		stack := panicStack(strings.Split(text, "\n"))
+		stack := appCrashStack(text)
 		if stack == "" {
 			crashes = append(crashes, appCrash{"Аварийное завершение без строки panic", text})
 		} else {

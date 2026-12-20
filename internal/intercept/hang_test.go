@@ -16,7 +16,7 @@ func TestHangWatchFiresOnceForStuckPacket(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	e.busySince.Store(time.Now().UnixNano())
+	e.busySince.Store(hangClock())
 	go e.watchHang(ctx)
 	select {
 	case stuck := <-fired:

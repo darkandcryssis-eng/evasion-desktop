@@ -215,7 +215,7 @@ type Engine struct {
 	// поднимается сторожем из другой горутины, а читается в цикле на каждый
 	// пакет.
 	transparent atomic.Bool
-	// busySince — момент начала обработки текущего пакета (UnixNano), ноль —
+	// busySince — монотонное время начала обработки текущего пакета, ноль —
 	// цикл простаивает. Читает сторож из своей горутины.
 	busySince atomic.Int64
 	async     *asyncRun
@@ -448,8 +448,12 @@ func (e *Engine) Run(ctx context.Context) error {
 // держит пакет около двух секунд, дольше ждать нечего.
 const DefaultHangAfter = 5 * time.Second
 
+var hangClockStart = time.Now()
+
+func hangClock() int64 { return int64(time.Since(hangClockStart)) + 1 }
+
 func (e *Engine) handleWatched(ctx context.Context, pkt capture.Packet) {
-	e.busySince.Store(time.Now().UnixNano())
+	e.busySince.Store(hangClock())
 	e.handle(ctx, pkt)
 	e.busySince.Store(0)
 }
@@ -472,7 +476,7 @@ func (e *Engine) watchHang(ctx context.Context) {
 			if since == 0 {
 				continue
 			}
-			if stuck := time.Since(time.Unix(0, since)); stuck >= limit {
+			if stuck := time.Duration(hangClock() - since); stuck >= limit {
 				e.onHang(stuck)
 				return
 			}
