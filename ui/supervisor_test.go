@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -66,6 +67,7 @@ func TestEngineReviveRetriesUntilReady(t *testing.T) {
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
+		cmd.Path = filepath.Join(t.TempDir(), "no-engine")
 		m.wait(cmd, &sync.WaitGroup{})
 		crashed, _, ok := m.crashInfo()
 		if !ok || m.snapshot().Restarts != 0 {

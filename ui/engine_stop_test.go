@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ func TestEngineStopClosesOutputWhenEOFIsDelayed(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	cmd.Path = filepath.Join(t.TempDir(), "no-engine")
 	stdout, heldWriter := io.Pipe()
 	defer heldWriter.Close()
 	stderr, unusedWriter := io.Pipe()
