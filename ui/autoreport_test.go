@@ -292,6 +292,37 @@ func TestPreviousAppCrashUsesRuntimeStderr(t *testing.T) {
 	}
 }
 
+func TestPreviousAppCrashKeepsExceptionAndFallbackFrames(t *testing.T) {
+	r, _ := newTestReporter(t)
+	dir := t.TempDir()
+	started := r.now().Add(-time.Minute)
+	const exception = "Exception 0x80000003 0x0 0x0 0x7ff64b93e301"
+	const pc = "PC=0x7ff64b93e301"
+	stderr := strings.Repeat("ordinary startup warning\n", 12_000) +
+		strings.Repeat("fatal error: ", 40) + "\n" + exception + "\n" + pc + "\n"
+	crash := "fatal error: fallback\nruntime stack:\nruntime.sigpanic()\n\t/usr/local/go/src/runtime/signal_windows.go:379 +0xd8\n"
+	for name, text := range map[string]string{"stderr.previous.log": stderr, "crash.previous.log": crash} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	crashes := r.previousAppCrashes(dir, true, started)
+	if len(crashes) != 1 || crashes[0].summary != exception {
+		t.Fatalf("want Windows exception as summary; got %+v", crashes)
+	}
+	want := exception + "\n" + pc + "\nfatal error: fallback\nruntime stack:\nruntime.sigpanic(...)\n\truntime/signal_windows.go:379"
+	if got := scrubStack(crashes[0].stack); got != want {
+		t.Fatalf("stack = %q; want %q", got, want)
+	}
+}
+
+func TestAppCrashStackRetainsFatalMessage(t *testing.T) {
+	raw := strings.Repeat("fatal error: ", 40) + "unexpected signal during runtime execution\n"
+	if got := appCrashStack(raw); got != "fatal error: unexpected signal during runtime execution" {
+		t.Fatalf("unexpected crash stack: %q", got)
+	}
+}
+
 func TestPreviousAppCrashPreservesOlderUnreadCrash(t *testing.T) {
 	r, _ := newTestReporter(t)
 	dir := t.TempDir()

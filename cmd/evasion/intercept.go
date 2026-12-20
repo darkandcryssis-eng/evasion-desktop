@@ -653,7 +653,7 @@ func runIntercept(opts interceptOptions) error {
 		// драйвера. Снимаем перехват сразу и выходим — оболочка поднимет
 		// движок заново.
 		OnHang: func(stuck time.Duration) {
-			logger.Error("движок завис на обработке пакета: перехват снят, движок перезапускается", "завис", stuck.Round(time.Millisecond))
+			logger.Error("движок завис на обработке пакета: перехват снят, движок перезапускается", "завис", stuck.Round(time.Millisecond).String())
 			_ = handle.Close()
 			os.Exit(engineHangExitCode)
 		},

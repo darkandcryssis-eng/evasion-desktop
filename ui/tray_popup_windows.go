@@ -335,12 +335,13 @@ func (p *trayPopup) show() {
 	if dpi < 96 || dpi > 768 {
 		dpi = 96
 	}
-	if p.dpi != int32(dpi) {
-		p.dpi = int32(dpi)
+	fittedDPI := trayDPIForWorkArea(int32(dpi), info.Work)
+	if p.dpi != fittedDPI {
+		p.dpi = fittedDPI
 		p.makeFonts()
 	}
 	// The panel sits by the tray; the window is larger by the shadow margin.
-	bounds := placeTrayPanel(cursor.X, cursor.Y, p.px(trayPanelWidth), p.px(trayPanelHeight), p.px(10), info.Work)
+	bounds := placeTrayPanel(cursor.X, cursor.Y, p.px(trayPanelWidth), p.px(trayPanelHeight), p.px(trayShadow+trayWorkMargin), info.Work)
 	m := p.px(trayShadow)
 	p.width, p.height = bounds.Right-bounds.Left+2*m, bounds.Bottom-bounds.Top+2*m
 	trayU("SetWindowPos", p.hwnd, ^uintptr(0), trayInt(bounds.Left-m), trayInt(bounds.Top-m), trayInt(p.width), trayInt(p.height), 0x10)
@@ -481,7 +482,7 @@ func (p *trayPopup) makeFonts() {
 		size, weight int32
 		italic       uintptr
 		face         string
-	}{{17, 600, 0, "Segoe UI"}, {13, 600, 0, "Segoe UI"}, {11, 400, 0, "Segoe UI"}} {
+	}{{20, 500, 0, "Segoe UI"}, {14, 500, 0, "Segoe UI"}, {12, 400, 0, "Segoe UI"}} {
 		p.fonts[i] = trayG("CreateFontW", trayInt(-p.px(item.size)), 0, 0, 0, trayInt(item.weight), item.italic, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(trayString(item.face))))
 	}
 }

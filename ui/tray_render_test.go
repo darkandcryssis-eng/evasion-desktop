@@ -20,11 +20,12 @@ func TestTrayPanelShowsState(t *testing.T) {
 	on := newTrayCanvas(trayPanelWidth, trayPanelHeight, 0, 0, 1)
 	paintTray(on, trayView{Dark: true, DPIOn: true}, trayPress{})
 
-	// Toggle knob: left when off, right and white when on; Telegram stays off.
+	// Prism's monochrome toggle: left when off, right with contrasting ink
+	// when on; Telegram stays independent from the bypass state.
 	b := trayBoxes[trayDPIButton]
 	left, right, y := b.X+b.W-14-44+13, b.X+b.W-14-44+31, b.Y+b.H/2
-	if got := trayPixel(on, right, y); got != [3]byte{255, 255, 255} {
-		t.Fatalf("on knob = %v, want white", got)
+	if got := trayPixel(on, right, y); got != [3]byte{17, 17, 17} {
+		t.Fatalf("on knob = %v, want dark ink", got)
 	}
 	if trayPixel(off, right, y) == trayPixel(on, right, y) || trayPixel(off, left, y) == trayPixel(on, left, y) {
 		t.Fatal("toggle looks the same on and off")
@@ -35,10 +36,10 @@ func TestTrayPanelShowsState(t *testing.T) {
 	}
 	// Connection state must not deform the selected ev ligature.
 	for _, c := range []*trayCanvas{off, on} {
-		if got := trayPixel(c, 23, 33); got != [3]byte{247, 247, 245} {
-			t.Fatalf("ligature = %v, want off-white in both states", got)
+		if got := trayPixel(c, 27, 35); got != [3]byte{255, 147, 68} {
+			t.Fatalf("ligature = %v, want orange in both states", got)
 		}
-		if got := trayPixel(c, 23, 32); got != [3]byte{0, 0, 0} {
+		if got := trayPixel(c, 27, 34); got != [3]byte{0, 0, 0} {
 			t.Fatalf("ligature aperture = %v, want black", got)
 		}
 	}
@@ -121,6 +122,9 @@ func TestTrayLabelsFollowState(t *testing.T) {
 	}
 	if got := trayLabels(trayView{DPIOn: true}, 0, false)[1].Text; got != "Работает" {
 		t.Fatalf("status = %q", got)
+	}
+	if got := trayLabels(trayView{DPIOn: true, DPIBusy: true}, 0, false)[1].Text; got != "Секунду…" {
+		t.Fatalf("status while stopping = %q", got)
 	}
 }
 
