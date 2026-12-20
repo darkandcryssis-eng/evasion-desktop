@@ -197,25 +197,52 @@ export function Dialog({ open, onClose, title, text, icon, children }: { open: b
   useEffect(() => {
     if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
+    const panel = root.current;
+    if (!panel) return;
+    // A dialog can live inside a page, not just beside it. Isolate siblings
+    // along the whole ancestor chain without making the dialog itself inert.
+    const background = new Map<HTMLElement, boolean>();
+    for (let branch = panel.parentElement; branch && branch !== document.body; branch = branch.parentElement) {
+      for (const sibling of Array.from(branch.parentElement?.children ?? [])) {
+        if (sibling !== branch && sibling instanceof HTMLElement) {
+          background.set(sibling, sibling.inert);
+          sibling.inert = true;
+        }
+      }
+    }
     const focusable = () => Array.from(root.current?.querySelectorAll<HTMLElement>("button, input, select, textarea, a[href], [tabindex]") ?? [])
-      .filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length > 0);
+      .filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && !el.closest("[inert], [aria-hidden='true']") && el.getClientRects().length > 0);
     const initial = focusable();
-    (root.current?.querySelector<HTMLElement>("[data-autofocus]") ?? initial[1] ?? initial[0])?.focus();
+    const preferred = panel.querySelector<HTMLElement>("[data-autofocus]");
+    (preferred && initial.includes(preferred) ? preferred : initial[1] ?? initial[0] ?? panel).focus();
+    const containFocus = () => {
+      if (!panel.closest("[inert]") && !panel.contains(document.activeElement)) (focusable()[0] ?? panel).focus();
+    };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented) close.current();
+      if (panel.closest("[inert]")) return; // a newer dialog owns focus
+      if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); close.current(); }
       if (e.key !== "Tab") return;
       const list = focusable();
-      if (!list.length) return;
-      if (e.shiftKey && document.activeElement === list[0]) { e.preventDefault(); list[list.length - 1].focus(); }
+      if (!list.length) { e.preventDefault(); panel.focus(); return; }
+      // Disabling the active control during an async save can move focus to
+      // body. Recover here too: focusin is not emitted for every such blur.
+      if (!list.includes(document.activeElement as HTMLElement)) { e.preventDefault(); list[e.shiftKey ? list.length - 1 : 0].focus(); }
+      else if (e.shiftKey && document.activeElement === list[0]) { e.preventDefault(); list[list.length - 1].focus(); }
       else if (!e.shiftKey && document.activeElement === list[list.length - 1]) { e.preventDefault(); list[0].focus(); }
     };
+    document.addEventListener("focusin", containFocus);
     window.addEventListener("keydown", onKey);
-    return () => { window.removeEventListener("keydown", onKey); previous?.focus(); };
+    return () => {
+      document.removeEventListener("focusin", containFocus);
+      window.removeEventListener("keydown", onKey);
+      background.forEach((inert, element) => { element.inert = inert; });
+      previous?.focus();
+    };
   }, [open]);
   if (!open) return null;
   return (
     <div className="scrim" onMouseDown={onClose}>
-      <section ref={root} className="dialog glass glass--lens" role="dialog" aria-modal="true" aria-labelledby={id} onMouseDown={(e) => e.stopPropagation()}>
+      <section ref={root} tabIndex={-1} className="dialog glass glass--lens" role="dialog" aria-modal="true" aria-labelledby={id} onMouseDown={(e) => e.stopPropagation()}>
         <button type="button" className="dialog__x" aria-label="Отмена" onClick={onClose}><Icon name="x" size={14} /></button>
         <span className="dialog__mark"><Icon name={icon} size={20} /></span>
         <h2 id={id}>{title}</h2>
