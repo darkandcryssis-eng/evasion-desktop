@@ -125,21 +125,30 @@ export function Segmented<T extends string>({ value, options, onChange, label, d
 }
 
 // Плавное раскрытие по высоте (grid 0fr → 1fr).
-export function Collapse({ open, children }: { open: boolean; children: ReactNode }) {
-  return <div className={`collapse${open ? " collapse--open" : ""}`} aria-hidden={!open}><div className="collapse__inner">{children}</div></div>;
+export function Collapse({ open, children, returnFocusTo }: { open: boolean; children: ReactNode; returnFocusTo?: React.RefObject<HTMLElement> }) {
+  const root = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const panel = root.current;
+    if (open || !panel) return;
+    if (panel.contains(document.activeElement)) returnFocusTo?.current?.focus();
+    // Exclude children immediately, not after the closing animation ends.
+    return holdInert(panel);
+  }, [open, returnFocusTo]);
+  return <div ref={root} className={`collapse${open ? " collapse--open" : ""}`} aria-hidden={!open}><div className="collapse__inner">{children}</div></div>;
 }
 
 export function Disclosure({ icon, title, note, children, defaultOpen = false, className = "" }: { icon: IconName; title: string; note?: ReactNode; children: ReactNode; defaultOpen?: boolean; className?: string }) {
   const [open, setOpen] = useState(defaultOpen);
   const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
   return (
     <Glass className={`disclosure ${className}${open ? " disclosure--open" : ""}`}>
-      <button type="button" className="disclosure__head" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+      <button ref={trigger} type="button" className="disclosure__head" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
         <span className="disclosure__icon"><Icon name={icon} /></span>
         <span className="disclosure__text"><strong>{title}</strong>{note && <small>{note}</small>}</span>
         <Icon name="chevron" size={14} className="disclosure__chev" />
       </button>
-      <div id={id}><Collapse open={open}><div className="disclosure__body">{children}</div></Collapse></div>
+      <div id={id}><Collapse open={open} returnFocusTo={trigger}><div className="disclosure__body">{children}</div></Collapse></div>
     </Glass>
   );
 }
@@ -259,11 +268,11 @@ export function Dialog({ open, onClose, title, text, icon, children }: { open: b
   if (!open) return null;
   return (
     <div className="scrim" onMouseDown={onClose}>
-      <section ref={root} tabIndex={-1} className="dialog glass glass--lens" role="dialog" aria-modal="true" aria-labelledby={id} onMouseDown={(e) => e.stopPropagation()}>
+      <section ref={root} tabIndex={-1} className="dialog glass glass--lens" role="dialog" aria-modal="true" aria-labelledby={id} aria-describedby={text ? `${id}-description` : undefined} onMouseDown={(e) => e.stopPropagation()}>
         <button type="button" className="dialog__x" aria-label="Отмена" onClick={onClose}><Icon name="x" size={14} /></button>
         <span className="dialog__mark"><Icon name={icon} size={20} /></span>
         <h2 id={id}>{title}</h2>
-        {text && <p>{text}</p>}
+        {text && <p id={`${id}-description`}>{text}</p>}
         <div className="dialog__actions">{children}</div>
       </section>
     </div>
@@ -273,30 +282,33 @@ export function Dialog({ open, onClose, title, text, icon, children }: { open: b
 /* ───────────── Журнал ───────────── */
 export type FeedLine = { at: string; level: string; msg: string; attrs: string };
 
-// Действие над журналом: значок в углу блока. Итог (путь файла, число
-// событий либо ошибка) показывается подсказкой, а значок сменяется галочкой.
+// Success is transient; errors stay visible and announced until a retry.
 function FeedAction({ kind, tip, run }: { kind: "file" | "copy"; tip: string; run: () => Promise<string> }) {
   const [phase, setPhase] = useState<"idle" | "busy" | "done" | "fail">("idle");
   const [result, setResult] = useState("");
   const timer = useRef(0);
+  const errorId = useId();
   useEffect(() => () => window.clearTimeout(timer.current), []);
   const act = async () => {
     if (phase === "busy") return;
     window.clearTimeout(timer.current);
     setPhase("busy");
+    setResult("");
     try {
       const text = await run();
       if (!text) { setPhase("idle"); return; }
       setResult(text);
       setPhase("done");
+      timer.current = window.setTimeout(() => setPhase("idle"), 2400);
     } catch (e) {
       setResult(String(e));
       setPhase("fail");
     }
-    timer.current = window.setTimeout(() => setPhase("idle"), 2400);
   };
   return (
+    <div className="feed-action">
     <button type="button" className={`feed-act feed-act--${phase}`} onClick={() => void act()} aria-label={tip} aria-busy={phase === "busy"}
+      aria-describedby={phase === "fail" ? errorId : undefined}
       data-tip={phase === "done" || phase === "fail" ? result : tip}>
       <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
         {kind === "file"
@@ -307,6 +319,8 @@ function FeedAction({ kind, tip, run }: { kind: "file" | "copy"; tip: string; ru
         <path className="feed-act__cross" d="M7.5 7.5l9 9M16.5 7.5l-9 9" pathLength="100" />
       </svg>
     </button>
+    {phase === "fail" && <p id={errorId} className="feed-action__error" role="alert">{kind === "copy" ? "Не удалось скопировать журнал: " : "Не удалось сохранить журнал: "}{result}</p>}
+    </div>
   );
 }
 

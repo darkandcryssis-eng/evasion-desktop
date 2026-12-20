@@ -738,7 +738,7 @@ function ReportTelegramRow() {
   </>;
 }
 
-export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, theme, onTheme }: { motion: boolean; startup: boolean; onMotion: (v: boolean) => void; onStartup: (v: boolean) => void; baseDir?: string; theme?: Theme; onTheme?: (t: Theme, source: HTMLElement) => void }) {
+export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, theme = "black", onTheme }: { motion: boolean; startup: boolean; onMotion: (v: boolean) => void; onStartup: (v: boolean) => void; baseDir?: string; theme?: Theme; onTheme?: (t: Theme, source: HTMLElement) => void }) {
   const tuning = usePoll<NetworkTuningView>(() => api.getNetworkTuning(loadOptions()), 1500);
   const [auto, setAuto] = useState(false);
   const [busy, setBusy] = useState(true);
@@ -764,8 +764,16 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, 
           <div className="settile__col">
             <span className="settile__kicker">Оформление</span>
             <div className="themes" role="radiogroup" aria-label="Тема">
-              {themes.map((t) => (
-                <button key={t.id} type="button" role="radio" aria-checked={theme === t.id} className={`theme theme--${t.id}`} onClick={e => onTheme?.(t.id, e.currentTarget)}>
+              {themes.map((t, index) => (
+                <button key={t.id} type="button" role="radio" aria-checked={theme === t.id} tabIndex={theme === t.id ? 0 : -1} className={`theme theme--${t.id}`} onClick={e => onTheme?.(t.id, e.currentTarget)}
+                  onKeyDown={e => {
+                    const delta = e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : 0;
+                    if (!delta && e.key !== "Home" && e.key !== "End") return;
+                    e.preventDefault();
+                    const nextIndex = e.key === "Home" ? 0 : e.key === "End" ? themes.length - 1 : (index + delta + themes.length) % themes.length;
+                    const next = e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[nextIndex];
+                    if (next) { next.focus(); onTheme?.(themes[nextIndex].id, next); }
+                  }}>
                   <svg width="14" height="14" aria-hidden="true" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.7" fill="none" strokeLinecap="round">{t.id==="light"?<><circle cx="12" cy="12" r="5"/><path d="M12 1V3M12 21V23M1 12H3M21 12H23M4 4L5.5 5.5M18.5 18.5L20 20M4 20L5.5 18.5M18.5 5.5L20 4"/></>:<path d="M21 14A9 9 0 0 1 10 3A9 9 0 1 0 21 14Z"/>}</svg>
                   <span className="theme__label">{t.label}</span>
                 </button>
