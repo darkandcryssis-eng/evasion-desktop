@@ -17,7 +17,7 @@ export function useUpdateAvailable() {
 }
 
 function InstallButton({ state, onInstall }: { state: UpdateState; onInstall: () => void }) {
-  return <Button kind="solid" icon="download" disabled={state.downloading} onClick={onInstall}>{state.downloading ? `Скачиваем… ${state.progress}%` : "Обновить"}</Button>;
+  return <Button kind="solid" icon="download" disabled={state.downloading || (state.manual && state.checking)} onClick={onInstall}>{state.downloading ? `Скачиваем… ${state.progress}%` : state.manual ? "Скачать архив" : "Обновить"}</Button>;
 }
 
 // Плашка поверх любой страницы: ничего не ставится, пока пользователь не нажмёт «Обновить».
@@ -29,7 +29,7 @@ export function UpdateBanner() {
     <aside className="update-banner" role="status">
       <div className="update-banner__text">
         <strong>Доступно обновление {state.latest}</strong>
-        <small>{error || `Сейчас ${state.current}. После обновления Evasion перезапустится и восстановит обход.`}</small>
+        <small>{error || (state.manual ? `Сейчас ${state.current}. Скачайте архив и установите обновление вручную.` : `Сейчас ${state.current}. После обновления Evasion перезапустится и восстановит обход.`)}</small>
       </div>
       <Button kind="ghost" icon="external" onClick={() => BrowserOpenURL(state.url)}>Что нового</Button>
       {!state.downloading && <Button kind="ghost" onClick={() => setHidden(state.latest)}>Позже</Button>}
@@ -54,7 +54,7 @@ export function UpdateTile() {
         <strong className="settile__version">{state?.current ?? "—"}</strong>
         <small className="settile__note">{note}</small>
       </div>
-      {state?.available ? <button type="button" className="lumen-btn lumen-btn--solid" disabled={state.downloading} onClick={install}><Icon name="download" size={14} />{state.downloading ? `Скачиваем… ${state.progress}%` : "Обновить"}</button>
+      {state?.available ? <button type="button" className="lumen-btn lumen-btn--solid" disabled={state.downloading || (state.manual && state.checking)} onClick={install}><Icon name="download" size={14} />{state.downloading ? `Скачиваем… ${state.progress}%` : state.manual ? "Скачать архив" : "Обновить"}</button>
         : <button type="button" className="lumen-btn" disabled={!state || dev || state.checking} onClick={check}><Icon name="refresh" size={14} />{state?.checking ? "Проверяем…" : "Проверить"}</button>}
     </section>
   );

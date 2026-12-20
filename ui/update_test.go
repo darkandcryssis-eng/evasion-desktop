@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -79,6 +80,7 @@ func testUpdater(t *testing.T, srv *httptest.Server, exe string, launched *[]str
 	appVersion = "0.1.1"
 	t.Cleanup(func() { appVersion = old })
 	u := newUpdater()
+	u.state.Manual = false
 	u.releases = srv.URL + "/releases"
 	u.publicKey = hex.EncodeToString(testUpdateKey.Public().(ed25519.PublicKey))
 	u.exePath = func() (string, error) { return exe, nil }
@@ -454,6 +456,44 @@ func TestUpdateCheckSkipsDevBuild(t *testing.T) {
 	}
 }
 
+func TestMacUpdateRequiresArchiveForExactRelease(t *testing.T) {
+	old := appVersion
+	appVersion = "0.1.1"
+	t.Cleanup(func() { appVersion = old })
+	archivePath := "/releases/download/v0.1.2/" + updateAssetMac
+	var published atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/releases/latest":
+			http.Redirect(w, req, "/releases/tag/v0.1.2", http.StatusFound)
+		case "/releases/tag/v0.1.2", "/releases/download/v0.1.1/" + updateAssetMac:
+		case archivePath:
+			if !published.Load() {
+				http.NotFound(w, req)
+			}
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer srv.Close()
+	u := newUpdater()
+	u.releases = srv.URL + "/releases"
+	u.state.Manual = true
+	if st, err := u.check(t.Context()); err != nil || st.Available {
+		t.Fatalf("missing archive: state = %+v, err = %v", st, err)
+	}
+	if _, err := u.macUpdateURL(); err == nil {
+		t.Fatal("installer allowed an update before its archive was published")
+	}
+	published.Store(true)
+	if st, err := u.check(t.Context()); err != nil || !st.Available || st.Latest != "0.1.2" {
+		t.Fatalf("published archive: state = %+v, err = %v", st, err)
+	}
+	if got, err := u.macUpdateURL(); err != nil || got != srv.URL+archivePath {
+		t.Fatalf("installer URL = %q, err = %v", got, err)
+	}
+}
+
 func TestResumeStateRoundTrip(t *testing.T) {
 	want := resumeState{Engine: true, Games: true, Options: StartOptions{Voice: "ttl", Quic: "off", Boost: true}}
 	got, ok := parseResume([]string{"--updated-from=1", want.arg()})
@@ -483,6 +523,7 @@ func TestUpdateLoopAnnouncesNewVersion(t *testing.T) {
 	defer srv.Close()
 	u := newUpdater()
 	u.releases = srv.URL + "/releases"
+	u.state.Manual = false
 	var mu sync.Mutex
 	var got []string
 	u.announce = func(v string) { mu.Lock(); got = append(got, v); mu.Unlock() }
@@ -581,6 +622,7 @@ func TestUpdaterMultiMirrorFallbackAndEd25519Verification(t *testing.T) {
 	defer mirror.Close()
 
 	u := newUpdater()
+	u.state.Manual = false
 	u.state.Current = appVersion
 	u.releases = primary.URL + "/releases"
 	u.mirrors = []string{mirror.URL + "/releases"}
@@ -650,6 +692,7 @@ func TestUpdaterRecoveredPrimaryOverridesStaleBackup(t *testing.T) {
 	defer staleBackup.Close()
 
 	u := newUpdater()
+	u.state.Manual = false
 	u.state.Current = appVersion
 	u.releases = primary.URL + "/releases"
 	u.mirrors = []string{staleBackup.URL + "/releases"}
