@@ -267,6 +267,39 @@ func TestStoreLifecycleTTLOfflineLKGAndRollback(t *testing.T) {
 	}
 }
 
+func TestStoreRefreshPreservesBackupAfterInvalidActiveFallback(t *testing.T) {
+	priv, pubHex := testKeyPair(6)
+	dir := t.TempDir()
+	now := time.Now().UTC()
+	store := NewStore(dir, pubHex)
+	for _, version := range []int{2, 3} {
+		raw := makeTestBundleJSON(t, version, now, 3600, "www.apple.com")
+		if _, _, err := store.ApplySigned(raw, ed25519.Sign(priv, Message(raw))); err != nil {
+			t.Fatalf("ApplySigned v%d: %v", version, err)
+		}
+	}
+	// A previously accepted signed v3 can fail the stricter starter-strategy validator.
+	invalid := []byte(`{"schema_version":1,"version":3,"issued_at":"` + now.Format(time.RFC3339) + `","ttl_seconds":3600,"starter_strategies":[{"name":"bad","strategy":{"rules":[{"direction":"outbound","trigger":{"match":"always"},"action":{"kind":"duplicate"}}]}}]}`)
+	if err := os.WriteFile(filepath.Join(dir, activeBundleFile), invalid, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, activeSigFile), ed25519.Sign(priv, Message(invalid)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded := NewStore(dir, pubHex)
+	if _, st, err := reloaded.LoadActive(); err != nil || st.Version != 2 || st.ActivePath != filepath.Join(dir, prevBundleFile) {
+		t.Fatalf("LoadActive: status = %+v, err = %v; want cached backup v2", st, err)
+	}
+	raw := makeTestBundleJSON(t, 4, now, 3600, "www.cloudflare.com")
+	if _, changed, err := reloaded.ApplySigned(raw, ed25519.Sign(priv, Message(raw))); err != nil || !changed {
+		t.Fatalf("ApplySigned v4: changed = %v, err = %v", changed, err)
+	}
+	if _, st, err := reloaded.Rollback(); err != nil || st.Version != 2 || st.RejectedVersion != 4 {
+		t.Fatalf("Rollback: status = %+v, err = %v; want cached v2 with v4 rejected", st, err)
+	}
+}
+
 func TestFetcherMultiMirrorAndFallbackClient(t *testing.T) {
 	priv, pubHex := testKeyPair(5)
 	raw := makeTestBundleJSON(t, 5, time.Now().UTC(), 3600, "www.apple.com")
