@@ -136,6 +136,8 @@ test("failed IP save retains the exact draft and returns focus to its editable f
 });
 
 test("dialog isolates ancestors, recovers escaped/disabled focus and restores the background", () => {
+  const editor = fixture("screens/Pages.tsx").render("CustomIPEditor", { running: false, initial: null, onClose() {} });
+  const field = byType(editor, "textarea");
   const listeners = new Map(), docListeners = new Map();
   const document = { addEventListener: (name, fn) => docListeners.set(name, fn), removeEventListener: name => docListeners.delete(name) };
   class Element {
@@ -146,7 +148,7 @@ test("dialog isolates ancestors, recovers escaped/disabled focus and restores th
     focus() { document.activeElement = this; docListeners.get("focusin")?.(); }
     contains(el) { return el === this || this.children.some(child => child.contains(el)); }
     querySelectorAll() { return controls; }
-    querySelector() { return null; }
+    querySelector() { return field.props["data-autofocus"] ? last : null; }
     matches() { return this.disabled; }
     closest() { return this.inert ? this : this.parentElement?.closest(); }
     getClientRects() { return [1]; }
@@ -164,7 +166,11 @@ test("dialog isolates ancestors, recovers escaped/disabled focus and restores th
   } });
   f.render("Dialog", { open: true, onClose: () => { closed = true; }, title: "Editor", icon: "plus" }, view => {
     byType(view, "section").props.ref.current = panel;
+    // React mounts native autoFocus children before the Dialog's effect.
+    // The dialog must own initial focus or it snapshots the detached field.
+    if (field.props.autoFocus) last.focus();
   });
+  assert.equal(document.activeElement, last);
   assert.equal(navigation.inert, true);
   assert.equal(content.inert, true);
   assert.equal(external.inert, true);

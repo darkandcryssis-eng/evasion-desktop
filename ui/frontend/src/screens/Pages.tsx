@@ -352,7 +352,7 @@ function CustomIPEditor({ running, initial, onClose }: { running: boolean; initi
     <Glass className="card ipeditor">
       <header className="card-head"><span className="kicker">Свои IP-адреса</span>{initial?.count ? <Badge tone="accent">Записей: {initial.count}</Badge> : null}</header>
       <p className="ipeditor__hint">По одному адресу или подсети в строке. Можно добавить IPv4 и IPv6. Комментарии начинаются с #.</p>
-      <textarea ref={field} className="field field--area mono" aria-label="Свои IP-адреса и подсети" spellCheck={false} rows={9} value={text} disabled={busy} autoFocus
+      <textarea ref={field} className="field field--area mono" aria-label="Свои IP-адреса и подсети" spellCheck={false} rows={9} value={text} disabled={busy} data-autofocus
         placeholder={"# комментарий\n203.0.113.7\n203.0.113.0/24\n2001:db8::/48"} onChange={(e) => { setText(e.target.value); setError(""); }} />
       {error ? <Note tone="warn" icon="alert">{error}</Note> : <small>{running ? "Изменения вступят в силу после переподключения." : "Изменения вступят в силу при запуске обхода."}</small>}
       <div className="dialog-foot">
@@ -438,7 +438,7 @@ export function GamesScreen({ onNavigate, onHint }: { onHint?: (text:string)=>vo
         <Dialog open={!!procs} onClose={() => setProcs(null)} title="Добавить игру" icon="game">
           <div className="card__foot"><Button icon="plus" disabled={!view || busy || settings.executables.length >= 16} onClick={() => { setProcs(null); void add(); }}>Указать файл</Button><small>Без браузеров, магазинов и системных программ</small></div>
           {procs && <div className="procs">
-          <div className="procs__bar"><input className="procs__search" type="search" autoFocus placeholder="Поиск по имени, например albion" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Поиск запущенной программы" /><Button kind="ghost" onClick={() => void loadProcs()}>Обновить</Button></div>
+          <div className="procs__bar"><input className="procs__search" type="search" data-autofocus placeholder="Поиск по имени, например albion" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Поиск запущенной программы" /><Button kind="ghost" onClick={() => void loadProcs()}>Обновить</Button></div>
           <div className="procs__list">
             {found.map((p) => <button type="button" key={p.path} className="procs__item" disabled={busy || settings.executables.length >= 16} onClick={() => { setProcs(null); void pick(p.path); }}><strong>{p.name}</strong><span className="path">{p.path}</span></button>)}
             {found.length === 0 && <small className="procs__empty">{procs.length === 0 ? "Запущенных программ не найдено. Запустите игру и нажмите «Обновить»." : "Ничего не найдено. Запустите игру и нажмите «Обновить»."}</small>}
