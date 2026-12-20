@@ -91,6 +91,7 @@ export type UpdateState = {
   current: string;
   latest: string;
   available: boolean;
+  manual: boolean;
   url: string;
   checking: boolean;
   downloading: boolean;

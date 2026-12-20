@@ -81,15 +81,9 @@ func (a *App) superviseEngine(ctx context.Context) {
 			continue
 		}
 		history = append(history, time.Now())
-		err := a.startEngineLocked(opts, true)
-		if err == nil {
-			a.engine.noteRevived()
-		} else {
-			a.engine.giveUp("Автоподъём не удался: " + err.Error())
+		if err := a.startEngineLocked(opts, true); err != nil {
+			a.engine.note("Автоподъём не удался: " + err.Error())
 		}
 		a.lifecycle.Unlock()
-		if err != nil {
-			go a.autoReport(reportKindGaveUp, "автоподъём не удался: "+err.Error(), "")
-		}
 	}
 }

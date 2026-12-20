@@ -64,8 +64,8 @@ export function useEngine() {
   const connect = useCallback((opts: StartOptions, telegram: boolean) => run(async () => {
     await api.connectWithTelegram(opts, telegram);
     if (telegram && readPreference("evasion-telegram-link-offered") !== "true") {
-      savePreference("evasion-telegram-link-offered", "true");
       await api.openTelegramProxy();
+      savePreference("evasion-telegram-link-offered", "true");
     }
   }), [run]);
   // Change only the main session. StopConnection would also stop Telegram.

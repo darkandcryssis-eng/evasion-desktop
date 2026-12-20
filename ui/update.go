@@ -51,8 +51,8 @@ const (
 	maxUpdateSize         = 256 << 20
 	updatedFromFlag       = "--updated-from="
 	resumeFlag            = "--resume="
-	// Старая копия останавливает игровой фильтр и движок, до stopTimeout каждый.
-	oldCopyExitWait = 2*stopTimeout + 15*time.Second
+	// Старая копия останавливает игровой фильтр и движок.
+	oldCopyExitWait = 2*(stopTimeout+stopKillTimeout) + 15*time.Second
 )
 
 // UpdateState — что оболочка знает о новых версиях.
@@ -60,6 +60,7 @@ type UpdateState struct {
 	Current     string `json:"current"`
 	Latest      string `json:"latest"`
 	Available   bool   `json:"available"`
+	Manual      bool   `json:"manual"`
 	URL         string `json:"url"`
 	Checking    bool   `json:"checking"`
 	Downloading bool   `json:"downloading"`
@@ -86,7 +87,7 @@ type updater struct {
 
 func newUpdater() *updater {
 	return &updater{
-		state:     UpdateState{Current: appVersion},
+		state:     UpdateState{Current: appVersion, Manual: runtime.GOOS == "darwin"},
 		releases:  updateReleases,
 		mirrors:   splitMirrorList(updateMirrors),
 		publicKey: updatePublicKey,
@@ -311,9 +312,14 @@ func (u *updater) check(ctx context.Context) (UpdateState, error) {
 		return st, nil
 	}
 	u.state.Checking = true
+	manual, current := u.state.Manual, u.state.Current
 	u.mu.Unlock()
 
 	tag, activeBase, err := u.latestTagWithMirror(ctx)
+	available := err == nil && versionNewer(tag, current)
+	if available && manual {
+		available, err = u.macArchiveAvailable(ctx, tag)
+	}
 	if err == nil {
 		u.mu.Lock()
 		u.activeMirror = activeBase
@@ -321,19 +327,56 @@ func (u *updater) check(ctx context.Context) (UpdateState, error) {
 	}
 	st := u.change(func(s *UpdateState) {
 		s.Checking = false
+		if manual {
+			s.Available = available && err == nil
+		}
 		if err != nil {
 			return
 		}
 		s.Error = ""
 		s.CheckedAt = time.Now().Format(time.RFC3339)
 		s.Latest = strings.TrimPrefix(tag, "v")
-		s.Available = versionNewer(tag, s.Current)
+		s.Available = available
 		s.URL = activeBase + "/tag/" + tag
 	})
 	if err != nil {
 		return st, fmt.Errorf("не удалось проверить обновления: %w", err)
 	}
 	return st, nil
+}
+
+func (u *updater) macArchiveURL(tag string) string {
+	return strings.TrimRight(u.releases, "/") + "/download/" + tag + "/" + updateAssetMac
+}
+
+func (u *updater) macArchiveAvailable(ctx context.Context, tag string) (bool, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodHead, u.macArchiveURL(tag), nil)
+	if err != nil {
+		return false, err
+	}
+	resp, err := u.client.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusNotFound:
+		return false, nil
+	default:
+		return false, fmt.Errorf("архив macOS: HTTP %s", resp.Status)
+	}
+}
+
+func (u *updater) macUpdateURL() (string, error) {
+	st := u.snapshot()
+	if !st.Available || st.Checking {
+		return "", errors.New("нет доступного обновления macOS")
+	}
+	return u.macArchiveURL("v" + st.Latest), nil
 }
 
 func (u *updater) loop(ctx context.Context) {
@@ -682,7 +725,11 @@ func (a *App) InstallUpdate() error {
 	if runtime.GOOS == "darwin" {
 		// Приложение на macOS — пакет .app без Ed25519-подписи в релизе,
 		// поэтому всегда открываем официальную страницу GitHub Releases, а не зеркало.
-		return openPath(updateReleases + "/latest/download/" + updateAssetMac)
+		archive, err := a.updates.macUpdateURL()
+		if err != nil {
+			return err
+		}
+		return openPath(archive)
 	}
 	engine := a.engine.snapshot()
 	games := a.games.snapshot().Phase

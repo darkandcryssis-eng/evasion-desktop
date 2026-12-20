@@ -6,7 +6,7 @@ const vm = require("node:vm");
 const ts = require("typescript");
 
 // Run the production connection controller with a stubbed native bridge.
-function fixture(overrides = {}) {
+function fixture(overrides = {}, preferences = new Map()) {
   const calls = [], exports = {}, cleanup = [];
   const react = {
     useCallback: f => f,
@@ -22,7 +22,9 @@ function fixture(overrides = {}) {
     ...overrides,
   };
   const imports = {
-    react, "./api": {api, errorText:String}, "./preferences": {},
+    react, "./api": {api, errorText:String}, "./preferences": {
+      readPreference: key => preferences.get(key), savePreference: (key, value) => preferences.set(key, value),
+    },
     "./windowActivity": {startVisibleLoop: () => ({ stop() {} })},
   };
   const file = path.join(__dirname, "../src/useEngine.ts");
@@ -38,6 +40,25 @@ test("applying service choices restarts only the main engine with the selected o
   const options = {servicesOff:"youtube,voice-warp",quic:"off"};
   await engine.reconnect(options);
   assert.deepEqual(calls, ["stop",["start",options],"refresh"]);
+  unmount();
+});
+
+test("Telegram link is retried on the next connect when opening it fails", async () => {
+  const preferences = new Map();
+  const key = "evasion-telegram-link-offered";
+  let opens = 0;
+  const {engine, unmount} = fixture({
+    connectWithTelegram: async () => {},
+    openTelegramProxy: async () => {
+      if (++opens === 1) throw new Error("Telegram unavailable");
+    },
+  }, preferences);
+  await engine.connect({}, true);
+  assert.equal(preferences.has(key), false);
+  await engine.connect({}, true);
+  assert.equal(preferences.get(key), "true");
+  await engine.connect({}, true);
+  assert.equal(opens, 2);
   unmount();
 });
 
