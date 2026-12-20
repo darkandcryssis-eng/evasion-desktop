@@ -201,11 +201,11 @@ export function Dialog({ open, onClose, title, text, icon, children }: { open: b
     if (!panel) return;
     // A dialog can live inside a page, not just beside it. Isolate siblings
     // along the whole ancestor chain without making the dialog itself inert.
-    const background = new Map<HTMLElement, boolean>();
+    const background = new Set<HTMLElement>();
     for (let branch = panel.parentElement; branch && branch !== document.body; branch = branch.parentElement) {
       for (const sibling of Array.from(branch.parentElement?.children ?? [])) {
-        if (sibling !== branch && sibling instanceof HTMLElement) {
-          background.set(sibling, sibling.inert);
+        if (sibling !== branch && sibling instanceof HTMLElement && !sibling.inert) {
+          background.add(sibling);
           sibling.inert = true;
         }
       }
@@ -235,7 +235,9 @@ export function Dialog({ open, onClose, title, text, icon, children }: { open: b
     return () => {
       document.removeEventListener("focusin", containFocus);
       window.removeEventListener("keydown", onKey);
-      background.forEach((inert, element) => { element.inert = inert; });
+      // Do not reinstate an older owner's inert=true after that owner (e.g.
+      // the startup animation) has already finished and released the page.
+      background.forEach(element => { element.inert = false; });
       previous?.focus();
     };
   }, [open]);

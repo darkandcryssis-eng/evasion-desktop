@@ -151,6 +151,7 @@ test("dialog isolates ancestors, recovers escaped/disabled focus and restores th
   }
   const body = document.body = new Element(null);
   const app = new Element(body), external = new Element(body, { inert: true });
+  const startupStage = new Element(app, { inert: true });
   const page = new Element(app), navigation = new Element(app), scrim = new Element(page), content = new Element(page);
   const panel = new Element(scrim), first = new Element(panel), last = new Element(panel);
   const controls = [first, last];
@@ -166,6 +167,7 @@ test("dialog isolates ancestors, recovers escaped/disabled focus and restores th
   assert.equal(content.inert, true);
   assert.equal(external.inert, true);
   assert.equal(panel.inert, false);
+  startupStage.inert = false; // startup finishes while the close dialog is open
   const key = (key, shiftKey = false) => {
     let prevented = false;
     listeners.get("keydown")({ key, shiftKey, preventDefault: () => { prevented = true; } });
@@ -198,6 +200,7 @@ test("dialog isolates ancestors, recovers escaped/disabled focus and restores th
   assert.equal(navigation.inert, false);
   assert.equal(content.inert, false);
   assert.equal(external.inert, true);
+  assert.equal(startupStage.inert, false);
   assert.equal(document.activeElement, navigation);
   assert.equal(docListeners.size + listeners.size, 0);
 });
