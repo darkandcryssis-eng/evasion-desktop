@@ -71,6 +71,77 @@ func assignEngineJob(cmd *exec.Cmd) {
 	_ = windows.AssignProcessToJobObject(job, h)
 }
 
+type engineProcessJob struct {
+	mu     sync.Mutex
+	handle windows.Handle
+}
+
+// startEngineProcessJob создаёт отдельный Job Object для процесса движка с
+// KILL_ON_JOB_CLOSE: принудительная остановка завершает всё дерево потомков
+// вместе с унаследованными пайпами.
+func startEngineProcessJob(cmd *exec.Cmd) *engineProcessJob {
+	if cmd == nil || cmd.Process == nil {
+		return nil
+	}
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		assignEngineJob(cmd)
+		return nil
+	}
+	info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{
+		BasicLimitInformation: windows.JOBOBJECT_BASIC_LIMIT_INFORMATION{
+			LimitFlags: windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+		},
+	}
+	if _, err := windows.SetInformationJobObject(
+		job,
+		windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&info)),
+		uint32(unsafe.Sizeof(info)),
+	); err != nil {
+		_ = windows.CloseHandle(job)
+		assignEngineJob(cmd)
+		return nil
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
+	if err != nil {
+		_ = windows.CloseHandle(job)
+		return nil
+	}
+	defer windows.CloseHandle(h)
+	if err := windows.AssignProcessToJobObject(job, h); err != nil {
+		_ = windows.CloseHandle(job)
+		assignEngineJob(cmd)
+		return nil
+	}
+	return &engineProcessJob{handle: job}
+}
+
+func (j *engineProcessJob) terminate() {
+	if j == nil {
+		return
+	}
+	j.mu.Lock()
+	h := j.handle
+	j.mu.Unlock()
+	if h != 0 {
+		_ = windows.TerminateJobObject(h, 1)
+	}
+}
+
+func (j *engineProcessJob) close() {
+	if j == nil {
+		return
+	}
+	j.mu.Lock()
+	h := j.handle
+	j.handle = 0
+	j.mu.Unlock()
+	if h != 0 {
+		_ = windows.CloseHandle(h)
+	}
+}
+
 // hideConsole запускает консольный evasion.exe без окна консоли: оболочка —
 // GUI-приложение, вывод движка она читает через пайпы.
 func hideConsole(cmd *exec.Cmd) {

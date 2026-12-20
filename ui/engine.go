@@ -39,6 +39,11 @@ const (
 	readyTimeout = 30 * time.Second
 )
 
+var (
+	engineStopTimeout = stopTimeout
+	killWaitTimeout   = 5 * time.Second
+)
+
 // StartOptions — параметры запуска, которые выбирает интерфейс (профиль).
 type StartOptions struct {
 	Voice          string `json:"voice"`
@@ -138,6 +143,7 @@ type engineManager struct {
 	mu              sync.Mutex
 	phase           string
 	cmd             *exec.Cmd
+	job             *engineProcessJob
 	stdin           io.WriteCloser
 	done            chan struct{}
 	startedAt       time.Time
@@ -164,6 +170,7 @@ type engineManager struct {
 	discordProxyStats *reportDiscordProxy
 	// Сторож (supervisor.go).
 	crashedAt time.Time
+	reviving  bool
 	restarts  int
 	guard     string
 }
@@ -183,6 +190,7 @@ func (m *engineManager) crashInfo() (time.Time, StartOptions, bool) {
 func (m *engineManager) noteRevived() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.reviving = true
 	m.restarts++
 	m.guard = fmt.Sprintf("Движок автоматически перезапущен (%d).", m.restarts)
 }
@@ -192,6 +200,7 @@ func (m *engineManager) giveUp(msg string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.crashedAt = time.Time{}
+	m.reviving = false
 	m.guard = msg
 }
 
@@ -199,7 +208,7 @@ func (m *engineManager) giveUp(msg string) {
 func (m *engineManager) resetGuard() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.crashedAt, m.restarts, m.guard = time.Time{}, 0, ""
+	m.crashedAt, m.reviving, m.restarts, m.guard = time.Time{}, false, 0, ""
 }
 
 func newEngineManager() *engineManager {
@@ -280,9 +289,9 @@ func (m *engineManager) start(l layout, opts StartOptions, gameFlags ...string) 
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("не удалось запустить движок: %w", err)
 	}
-	assignEngineJob(cmd)
+	job := startEngineProcessJob(cmd)
 
-	m.cmd, m.stdin = cmd, stdin
+	m.cmd, m.job, m.stdin = cmd, job, stdin
 	m.phase = phaseStarting
 	m.startedAt = time.Now()
 	m.opts = opts
@@ -306,12 +315,13 @@ func (m *engineManager) start(l layout, opts StartOptions, gameFlags ...string) 
 	readers.Add(2)
 	go func() { defer readers.Done(); m.readStdout(stdout) }()
 	go func() { defer readers.Done(); m.readStderr(stderr) }()
-	go m.wait(cmd, &readers)
+	go m.wait(cmd, job, &readers)
 	return nil
 }
 
 // wait ждёт выхода процесса и фиксирует итог.
-func (m *engineManager) wait(cmd *exec.Cmd, readers *sync.WaitGroup) {
+func (m *engineManager) wait(cmd *exec.Cmd, job *engineProcessJob, readers *sync.WaitGroup) {
+	defer job.close()
 	// Пайпы надо дочитать до Wait: Wait закрывает их.
 	readers.Wait()
 	err := cmd.Wait()
@@ -319,6 +329,8 @@ func (m *engineManager) wait(cmd *exec.Cmd, readers *sync.WaitGroup) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	wasRunning := m.phase == phaseRunning
+	wasReviving := m.reviving
+	m.reviving = false
 	switch {
 	case m.startupTimedOut && !m.stopAsked:
 		m.phase = phaseFailed
@@ -342,12 +354,12 @@ func (m *engineManager) wait(cmd *exec.Cmd, readers *sync.WaitGroup) {
 		if m.lastErr == "" {
 			m.lastErr = fmt.Sprintf("движок завершился: %v", err)
 		}
-		// Упал уже после успешного старта — кандидат на автоподъём.
-		if wasRunning {
+		// Упал после успешного старта или во время попытки автоподъёма — кандидат на следующий автоподъём.
+		if wasRunning || wasReviving {
 			m.crashedAt = time.Now()
 		}
 	}
-	m.cmd, m.stdin = nil, nil
+	m.cmd, m.job, m.stdin = nil, nil, nil
 	select {
 	case <-m.ready:
 	default:
@@ -371,23 +383,35 @@ func (m *engineManager) takeExpiredStartup(now time.Time) *exec.Cmd {
 func (m *engineManager) stop() error {
 	m.mu.Lock()
 	m.crashedAt = time.Time{}
+	m.reviving = false
 	if m.cmd == nil {
 		m.mu.Unlock()
 		return nil
 	}
 	m.stopAsked = true
 	m.phase = phaseStopping
-	cmd, stdin, done := m.cmd, m.stdin, m.done
+	cmd, job, stdin, done := m.cmd, m.job, m.stdin, m.done
 	m.mu.Unlock()
 
-	_ = stdin.Close()
+	if stdin != nil {
+		_ = stdin.Close()
+	}
 	select {
 	case <-done:
 		return nil
-	case <-time.After(stopTimeout):
-		_ = cmd.Process.Kill()
-		<-done
-		return errors.New("движок не остановился за 15 с и был завершён принудительно")
+	case <-time.After(engineStopTimeout):
+		job.terminate()
+		if cmd.Process != nil {
+			if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+				m.consumeLogLine("принудительная остановка движка не удалась: " + err.Error())
+			}
+		}
+		select {
+		case <-done:
+			return errors.New("движок не остановился за 15 с и был завершён принудительно")
+		case <-time.After(killWaitTimeout):
+			return errors.New("движок не завершился после принудительной остановки")
+		}
 	}
 }
 
@@ -509,6 +533,7 @@ func (m *engineManager) markEngineStarted(info interceptInfo) bool {
 		}
 	}
 	m.phase = phaseRunning
+	m.reviving = false
 	close(m.ready)
 	return true
 }

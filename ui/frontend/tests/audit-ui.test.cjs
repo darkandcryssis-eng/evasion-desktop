@@ -221,3 +221,20 @@ test("dialog isolates ancestors, recovers escaped/disabled focus and restores th
   endStartup();
   assert.equal(startupStage.inert, false);
 });
+
+test("UI audit regressions: Collapse inert, Dialog aria-describedby, consent focus, radiogroup arrows, toggle contrast, visible scrollbar, feed error alert", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const uiSrc = fs.readFileSync(path.join(__dirname, "../src/ui.tsx"), "utf8");
+  const appSrc = fs.readFileSync(path.join(__dirname, "../src/App.tsx"), "utf8");
+  const pagesSrc = fs.readFileSync(path.join(__dirname, "../src/screens/Pages.tsx"), "utf8");
+  const cssSrc = fs.readFileSync(path.join(__dirname, "../src/prism.css"), "utf8");
+
+  assert.match(uiSrc, /ref\.current\.inert\s*=\s*!open/);
+  assert.match(uiSrc, /aria-describedby=\{text \? descId : undefined\}/);
+  assert.match(uiSrc, /role="alert"[\s\S]*feed-notice__close/);
+  assert.match(appSrc, /data-autofocus onClick=\{\(\) => answerReports\(false\)\}>Не отправлять</);
+  assert.match(pagesSrc, /role="radiogroup" aria-label="Тема"[\s\S]*ArrowRight[\s\S]*ArrowLeft/);
+  assert.doesNotMatch(cssSrc, /background:#a7a5a4/);
+  assert.doesNotMatch(cssSrc, /scrollbar-width:none/);
+});

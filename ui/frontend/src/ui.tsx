@@ -114,11 +114,23 @@ export function Segmented<T extends string>({ value, options, onChange, label, d
     if (ro && root.current) ro.observe(root.current);
     return () => ro?.disconnect();
   }, [value, options.length]);
+  const onKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (disabled || options.length < 2) return;
+    let next = -1;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (index + 1) % options.length;
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (index - 1 + options.length) % options.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = options.length - 1;
+    if (next < 0) return;
+    e.preventDefault();
+    onChange(options[next].id);
+    root.current?.querySelectorAll<HTMLButtonElement>("button[role='radio']")[next]?.focus();
+  };
   return (
     <div className="segmented" role="radiogroup" aria-label={label} ref={root} data-disabled={disabled || undefined}>
       {box && <span className="segmented__drop" style={{ transform: `translateX(${box.left}px)`, width: box.width }} />}
-      {options.map((o) => (
-        <button key={o.id} type="button" role="radio" data-id={o.id} aria-checked={o.id === value} data-tip={o.hint} disabled={disabled} onClick={() => onChange(o.id)}>{o.label}</button>
+      {options.map((o, i) => (
+        <button key={o.id} type="button" role="radio" data-id={o.id} aria-checked={o.id === value} tabIndex={o.id === value ? 0 : -1} data-tip={o.hint} disabled={disabled} onClick={() => onChange(o.id)} onKeyDown={(e) => onKeyDown(e, i)}>{o.label}</button>
       ))}
     </div>
   );
@@ -126,20 +138,32 @@ export function Segmented<T extends string>({ value, options, onChange, label, d
 
 // Плавное раскрытие по высоте (grid 0fr → 1fr).
 export function Collapse({ open, children }: { open: boolean; children: ReactNode }) {
-  return <div className={`collapse${open ? " collapse--open" : ""}`} aria-hidden={!open}><div className="collapse__inner">{children}</div></div>;
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (ref.current) ref.current.inert = !open;
+  }, [open]);
+  return <div ref={ref} className={`collapse${open ? " collapse--open" : ""}`} aria-hidden={!open}><div className="collapse__inner">{children}</div></div>;
 }
 
 export function Disclosure({ icon, title, note, children, defaultOpen = false, className = "" }: { icon: IconName; title: string; note?: ReactNode; children: ReactNode; defaultOpen?: boolean; className?: string }) {
   const [open, setOpen] = useState(defaultOpen);
   const id = useId();
+  const head = useRef<HTMLButtonElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const toggle = () => {
+    if (open && body.current?.contains(document.activeElement)) {
+      head.current?.focus();
+    }
+    setOpen(!open);
+  };
   return (
     <Glass className={`disclosure ${className}${open ? " disclosure--open" : ""}`}>
-      <button type="button" className="disclosure__head" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+      <button ref={head} type="button" className="disclosure__head" aria-expanded={open} aria-controls={id} onClick={toggle}>
         <span className="disclosure__icon"><Icon name={icon} /></span>
         <span className="disclosure__text"><strong>{title}</strong>{note && <small>{note}</small>}</span>
         <Icon name="chevron" size={14} className="disclosure__chev" />
       </button>
-      <div id={id}><Collapse open={open}><div className="disclosure__body">{children}</div></Collapse></div>
+      <div id={id} ref={body}><Collapse open={open}><div className="disclosure__body">{children}</div></Collapse></div>
     </Glass>
   );
 }
@@ -212,6 +236,7 @@ export function Dialog({ open, onClose, title, text, icon, children }: { open: b
   const close = useRef(onClose);
   close.current = onClose;
   const id = useId();
+  const descId = useId();
   useEffect(() => {
     if (!open) return;
     const previous = document.activeElement as HTMLElement | null;
@@ -259,11 +284,11 @@ export function Dialog({ open, onClose, title, text, icon, children }: { open: b
   if (!open) return null;
   return (
     <div className="scrim" onMouseDown={onClose}>
-      <section ref={root} tabIndex={-1} className="dialog glass glass--lens" role="dialog" aria-modal="true" aria-labelledby={id} onMouseDown={(e) => e.stopPropagation()}>
+      <section ref={root} tabIndex={-1} className="dialog glass glass--lens" role="dialog" aria-modal="true" aria-labelledby={id} aria-describedby={text ? descId : undefined} onMouseDown={(e) => e.stopPropagation()}>
         <button type="button" className="dialog__x" aria-label="Отмена" onClick={onClose}><Icon name="x" size={14} /></button>
         <span className="dialog__mark"><Icon name={icon} size={20} /></span>
         <h2 id={id}>{title}</h2>
-        {text && <p>{text}</p>}
+        {text && <p id={descId}>{text}</p>}
         <div className="dialog__actions">{children}</div>
       </section>
     </div>
@@ -275,7 +300,7 @@ export type FeedLine = { at: string; level: string; msg: string; attrs: string }
 
 // Действие над журналом: значок в углу блока. Итог (путь файла, число
 // событий либо ошибка) показывается подсказкой, а значок сменяется галочкой.
-function FeedAction({ kind, tip, run }: { kind: "file" | "copy"; tip: string; run: () => Promise<string> }) {
+function FeedAction({ kind, tip, run, onStatus }: { kind: "file" | "copy"; tip: string; run: () => Promise<string>; onStatus?: (status: { tone: "done" | "fail"; text: string } | null) => void }) {
   const [phase, setPhase] = useState<"idle" | "busy" | "done" | "fail">("idle");
   const [result, setResult] = useState("");
   const timer = useRef(0);
@@ -283,15 +308,19 @@ function FeedAction({ kind, tip, run }: { kind: "file" | "copy"; tip: string; ru
   const act = async () => {
     if (phase === "busy") return;
     window.clearTimeout(timer.current);
+    onStatus?.(null);
     setPhase("busy");
     try {
       const text = await run();
       if (!text) { setPhase("idle"); return; }
       setResult(text);
       setPhase("done");
+      onStatus?.({ tone: "done", text });
     } catch (e) {
-      setResult(String(e));
+      const msg = String(e);
+      setResult(msg);
       setPhase("fail");
+      onStatus?.({ tone: "fail", text: msg });
     }
     timer.current = window.setTimeout(() => setPhase("idle"), 2400);
   };
@@ -316,19 +345,27 @@ const PASSING = /^(ТРЕВОГА: связность потеряна|связ�
 export function Feed({ logs, limit = 80, empty = "Здесь появятся события", onSave, onCopy }: { logs: FeedLine[]; limit?: number; empty?: string; onSave?: () => Promise<string>; onCopy?: () => Promise<string> }) {
   const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const [status, setStatus] = useState<{ tone: "done" | "fail"; text: string } | null>(null);
   const shown = logs.slice(-limit);
   useEffect(() => { const el = box.current; if (el && stick.current) el.scrollTop = el.scrollHeight; }, [shown.length, shown[shown.length - 1]?.at]);
   if (!shown.length) return <p className="feed feed--empty">{empty}</p>;
   const clock = (at: string) => { const t = Date.parse(at); return Number.isFinite(t) ? new Date(t).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : ""; };
   const save = (onSave || onCopy) && (
     <div className="feed-bar" role="group" aria-label="Сохранить журнал">
-      {onCopy && <FeedAction kind="copy" tip="Скопировать журнал в буфер обмена" run={onCopy} />}
-      {onSave && <FeedAction kind="file" tip="Сохранить журнал в файл .txt" run={onSave} />}
+      {onCopy && <FeedAction kind="copy" tip="Скопировать журнал в буфер обмена" run={onCopy} onStatus={setStatus} />}
+      {onSave && <FeedAction kind="file" tip="Сохранить журнал в файл .txt" run={onSave} onStatus={setStatus} />}
     </div>
   );
   return (
     <div className="feed-wrap">
     {save}
+    {status?.tone === "fail" && (
+      <div className="feed-notice feed-notice--fail" role="alert">
+        <span>{status.text}</span>
+        <button type="button" className="feed-notice__close" aria-label="Скрыть сообщение об ошибке" onClick={() => setStatus(null)}><Icon name="x" size={12} /></button>
+      </div>
+    )}
+    {status?.tone === "done" && <span className="sr-only" role="status">{status.text}</span>}
     <div className="feed" ref={box} onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }} tabIndex={0} aria-label="Журнал событий">
       {shown.map((l, i) => {
         const passing = PASSING.test(l.msg);

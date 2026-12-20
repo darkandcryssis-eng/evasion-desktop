@@ -28,6 +28,12 @@ var errWindowsOnly = errors.New("эта функция доступна толь
 
 func hideConsole(*exec.Cmd)                       {}
 func assignEngineJob(*exec.Cmd)                   {}
+
+type engineProcessJob struct{}
+
+func startEngineProcessJob(*exec.Cmd) *engineProcessJob { return nil }
+func (*engineProcessJob) terminate()                    {}
+func (*engineProcessJob) close()                        {}
 func isElevated() (bool, bool)                    { return true, true }
 func beforeEngineStart()                          {}
 func killStrayEngine(string)                      {}

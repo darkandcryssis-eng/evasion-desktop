@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,11 +31,11 @@ func buildTestQuery(t *testing.T, id uint16, name string) []byte {
 }
 
 func TestDNSProxyUDPAndTCPSuccessAndServFail(t *testing.T) {
-	failNext := false
+	var failNext atomic.Bool
 	srv, err := Start(context.Background(), Options{
 		Listen: "127.0.0.1:0",
 		Exchange: func(_ context.Context, query []byte) ([]byte, error) {
-			if failNext {
+			if failNext.Load() {
 				return nil, errors.New("upstream unreachable")
 			}
 			var msg dnsmessage.Message
@@ -106,7 +107,7 @@ func TestDNSProxyUDPAndTCPSuccessAndServFail(t *testing.T) {
 	}
 
 	// 3. Upstream error -> clean SERVFAIL with matching ID
-	failNext = true
+	failNext.Store(true)
 	q2 := buildTestQuery(t, 0x5678, "example.com.")
 	if _, err := uc.Write(q2); err != nil {
 		t.Fatal(err)

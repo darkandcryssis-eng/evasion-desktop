@@ -6,8 +6,9 @@ const vm = require("node:vm");
 const ts = require("typescript");
 
 // Run the production connection controller with a stubbed native bridge.
-function fixture(overrides = {}) {
+function fixture(overrides = {}, prefs = {}) {
   const calls = [], exports = {}, cleanup = [];
+  const store = { ...prefs };
   const react = {
     useCallback: f => f,
     useRef: current => ({current}),
@@ -19,10 +20,16 @@ function fixture(overrides = {}) {
     stopEngine: async () => { calls.push("stop"); },
     startEngine: async opts => { calls.push(["start", opts]); },
     stopConnection: async () => { calls.push("stop Telegram as well"); },
+    connectWithTelegram: async (_opts, tg) => { calls.push(["connect", tg]); },
+    openTelegramProxy: async () => { calls.push("openTelegram"); },
     ...overrides,
   };
   const imports = {
-    react, "./api": {api, errorText:String}, "./preferences": {},
+    react, "./api": {api, errorText:String},
+    "./preferences": {
+      readPreference: k => store[k] ?? "",
+      savePreference: (k, v) => { store[k] = v; },
+    },
     "./windowActivity": {startVisibleLoop: () => ({ stop() {} })},
   };
   const file = path.join(__dirname, "../src/useEngine.ts");
@@ -30,7 +37,7 @@ function fixture(overrides = {}) {
     fileName: file, compilerOptions: {module:ts.ModuleKind.CommonJS, target:ts.ScriptTarget.ES2020},
   });
   vm.runInNewContext(outputText, {exports, require: name => imports[name]});
-  return {engine:exports.useEngine(), calls, unmount:()=>cleanup.forEach(f=>f?.())};
+  return {engine:exports.useEngine(), calls, store, unmount:()=>cleanup.forEach(f=>f?.())};
 }
 
 test("applying service choices restarts only the main engine with the selected options", async () => {
@@ -58,5 +65,23 @@ test("rapid double apply is serialized and cannot launch a second session", asyn
   resume();
   await first;
   assert.deepEqual(calls, [["start",{servicesOff:"instagram"}],"refresh"]);
+  unmount();
+});
+
+test("failed first Telegram open does not suppress the next automatic offer", async () => {
+  let fail = true;
+  const {engine, calls, store, unmount} = fixture({
+    openTelegramProxy: async () => {
+      calls.push("openTelegram");
+      if (fail) throw new Error("telegram not running");
+    },
+  });
+  await engine.connect({servicesOff:""}, true);
+  assert.equal(store["evasion-telegram-link-offered"], undefined);
+  fail = false;
+  await engine.connect({servicesOff:""}, true);
+  assert.equal(store["evasion-telegram-link-offered"], "true");
+  await engine.connect({servicesOff:""}, true);
+  assert.deepEqual(calls.filter(c => c === "openTelegram"), ["openTelegram", "openTelegram"]);
   unmount();
 });

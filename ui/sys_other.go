@@ -16,6 +16,12 @@ var errWindowsOnly = errors.New("движок перехвата работае�
 
 func hideConsole(*exec.Cmd)                      {}
 func assignEngineJob(*exec.Cmd)                  {}
+
+type engineProcessJob struct{}
+
+func startEngineProcessJob(*exec.Cmd) *engineProcessJob { return nil }
+func (*engineProcessJob) terminate()                    {}
+func (*engineProcessJob) close()                        {}
 func isElevated() (bool, bool)                   { return false, false }
 func pidAlive(int) bool                          { return false }
 func beforeEngineStart()                         {}

@@ -319,6 +319,10 @@ func (u *updater) check(ctx context.Context) (UpdateState, error) {
 		u.activeMirror = activeBase
 		u.mu.Unlock()
 	}
+	macReady := true
+	if err == nil && runtime.GOOS == "darwin" && versionNewer(tag, u.snapshot().Current) {
+		macReady = u.macAssetAvailable(ctx, tag)
+	}
 	st := u.change(func(s *UpdateState) {
 		s.Checking = false
 		if err != nil {
@@ -326,6 +330,10 @@ func (u *updater) check(ctx context.Context) (UpdateState, error) {
 		}
 		s.Error = ""
 		s.CheckedAt = time.Now().Format(time.RFC3339)
+		if !macReady {
+			s.Available = false
+			return
+		}
 		s.Latest = strings.TrimPrefix(tag, "v")
 		s.Available = versionNewer(tag, s.Current)
 		s.URL = activeBase + "/tag/" + tag
@@ -676,13 +684,44 @@ func (a *App) resumeAfterUpdate(ctx, engineCtx context.Context, r resumeState) {
 	}
 }
 
+// macAssetURL возвращает ссылку на архив macOS для конкретного проверенного тега.
+func macAssetURL(releasesBase, latest string) string {
+	latest = strings.TrimPrefix(strings.TrimSpace(latest), "v")
+	if latest != "" {
+		return releasesBase + "/download/v" + latest + "/" + updateAssetMac
+	}
+	return releasesBase + "/latest/download/" + updateAssetMac
+}
+
+func (u *updater) macAssetAvailable(ctx context.Context, tag string) bool {
+	base := u.releases
+	if base == "" {
+		base = updateReleases
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, macAssetURL(base, tag), nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("User-Agent", "Evasion/"+appVersion)
+	resp, err := u.client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
 // InstallUpdate ставит найденную версию и перезапускает Evasion. Всё, что
 // было включено (обход, игровой фильтр), новая копия включит снова.
 func (a *App) InstallUpdate() error {
 	if runtime.GOOS == "darwin" {
 		// Приложение на macOS — пакет .app без Ed25519-подписи в релизе,
 		// поэтому всегда открываем официальную страницу GitHub Releases, а не зеркало.
-		return openPath(updateReleases + "/latest/download/" + updateAssetMac)
+		latest := ""
+		if a.updates != nil {
+			latest = a.updates.snapshot().Latest
+		}
+		return openPath(macAssetURL(updateReleases, latest))
 	}
 	engine := a.engine.snapshot()
 	games := a.games.snapshot().Phase

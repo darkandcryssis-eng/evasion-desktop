@@ -21,15 +21,20 @@ function InstallButton({ state, onInstall }: { state: UpdateState; onInstall: ()
 }
 
 // Плашка поверх любой страницы: ничего не ставится, пока пользователь не нажмёт «Обновить».
+const isMacOS = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent);
+
 export function UpdateBanner() {
   const { state, error, install } = useUpdate();
   const [hidden, setHidden] = useState("");
   if (!state?.available || (hidden === state.latest && !state.downloading)) return null;
+  const note = isMacOS
+    ? `Сейчас ${state.current}. Откроется загрузка архива для ручной установки.`
+    : `Сейчас ${state.current}. После обновления Evasion перезапустится и восстановит обход.`;
   return (
     <aside className="update-banner" role="status">
       <div className="update-banner__text">
         <strong>Доступно обновление {state.latest}</strong>
-        <small>{error || `Сейчас ${state.current}. После обновления Evasion перезапустится и восстановит обход.`}</small>
+        <small>{error || note}</small>
       </div>
       <Button kind="ghost" icon="external" onClick={() => BrowserOpenURL(state.url)}>Что нового</Button>
       {!state.downloading && <Button kind="ghost" onClick={() => setHidden(state.latest)}>Позже</Button>}
