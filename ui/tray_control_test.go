@@ -25,6 +25,33 @@ func TestTrayPanelFitsMonitorWorkArea(t *testing.T) {
 	}
 }
 
+func TestTrayDPIFitsWholeDesign(t *testing.T) {
+	for _, work := range []trayRect{{0, 0, 1920, 1040}, {-1280, 0, 0, 680}, {0, 40, 1024, 600}, {0, 0, 320, 400}} {
+		for _, requested := range []int32{96, 120, 144, 192, 288, 384} {
+			dpi := trayDPIForWorkArea(requested, work)
+			if dpi <= 0 || dpi > requested {
+				t.Fatalf("invalid fitted DPI %d for %d on %+v", dpi, requested, work)
+			}
+			px := func(n int32) int32 { return (n*dpi + 48) / 96 }
+			r := placeTrayPanel(work.Right, work.Bottom, px(trayPanelWidth), px(trayPanelHeight), px(trayShadow+trayWorkMargin), work)
+			if r.Right-r.Left != px(trayPanelWidth) || r.Bottom-r.Top != px(trayPanelHeight) {
+				t.Fatalf("DPI %d on %+v: design cropped to %+v", requested, work, r)
+			}
+			if r.Left-px(trayShadow) < work.Left || r.Top-px(trayShadow) < work.Top || r.Right+px(trayShadow) > work.Right || r.Bottom+px(trayShadow) > work.Bottom {
+				t.Fatalf("DPI %d on %+v: shadow outside work area: %+v", requested, work, r)
+			}
+			for id, box := range trayBoxes {
+				if px(int32(box.X+box.W)) > r.Right-r.Left || px(int32(box.Y+box.H)) > r.Bottom-r.Top {
+					t.Fatalf("DPI %d on %+v: control %d outside popup", requested, work, id)
+				}
+			}
+		}
+	}
+	if got := trayDPIForWorkArea(96, trayRect{0, 0, 1920, 1040}); got != 96 {
+		t.Fatalf("ordinary display unexpectedly scaled to %d DPI", got)
+	}
+}
+
 func TestTrayPreferencesValidateAndRefresh(t *testing.T) {
 	a := NewApp()
 	refreshes := 0

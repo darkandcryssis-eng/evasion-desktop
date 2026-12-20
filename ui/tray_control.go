@@ -245,6 +245,17 @@ func (a *App) trayAction(kind string) {
 
 type trayRect struct{ Left, Top, Right, Bottom int32 }
 
+const trayWorkMargin = 10
+
+// Fit the entire design, not just its window: fonts, painting and hitboxes all
+// use this DPI. Reserve the shadow and a small gap from the monitor work area.
+func trayDPIForWorkArea(dpi int32, work trayRect) int32 {
+	const surround = 2 * (trayShadow + trayWorkMargin)
+	// Two device pixels cover rounding individual dimensions in px().
+	width, height := max(1, work.Right-work.Left-2), max(1, work.Bottom-work.Top-2)
+	return max(1, min(dpi, width*96/(trayPanelWidth+surround), height*96/(trayPanelHeight+surround)))
+}
+
 func placeTrayPanel(x, y, width, height, margin int32, work trayRect) trayRect {
 	width = min(width, max(1, work.Right-work.Left-2*margin))
 	height = min(height, max(1, work.Bottom-work.Top-2*margin))
