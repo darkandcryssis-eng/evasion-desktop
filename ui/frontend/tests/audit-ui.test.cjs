@@ -59,6 +59,7 @@ function nodes(view) {
 }
 const find = (view, predicate) => nodes(view).find(predicate);
 const byType = (view, type) => find(view, n => n.type === type);
+const verdictBadge = view => byType(find(view, n => n.props.className === "card verdicts"), "Badge");
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 for (const [statuses, label, tone] of [
@@ -79,7 +80,7 @@ for (const [statuses, label, tone] of [
   byType(view, "PageHead").props.action.props.onClick();
   await tick();
   view = f.render("DiagnosticsScreen", props);
-  const badge = byType(view, "Badge");
+  const badge = verdictBadge(view);
   assert.equal(badge.props.tone, tone);
   assert.equal(badge.children.join(""), label);
   assert.equal(find(view, n => n.props.icon === "download").props.disabled, !statuses.length);
@@ -98,15 +99,15 @@ test("a failed repeat clears old diagnostics and disables stale report actions",
   byType(view, "PageHead").props.action.props.onClick();
   await tick();
   view = f.render("DiagnosticsScreen", props);
-  assert.equal(byType(view, "Badge").props.tone, "success");
+  assert.equal(verdictBadge(view).props.tone, "success");
   byType(view, "PageHead").props.action.props.onClick();
   view = f.render("DiagnosticsScreen", props);
-  assert.equal(byType(view, "Badge"), undefined);
+  assert.equal(verdictBadge(view), undefined);
   assert.equal(hint, "Проверяем связь…");
   reject(Error("check failed"));
   await tick();
   view = f.render("DiagnosticsScreen", props);
-  assert.equal(byType(view, "Badge"), undefined);
+  assert.equal(verdictBadge(view), undefined);
   assert.equal(hint, "Проверка не завершилась");
   assert.ok(byType(view, "Note").children.join("").includes("check failed"));
   for (const icon of ["download", "copy"]) assert.equal(find(view, n => n.props.icon === icon).props.disabled, true);
