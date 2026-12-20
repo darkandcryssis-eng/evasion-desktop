@@ -179,14 +179,6 @@ func (m *engineManager) crashInfo() (time.Time, StartOptions, bool) {
 	return m.crashedAt, m.opts, true
 }
 
-// noteRevived отмечает удачный автоподъём (вызывается сразу после start).
-func (m *engineManager) noteRevived() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.restarts++
-	m.guard = fmt.Sprintf("Движок автоматически перезапущен (%d).", m.restarts)
-}
-
 // giveUp снимает ожидание автоподъёма и объясняет почему.
 func (m *engineManager) giveUp(msg string) {
 	m.mu.Lock()
@@ -298,7 +290,6 @@ func (m *engineManager) start(l layout, opts StartOptions, gameFlags ...string) 
 	m.history = nil
 	m.stopAsked = false
 	m.startupTimedOut, m.driverReady, m.online = false, false, false
-	m.crashedAt = time.Time{}
 	m.done = make(chan struct{})
 	m.ready = make(chan struct{})
 
@@ -334,7 +325,7 @@ func (m *engineManager) wait(cmd *exec.Cmd, readers *sync.WaitGroup) {
 		if m.lastErr == "" {
 			m.lastErr = "движок не остановился штатно и был завершён принудительно"
 		}
-	case err == nil:
+	case err == nil && m.crashedAt.IsZero():
 		m.phase = phaseStopped
 	default:
 		m.phase = phaseFailed
@@ -342,8 +333,7 @@ func (m *engineManager) wait(cmd *exec.Cmd, readers *sync.WaitGroup) {
 		if m.lastErr == "" {
 			m.lastErr = fmt.Sprintf("движок завершился: %v", err)
 		}
-		// Упал уже после успешного старта — кандидат на автоподъём.
-		if wasRunning {
+		if wasRunning || !m.crashedAt.IsZero() {
 			m.crashedAt = time.Now()
 		}
 	}
@@ -509,6 +499,11 @@ func (m *engineManager) markEngineStarted(info interceptInfo) bool {
 		}
 	}
 	m.phase = phaseRunning
+	if !m.crashedAt.IsZero() {
+		m.crashedAt = time.Time{}
+		m.restarts++
+		m.guard = fmt.Sprintf("Движок автоматически перезапущен (%d).", m.restarts)
+	}
 	close(m.ready)
 	return true
 }
