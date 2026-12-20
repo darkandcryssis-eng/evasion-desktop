@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/fitting-1c/evasion/internal/rulesbundle"
+	"github.com/fitting-1c/evasion/rulesbundle"
 )
 
 func TestSignBundleProducesVerifiableSignature(t *testing.T) {

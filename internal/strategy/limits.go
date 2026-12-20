@@ -16,6 +16,8 @@ type Limits struct {
 	MaxNodes int
 	// MaxFakePayload — наибольшая длина фейковых байт при подмене тела.
 	MaxFakePayload int
+	// BuiltinFakePresetsOnly makes validation independent of local preset files.
+	BuiltinFakePresetsOnly bool
 	// MaxFragmentOffset — наибольшее смещение разреза при фрагментации.
 	MaxFragmentOffset int
 	// MaxFragmentDelayMs — наибольшая пауза между частями разреза, в

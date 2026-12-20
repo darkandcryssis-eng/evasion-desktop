@@ -8,9 +8,9 @@ import (
 
 	"github.com/fitting-1c/evasion/internal/config"
 	"github.com/fitting-1c/evasion/internal/ruguard"
-	"github.com/fitting-1c/evasion/internal/rulesbundle"
 	"github.com/fitting-1c/evasion/internal/strategy"
 	"github.com/fitting-1c/evasion/internal/tunnel"
+	"github.com/fitting-1c/evasion/rulesbundle"
 )
 
 func TestApplyRulesBundleWiresAllSubsystems(t *testing.T) {

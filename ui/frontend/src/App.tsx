@@ -7,7 +7,7 @@ import { api, type StartOptions } from "./api";
 import { useEngine } from "./useEngine";
 import { UpdateBanner, useUpdateAvailable } from "./Update";
 import { loadOptions, readPreference, savePreference } from "./preferences";
-import { Boundary, Button, Dialog, Icon, Tips, type IconName } from "./ui";
+import { Boundary, Button, Dialog, holdInert, Icon, Tips, type IconName } from "./ui";
 import { HomeScreen, telegramMode } from "./screens/Home";
 import { DiagnosticsScreen, GamesScreen, ServicesScreen, SettingsScreen, TelegramScreen } from "./screens/Pages";
 import { MusicScreen } from "./screens/MusicScreen";
@@ -117,8 +117,8 @@ export default function App() {
     const observer = new ResizeObserver(align);
     observer.observe(stage);
     observer.observe(hero);
-    stage.inert = true;
-    return () => { observer.disconnect(); stage.inert = false; };
+    const release = holdInert(stage);
+    return () => { observer.disconnect(); release(); };
   }, [booting, shown]);
   useEffect(() => {
     if (!booting) return;

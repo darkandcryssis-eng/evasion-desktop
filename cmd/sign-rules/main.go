@@ -13,7 +13,7 @@ import (
 	"log"
 	"os"
 
-	"github.com/fitting-1c/evasion/internal/rulesbundle"
+	"github.com/fitting-1c/evasion/rulesbundle"
 )
 
 func main() {

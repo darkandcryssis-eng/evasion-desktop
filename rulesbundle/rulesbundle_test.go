@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fitting-1c/evasion/internal/strategy"
 )
 
 const binaryReleasePublicKey = "95b21520bbe32c7b006d06e5fafc2c35f64803185d6f1a1a4494a09f25b14d6f"
@@ -145,6 +147,35 @@ func TestParseAndValidateRejectsScriptsAndMalformedData(t *testing.T) {
 	}
 }
 
+func TestParseAndValidateRejectsLocalPresets(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "fake-payloads.json")
+	t.Cleanup(func() { _, _, _ = strategy.LoadFakePresetFile(filepath.Join(dir, "absent.json")) })
+	if err := os.WriteFile(path, []byte(`{"payloads":[{"name":"user_test","hex":"0102"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n, skipped, err := strategy.LoadFakePresetFile(path); err != nil || n != 1 {
+		t.Fatalf("load local preset: n = %d, skipped = %v, err = %v", n, skipped, err)
+	}
+	for _, action := range []string{
+		`{"kind":"tcp_overlap","params":{"preset":"user_test","offset":1}}`,
+		`{"kind":"tamper","params":{"field":"payload","mode":"replace","preset":"user_test"},"left":{"kind":"send"}}`,
+	} {
+		wire := json.RawMessage(`{"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":` + action + `}]}`)
+		if _, err := strategy.Unmarshal(wire, strategy.DefaultLimits()); err != nil {
+			t.Fatalf("standalone strategy should resolve a local preset: %v", err)
+		}
+		b, err := DefaultBootstrap()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.StarterStrategies = []StarterStrategy{{Name: "local", Strategy: wire}}
+		if err := b.validate(); err == nil || !strings.Contains(err.Error(), "user_test") {
+			t.Errorf("bundle validation should reject the local preset: %v", err)
+		}
+	}
+}
+
 func TestStoreLifecycleTTLOfflineLKGAndRollback(t *testing.T) {
 	priv, pubHex := testKeyPair(3)
 	dir := t.TempDir()
@@ -233,6 +264,39 @@ func TestStoreLifecycleTTLOfflineLKGAndRollback(t *testing.T) {
 	bEmb, stEmb, err := reloaded.Rollback()
 	if err != nil || stEmb.Source != SourceEmbedded || bEmb.Version != 1 {
 		t.Fatalf("rollback to embedded: v=%v st=%+v err=%v", bEmb, stEmb, err)
+	}
+}
+
+func TestStoreRefreshPreservesBackupAfterInvalidActiveFallback(t *testing.T) {
+	priv, pubHex := testKeyPair(6)
+	dir := t.TempDir()
+	now := time.Now().UTC()
+	store := NewStore(dir, pubHex)
+	for _, version := range []int{2, 3} {
+		raw := makeTestBundleJSON(t, version, now, 3600, "www.apple.com")
+		if _, _, err := store.ApplySigned(raw, ed25519.Sign(priv, Message(raw))); err != nil {
+			t.Fatalf("ApplySigned v%d: %v", version, err)
+		}
+	}
+	// A previously accepted signed v3 can fail the stricter starter-strategy validator.
+	invalid := []byte(`{"schema_version":1,"version":3,"issued_at":"` + now.Format(time.RFC3339) + `","ttl_seconds":3600,"starter_strategies":[{"name":"bad","strategy":{"rules":[{"direction":"outbound","trigger":{"match":"always"},"action":{"kind":"duplicate"}}]}}]}`)
+	if err := os.WriteFile(filepath.Join(dir, activeBundleFile), invalid, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, activeSigFile), ed25519.Sign(priv, Message(invalid)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded := NewStore(dir, pubHex)
+	if _, st, err := reloaded.LoadActive(); err != nil || st.Version != 2 || st.ActivePath != filepath.Join(dir, prevBundleFile) {
+		t.Fatalf("LoadActive: status = %+v, err = %v; want cached backup v2", st, err)
+	}
+	raw := makeTestBundleJSON(t, 4, now, 3600, "www.cloudflare.com")
+	if _, changed, err := reloaded.ApplySigned(raw, ed25519.Sign(priv, Message(raw))); err != nil || !changed {
+		t.Fatalf("ApplySigned v4: changed = %v, err = %v", changed, err)
+	}
+	if _, st, err := reloaded.Rollback(); err != nil || st.Version != 2 || st.RejectedVersion != 4 {
+		t.Fatalf("Rollback: status = %+v, err = %v; want cached v2 with v4 rejected", st, err)
 	}
 }
 

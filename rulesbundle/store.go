@@ -81,7 +81,7 @@ func (s *Store) LoadActive() (*Bundle, Status, error) {
 	s.loadStateLocked()
 
 	if s.dir != "" {
-		if b, raw, err := s.loadSignedPairLocked(activeBundleFile, activeSigFile); err == nil {
+		if b, raw, _, err := s.loadSignedPairLocked(activeBundleFile, activeSigFile); err == nil {
 			s.active = b
 			s.activeRaw = raw
 			s.activeSource = SourceCached
@@ -91,7 +91,7 @@ func (s *Store) LoadActive() (*Bundle, Status, error) {
 			s.lastError = err.Error()
 		}
 
-		if b, raw, err := s.loadSignedPairLocked(prevBundleFile, prevSigFile); err == nil {
+		if b, raw, _, err := s.loadSignedPairLocked(prevBundleFile, prevSigFile); err == nil {
 			s.active = b
 			s.activeRaw = raw
 			s.activeSource = SourceCached
@@ -217,23 +217,19 @@ func (s *Store) ApplySigned(raw, sig []byte) (*Bundle, bool, error) {
 			s.lastError = err.Error()
 			return nil, false, err
 		}
-		// Preserve current verified active disk bundle as previous for rollback.
+		// Preserve the current disk bundle only if it passes the same checks as a rollback target.
 		// Fail before modifying active files if the rollback backup cannot be persisted.
 		var prevCurRaw []byte
-		if curRaw, err1 := os.ReadFile(filepath.Join(s.dir, activeBundleFile)); err1 == nil {
-			if curSig, err2 := os.ReadFile(filepath.Join(s.dir, activeSigFile)); err2 == nil {
-				if Verify(curRaw, curSig, s.publicKey) == nil {
-					if err := writeAtomic(filepath.Join(s.dir, prevBundleFile), curRaw); err != nil {
-						s.lastError = err.Error()
-						return nil, false, err
-					}
-					if err := writeAtomic(filepath.Join(s.dir, prevSigFile), curSig); err != nil {
-						s.lastError = err.Error()
-						return nil, false, err
-					}
-					prevCurRaw = curRaw
-				}
+		if _, curRaw, curSig, err := s.loadSignedPairLocked(activeBundleFile, activeSigFile); err == nil {
+			if err := writeAtomic(filepath.Join(s.dir, prevBundleFile), curRaw); err != nil {
+				s.lastError = err.Error()
+				return nil, false, err
 			}
+			if err := writeAtomic(filepath.Join(s.dir, prevSigFile), curSig); err != nil {
+				s.lastError = err.Error()
+				return nil, false, err
+			}
+			prevCurRaw = curRaw
 		}
 		if err := writeAtomic(filepath.Join(s.dir, activeBundleFile), raw); err != nil {
 			s.lastError = err.Error()
@@ -274,8 +270,7 @@ func (s *Store) Rollback() (*Bundle, Status, error) {
 	}
 
 	if s.dir != "" {
-		if prevB, prevRaw, err := s.loadSignedPairLocked(prevBundleFile, prevSigFile); err == nil {
-			prevSig, _ := os.ReadFile(filepath.Join(s.dir, prevSigFile))
+		if prevB, prevRaw, prevSig, err := s.loadSignedPairLocked(prevBundleFile, prevSigFile); err == nil {
 			if err := writeAtomic(filepath.Join(s.dir, activeBundleFile), prevRaw); err != nil {
 				return nil, s.statusLocked(), err
 			}
@@ -314,23 +309,23 @@ func (s *Store) Rollback() (*Bundle, Status, error) {
 	return b, s.statusLocked(), nil
 }
 
-func (s *Store) loadSignedPairLocked(bundleName, sigName string) (*Bundle, []byte, error) {
+func (s *Store) loadSignedPairLocked(bundleName, sigName string) (*Bundle, []byte, []byte, error) {
 	raw, err := os.ReadFile(filepath.Join(s.dir, bundleName))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	sig, err := os.ReadFile(filepath.Join(s.dir, sigName))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if err := Verify(raw, sig, s.publicKey); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	b, err := ParseAndValidate(raw)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return b, raw, nil
+	return b, raw, sig, nil
 }
 
 func (s *Store) loadStateLocked() {

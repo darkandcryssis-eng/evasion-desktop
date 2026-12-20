@@ -18,9 +18,9 @@ import (
 	"github.com/fitting-1c/evasion/internal/intercept"
 	"github.com/fitting-1c/evasion/internal/packetexec"
 	"github.com/fitting-1c/evasion/internal/proxy"
-	"github.com/fitting-1c/evasion/internal/rulesbundle"
 	"github.com/fitting-1c/evasion/internal/strategy"
 	"github.com/fitting-1c/evasion/internal/windivert"
+	"github.com/fitting-1c/evasion/rulesbundle"
 )
 
 // blockcheck перебирает портфель стратегий по одной цели и измеряет, какая

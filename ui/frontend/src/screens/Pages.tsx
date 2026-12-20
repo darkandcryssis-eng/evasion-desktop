@@ -333,9 +333,11 @@ export function ServicesScreen({ state, onOpen, compact = false, journal, tuning
 
 /* Свои IP и подсети: обход по адресу назначения. */
 function CustomIPEditor({ running, initial, onClose }: { running: boolean; initial: CustomIPs | null; onClose: (saved?: CustomIPs) => void }) {
+  const field = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState(initial?.text ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  useEffect(() => { if (error && !busy) field.current?.focus(); }, [error, busy]);
   const save = async () => {
     setBusy(true);
     try {
@@ -350,7 +352,7 @@ function CustomIPEditor({ running, initial, onClose }: { running: boolean; initi
     <Glass className="card ipeditor">
       <header className="card-head"><span className="kicker">Свои IP-адреса</span>{initial?.count ? <Badge tone="accent">Записей: {initial.count}</Badge> : null}</header>
       <p className="ipeditor__hint">По одному адресу или подсети в строке. Можно добавить IPv4 и IPv6. Комментарии начинаются с #.</p>
-      <textarea className="field field--area mono" aria-label="Свои IP-адреса и подсети" spellCheck={false} rows={9} value={text} disabled={busy} autoFocus
+      <textarea ref={field} className="field field--area mono" aria-label="Свои IP-адреса и подсети" spellCheck={false} rows={9} value={text} disabled={busy} data-autofocus
         placeholder={"# комментарий\n203.0.113.7\n203.0.113.0/24\n2001:db8::/48"} onChange={(e) => { setText(e.target.value); setError(""); }} />
       {error ? <Note tone="warn" icon="alert">{error}</Note> : <small>{running ? "Изменения вступят в силу после переподключения." : "Изменения вступят в силу при запуске обхода."}</small>}
       <div className="dialog-foot">
@@ -436,7 +438,7 @@ export function GamesScreen({ onNavigate, onHint }: { onHint?: (text:string)=>vo
         <Dialog open={!!procs} onClose={() => setProcs(null)} title="Добавить игру" icon="game">
           <div className="card__foot"><Button icon="plus" disabled={!view || busy || settings.executables.length >= 16} onClick={() => { setProcs(null); void add(); }}>Указать файл</Button><small>Без браузеров, магазинов и системных программ</small></div>
           {procs && <div className="procs">
-          <div className="procs__bar"><input className="procs__search" type="search" autoFocus placeholder="Поиск по имени, например albion" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Поиск запущенной программы" /><Button kind="ghost" onClick={() => void loadProcs()}>Обновить</Button></div>
+          <div className="procs__bar"><input className="procs__search" type="search" data-autofocus placeholder="Поиск по имени, например albion" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Поиск запущенной программы" /><Button kind="ghost" onClick={() => void loadProcs()}>Обновить</Button></div>
           <div className="procs__list">
             {found.map((p) => <button type="button" key={p.path} className="procs__item" disabled={busy || settings.executables.length >= 16} onClick={() => { setProcs(null); void pick(p.path); }}><strong>{p.name}</strong><span className="path">{p.path}</span></button>)}
             {found.length === 0 && <small className="procs__empty">{procs.length === 0 ? "Запущенных программ не найдено. Запустите игру и нажмите «Обновить»." : "Ничего не найдено. Запустите игру и нажмите «Обновить»."}</small>}
@@ -600,21 +602,40 @@ export function DiagnosticsScreen({ state, onHint }: { state: AppState | null; o
   const [busy, setBusy] = useState<"" | "check" | "save" | "copy" | "send">("");
   const [notice, setNotice] = useState("");
   const [canSend, setCanSend] = useState(false);
+  const [attempt, setAttempt] = useState<"idle" | "running" | "complete" | "error">("idle");
+  const hasResults = !!verdicts?.length;
+  const failed = verdicts?.filter((v) => v.status === "fail").length ?? 0;
+  const checked = verdicts?.filter((v) => v.status === "ok" || v.status === "fail").length ?? 0;
+  const incomplete = !checked || !!verdicts?.some((v) => !["ok", "fail", "off"].includes(v.status));
+  const summary: [Tone, string] = failed ? ["warning", `Сбоев: ${failed}`]
+    : !checked ? ["neutral", verdicts?.length ? "Нет проверенных сервисов" : "Нет результатов"]
+    : incomplete ? ["neutral", "Проверка неполная"] : ["success", "Сбоев нет"];
   useEffect(() => {
-    onHint?.(busy==="check" ? "Проверяем связь…" : verdicts ? "Проверка завершена" : "");
+    onHint?.(attempt === "running" ? "Проверяем связь…" : attempt === "error" ? "Проверка не завершилась"
+      : attempt === "complete" ? incomplete ? "Проверка неполная" : "Проверка завершена" : "");
     return () => onHint?.("");
-  }, [busy,verdicts,onHint]);
+  }, [attempt,incomplete,onHint]);
   const load = async () => { try { setItems(await api.getDiagnostics()); } catch (e) { setNotice(String(e)); } };
   useEffect(() => { void load(); void api.getErrorReports().then((r) => setCanSend(r.available)).catch(() => {}); }, []);
-  const run = async (kind: "check" | "save" | "copy" | "send", fn: () => Promise<void>) => { setBusy(kind); setNotice(""); try { await fn(); } catch (e) { setNotice(String(e)); } finally { setBusy(""); } };
-  const failed = verdicts?.filter((v) => v.status === "fail").length ?? 0;
+  const run = async (kind: "check" | "save" | "copy" | "send", fn: () => Promise<void>) => {
+    setBusy(kind);
+    setNotice("");
+    if (kind === "check") { setVerdicts(null); setAttempt("running"); }
+    try {
+      await fn();
+      if (kind === "check") setAttempt("complete");
+    } catch (e) {
+      if (kind === "check") { setVerdicts(null); setAttempt("error"); }
+      setNotice(String(e));
+    } finally { setBusy(""); }
+  };
   return (
     <div className="page-body">
       <PageHead title="Проверка связи"
         action={<Button kind="solid" icon="pulse" disabled={busy !== ""} onClick={() => void run("check", async () => { setVerdicts(await api.runProblemCheck()); await load(); })}>{busy === "check" ? "Проверяем…" : "Начать проверку"}</Button>} />
       <Glass className="card verdicts" aria-busy={busy === "check"}>
-        <header className="card-head"><span className="kicker">Состояние сервисов</span>{!verdicts && <small>{busy==="check" ? "Проверяем связь…" : "За текущую сессию"}</small>}{verdicts && <Badge tone={failed ? "warning" : "success"}>{failed ? `Сбоев: ${failed}` : "Сбоев нет"}</Badge>}</header>
-        {!verdicts && <ServicesScreen state={state} onOpen={()=>{}} summary />}
+        <header className="card-head"><span className="kicker">Состояние сервисов</span>{!verdicts && <small>{attempt === "running" ? "Проверяем связь…" : attempt === "error" ? "Проверка не завершилась" : "За текущую сессию"}</small>}{verdicts && <Badge tone={summary[0]}>{summary[1]}</Badge>}</header>
+        {attempt === "idle" && <ServicesScreen state={state} onOpen={()=>{}} summary />}
         {verdicts?.map((v, i) => {
           const [tone, label] = verdictBadge[v.status] ?? verdictBadge.unknown;
           return <div className="verdict" key={v.id} style={{ animationDelay: `${i * 50}ms` }}><strong>{v.name}</strong><span>{v.text}</span><Badge tone={busy === "check" ? "accent" : tone} pulse={busy === "check"}>{busy === "check" ? "Проверяем" : label}</Badge></div>;
@@ -623,11 +644,11 @@ export function DiagnosticsScreen({ state, onHint }: { state: AppState | null; o
       <Glass className="card report-card">
         <header className="card-head"><span className="kicker">Отчёт</span>
         <div className="inline">
-          <Button icon="download" disabled={!verdicts || busy !== ""} onClick={() => void run("save", async () => { const path = await api.saveProblemReport(); if (path) setNotice(`Отчёт сохранён: ${fileName(path)}`); })}>{busy === "save" ? "Сохраняем…" : "Сохранить отчёт"}</Button>
-          <Button icon="copy" disabled={!verdicts || busy !== ""} onClick={() => void run("copy", async () => { await api.copyProblemReport(); setNotice("Отчёт скопирован в буфер обмена"); })}>Скопировать</Button>
-          {verdicts && canSend && <Button kind="ghost" icon="up" data-tip="Отправить разработчику отчёт с журналом и результатами проверок" disabled={busy !== ""} onClick={() => void run("send", async () => { await api.sendErrorReport(); setNotice("Отчёт отправлен"); })}>Отправить</Button>}
+          <Button icon="download" disabled={!hasResults || busy !== ""} onClick={() => void run("save", async () => { const path = await api.saveProblemReport(); if (path) setNotice(`Отчёт сохранён: ${fileName(path)}`); })}>{busy === "save" ? "Сохраняем…" : "Сохранить отчёт"}</Button>
+          <Button icon="copy" disabled={!hasResults || busy !== ""} onClick={() => void run("copy", async () => { await api.copyProblemReport(); setNotice("Отчёт скопирован в буфер обмена"); })}>Скопировать</Button>
+          {hasResults && canSend && <Button kind="ghost" icon="up" data-tip="Отправить разработчику отчёт с журналом и результатами проверок" disabled={busy !== ""} onClick={() => void run("send", async () => { await api.sendErrorReport(); setNotice("Отчёт отправлен"); })}>Отправить</Button>}
         </div></header>
-        <p>{!verdicts && "Сначала запустите проверку. "}В отчёте есть адреса серверов. Проверьте его перед отправкой.</p>
+        <p>{!hasResults && "Сначала запустите проверку. "}В отчёте есть адреса серверов. Проверьте его перед отправкой.</p>
       </Glass>
       {notice && <Note icon="info">{notice}</Note>}
       <div className="tool-list">

@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fitting-1c/evasion-ui/internal/rulesbundle"
 	"github.com/fitting-1c/evasion-ui/internal/tgproxy"
+	"github.com/fitting-1c/evasion/rulesbundle"
 )
 
 // rulesMirrors — список зеркал для подписанного rules-bundle.json; можно
@@ -86,9 +86,7 @@ func applyBundleToUI(b *rulesbundle.Bundle) {
 		return
 	}
 	applyRuGuardRules(b.RuGuard.Zones, b.RuGuard.Services)
-	if len(b.SNICandidates.TelegramFronting) > 0 {
-		tgproxy.SetFrontingSNIs(b.SNICandidates.TelegramFronting)
-	}
+	tgproxy.SetFrontingSNIs(b.SNICandidates.TelegramFronting)
 }
 
 func (m *rulesManager) loadInitial() {
@@ -149,67 +147,56 @@ func (m *rulesManager) Refresh(ctx context.Context) (RulesState, error) {
 
 	raw, sig, mirror, err := m.fetcher.Fetch(fetchCtx)
 	checkedAt := time.Now().UTC().Format(time.RFC3339)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
 	if err != nil {
-		m.mu.Lock()
 		m.state.CheckedAt = checkedAt
 		m.state.LastError = err.Error()
 		if m.active != nil {
 			m.state.Stale = m.active.IsExpired(time.Now().UTC())
 		}
-		st := m.state
-		m.mu.Unlock()
-		return st, err
+		return m.state, err
 	}
 
 	b, _, err := m.store.ApplySigned(raw, sig)
 	if err != nil {
-		m.mu.Lock()
 		m.state.CheckedAt = checkedAt
 		m.state.LastMirror = mirror
 		m.state.LastError = err.Error()
-		st := m.state
-		m.mu.Unlock()
-		return st, err
+		return m.state, err
 	}
-	status := m.store.Status()
 
-	m.mu.Lock()
 	m.active = b
-	m.state = rulesStateFromStatus(status, mirror, "")
+	m.state = rulesStateFromStatus(m.store.Status(), mirror, "")
 	m.state.CheckedAt = checkedAt
-	apply := m.onApply
-	st := m.state
-	m.mu.Unlock()
 
-	if apply != nil {
-		apply(b)
+	if m.onApply != nil {
+		m.onApply(b)
 	}
-	return st, nil
+	return m.state, nil
 }
 
 // Rollback reverts to the previous verified bundle (or embedded bootstrap) and
 // marks the rolled-back version as rejected so it is not re-applied.
 func (m *rulesManager) Rollback() (RulesState, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
 	b, status, err := m.store.Rollback()
 	if err != nil {
-		m.mu.Lock()
 		m.state.LastError = err.Error()
-		st := m.state
-		m.mu.Unlock()
-		return st, err
+		return m.state, err
 	}
 
-	m.mu.Lock()
 	m.active = b
 	m.state = rulesStateFromStatus(status, m.state.LastMirror, "")
-	apply := m.onApply
-	st := m.state
-	m.mu.Unlock()
 
-	if apply != nil {
-		apply(b)
+	if m.onApply != nil {
+		m.onApply(b)
 	}
-	return st, nil
+	return m.state, nil
 }
 
 func (a *App) startRulesUpdater(ctx context.Context) {
