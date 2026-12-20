@@ -30,16 +30,15 @@ func buildTestQuery(t *testing.T, id uint16, name string) []byte {
 }
 
 func TestDNSProxyUDPAndTCPSuccessAndServFail(t *testing.T) {
-	failNext := false
 	srv, err := Start(context.Background(), Options{
 		Listen: "127.0.0.1:0",
 		Exchange: func(_ context.Context, query []byte) ([]byte, error) {
-			if failNext {
-				return nil, errors.New("upstream unreachable")
-			}
 			var msg dnsmessage.Message
 			if err := msg.Unpack(query); err != nil {
 				return nil, err
+			}
+			if msg.ID == 0x5678 {
+				return nil, errors.New("upstream unreachable")
 			}
 			msg.Response = true
 			msg.RCode = dnsmessage.RCodeSuccess
@@ -106,7 +105,6 @@ func TestDNSProxyUDPAndTCPSuccessAndServFail(t *testing.T) {
 	}
 
 	// 3. Upstream error -> clean SERVFAIL with matching ID
-	failNext = true
 	q2 := buildTestQuery(t, 0x5678, "example.com.")
 	if _, err := uc.Write(q2); err != nil {
 		t.Fatal(err)
