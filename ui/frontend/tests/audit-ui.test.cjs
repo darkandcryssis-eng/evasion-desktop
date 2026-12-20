@@ -32,7 +32,7 @@ function fixture(file, deps = {}, globals = {}) {
   react.useLayoutEffect = react.useEffect;
   const exports = {};
   const source = readFileSync(path.join(__dirname, "../src", file), "utf8");
-  const code = ts.transpileModule(source + (file.includes("Pages") ? "\nexport { CustomIPEditor };" : ""), {
+  const code = ts.transpileModule(source + (file.includes("Pages") ? "\nexport { CustomIPEditor };" : file === "ui.tsx" ? "\nexport { FeedAction };" : ""), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2020 },
   }).outputText;
   const ui = new Proxy({}, { get: (_, key) => key });
@@ -62,6 +62,88 @@ const find = (view, predicate) => nodes(view).find(predicate);
 const byType = (view, type) => find(view, n => n.type === type);
 const verdictBadge = view => byType(find(view, n => n.props.className === "card verdicts"), "Badge");
 const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test("closing content immediately becomes inert, returns focus and preserves other inert owners", () => {
+  const child = {}, trigger = {};
+  const document = { activeElement: child };
+  const panel = { inert: false, contains: node => node === child };
+  const returnFocusTo = { current: { focus: () => { document.activeElement = trigger; } } };
+  const f = fixture("ui.tsx", {}, { document });
+  const mount = view => { view.props.ref.current = panel; };
+  f.render("Collapse", { open: true, returnFocusTo }, mount);
+  const closing = f.render("Collapse", { open: false, returnFocusTo }, mount);
+  assert.equal(closing.props["aria-hidden"], true);
+  assert.equal(panel.inert, true, "inert is acquired before an animation timer could run");
+  assert.equal(document.activeElement, trigger);
+  const releaseOther = f.exports.holdInert(panel);
+  f.render("Collapse", { open: true, returnFocusTo }, mount);
+  assert.equal(panel.inert, true, "reopening must not release another modal's isolation");
+  releaseOther();
+  assert.equal(panel.inert, false);
+  f.cleanup();
+});
+
+test("theme radios have one Tab stop and support wrapping arrows, Home and End", async () => {
+  const f = fixture("screens/Pages.tsx", {
+    "../hooks": { usePoll: () => ({ value: null }) },
+    "../api": { api: { getAutoStart: async () => false, getErrorReports: async () => null, getDiscordPresence: async () => null } },
+  });
+  let selected = "black", focused, source;
+  const buttons = ["light", "black"].map(id => ({ focus: () => { focused = id; } }));
+  const parentElement = { querySelectorAll: () => buttons };
+  const props = () => ({ motion: true, startup: true, theme: selected, onTheme: (id, element) => { selected = id; source = element; } });
+  const radios = () => nodes(f.render("SettingsScreen", props())).filter(n => n.props.role === "radio");
+  assert.deepEqual(radios().map(r => r.props.tabIndex), [-1, 0]);
+  for (const [key, expected] of [["ArrowLeft", "light"], ["ArrowLeft", "black"], ["ArrowRight", "light"], ["ArrowUp", "black"], ["ArrowDown", "light"], ["End", "black"], ["Home", "light"]]) {
+    const current = radios().find(r => r.props["aria-checked"]);
+    let prevented = false;
+    current.props.onKeyDown({ key, currentTarget: { parentElement }, preventDefault: () => { prevented = true; } });
+    assert.equal(prevented, true);
+    assert.equal(selected, expected);
+    assert.equal(focused, expected);
+    assert.equal(source, buttons[expected === "light" ? 0 : 1]);
+    assert.equal(radios().filter(r => r.props.tabIndex === 0).length, 1);
+  }
+  let prevented = false;
+  radios()[0].props.onKeyDown({ key: "Tab", preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, false, "Tab must leave the radiogroup normally");
+  await tick();
+  f.cleanup();
+});
+
+for (const kind of ["copy", "file"]) test(`journal ${kind} error is announced until retry, not cleared by a success timer`, async () => {
+  const timers = new Map();
+  let timerId = 0, attempts = 0, finish;
+  const window = {
+    setTimeout: fn => { timers.set(++timerId, fn); return timerId; },
+    clearTimeout: id => timers.delete(id),
+  };
+  const props = { kind, tip: "Journal action", run: () => ++attempts === 1
+    ? Promise.reject(Error("operation denied")) : new Promise(resolve => { finish = resolve; }) };
+  const f = fixture("ui.tsx", {}, { window });
+  const render = () => f.render("FeedAction", props);
+  byType(render(), "button").props.onClick();
+  await tick();
+  let view = render();
+  const error = find(view, n => n.props.role === "alert");
+  assert.ok(error.children.join("").includes("operation denied"));
+  assert.equal(byType(view, "button").props["aria-describedby"], error.props.id);
+  assert.equal(timers.size, 0, "no auto-dismiss is scheduled for errors");
+  assert.ok(find(render(), n => n.props.role === "alert"), "ordinary rerenders do not erase the failure");
+  byType(view, "button").props.onClick();
+  view = render();
+  assert.equal(find(view, n => n.props.role === "alert"), undefined);
+  assert.equal(byType(view, "button").props["aria-busy"], true);
+  byType(view, "button").props.onClick();
+  assert.equal(attempts, 2, "busy action cannot start another request");
+  finish("Saved");
+  await tick();
+  assert.match(byType(render(), "button").props.className, /feed-act--done/);
+  assert.equal(timers.size, 1);
+  for (const fn of timers.values()) fn();
+  assert.match(byType(render(), "button").props.className, /feed-act--idle/);
+  f.cleanup();
+});
 
 for (const [statuses, label, tone] of [
   [["unknown", "unknown"], "Нет проверенных сервисов", "neutral"],
@@ -166,12 +248,13 @@ test("dialog isolates ancestors, recovers escaped/disabled focus and restores th
     addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name),
   } });
   const releaseStartup = f.exports.holdInert(startupStage);
-  f.render("Dialog", { open: true, onClose: () => { closed = true; }, title: "Editor", icon: "plus" }, view => {
+  const dialog = f.render("Dialog", { open: true, onClose: () => { closed = true; }, title: "Editor", text: "What the action does", icon: "plus" }, view => {
     byType(view, "section").props.ref.current = panel;
     // React mounts native autoFocus children before the Dialog's effect.
     // The dialog must own initial focus or it snapshots the detached field.
     if (field.props.autoFocus) last.focus();
   });
+  assert.equal(byType(dialog, "section").props["aria-describedby"], byType(dialog, "p").props.id);
   assert.equal(document.activeElement, last);
   assert.equal(navigation.inert, true);
   assert.equal(content.inert, true);
