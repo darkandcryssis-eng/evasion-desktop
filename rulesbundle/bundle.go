@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/fitting-1c/evasion/internal/strategy"
 )
 
 //go:embed bootstrap/rules-bundle.json
@@ -251,6 +253,8 @@ func (b *Bundle) validate() error {
 	}
 
 	seenStrat := make(map[string]struct{}, len(b.StarterStrategies))
+	limits := strategy.DefaultLimits()
+	limits.BuiltinFakePresetsOnly = true
 	for i, s := range b.StarterStrategies {
 		if !validIdentifier(s.Name) {
 			return fmt.Errorf("rulesbundle: starter_strategies[%d]: invalid name %q", i, s.Name)
@@ -259,7 +263,10 @@ func (b *Bundle) validate() error {
 			return fmt.Errorf("rulesbundle: starter_strategies[%d]: duplicate name %q", i, s.Name)
 		}
 		seenStrat[s.Name] = struct{}{}
-		if err := validateStarterStrategyJSON(s.Strategy); err != nil {
+		if len(bytes.TrimSpace(s.Strategy)) == 0 {
+			return fmt.Errorf("rulesbundle: starter_strategies[%d] (%s): empty strategy", i, s.Name)
+		}
+		if _, err := strategy.Unmarshal(s.Strategy, limits); err != nil {
 			return fmt.Errorf("rulesbundle: starter_strategies[%d] (%s): %w", i, s.Name, err)
 		}
 	}
@@ -331,91 +338,4 @@ func validRuZone(s string) bool {
 		}
 	}
 	return true
-}
-
-type starterStrategyEnvelope struct {
-	Rules []starterRuleEnvelope `json:"rules"`
-}
-
-type starterRuleEnvelope struct {
-	Direction string                `json:"direction"`
-	Trigger   starterTrigger        `json:"trigger"`
-	Action    starterActionEnvelope `json:"action"`
-}
-
-type starterTrigger struct {
-	Match string `json:"match"`
-	N     int    `json:"n,omitempty"`
-	Field string `json:"field,omitempty"`
-	Op    string `json:"op,omitempty"`
-	Value any    `json:"value,omitempty"`
-}
-
-type starterActionEnvelope struct {
-	Kind   string                 `json:"kind"`
-	Params map[string]any         `json:"params,omitempty"`
-	Left   *starterActionEnvelope `json:"left,omitempty"`
-	Right  *starterActionEnvelope `json:"right,omitempty"`
-}
-
-var allowedTriggerMatches = map[string]bool{
-	"always":       true,
-	"client_hello": true,
-	"nth_packet":   true,
-	"field":        true,
-}
-
-var allowedActionKinds = map[string]bool{
-	"send":        true,
-	"drop":        true,
-	"duplicate":   true,
-	"tamper":      true,
-	"fragment":    true,
-	"tcp_overlap": true,
-	"md5sig":      true,
-	"ipv6_ext":    true,
-}
-
-func validateStarterAction(a *starterActionEnvelope, depth int) error {
-	if a == nil {
-		return nil
-	}
-	if depth > 16 {
-		return errors.New("action tree too deep")
-	}
-	if !allowedActionKinds[a.Kind] {
-		return fmt.Errorf("unknown action kind %q", a.Kind)
-	}
-	if err := validateStarterAction(a.Left, depth+1); err != nil {
-		return err
-	}
-	return validateStarterAction(a.Right, depth+1)
-}
-
-func validateStarterStrategyJSON(raw json.RawMessage) error {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return errors.New("empty strategy")
-	}
-	var env starterStrategyEnvelope
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&env); err != nil {
-		return fmt.Errorf("invalid strategy JSON: %w", err)
-	}
-	if len(env.Rules) == 0 {
-		return errors.New("strategy has no rules")
-	}
-	for i, r := range env.Rules {
-		if r.Direction != "outbound" && r.Direction != "inbound" {
-			return fmt.Errorf("rule[%d]: invalid direction %q", i, r.Direction)
-		}
-		if !allowedTriggerMatches[r.Trigger.Match] {
-			return fmt.Errorf("rule[%d]: unknown trigger match %q", i, r.Trigger.Match)
-		}
-		if err := validateStarterAction(&r.Action, 0); err != nil {
-			return fmt.Errorf("rule[%d]: %w", i, err)
-		}
-	}
-	return nil
 }

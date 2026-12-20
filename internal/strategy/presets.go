@@ -132,11 +132,18 @@ func HasFakePreset(name string) bool {
 }
 
 func FakePresetMaxSize(name string) (int, bool) {
+	return fakePresetMaxSize(name, false)
+}
+
+func fakePresetMaxSize(name string, builtinOnly bool) (int, bool) {
 	if p, ok := fakePresets[name]; ok {
 		if p.cover > 0 {
 			return p.cover, true
 		}
 		return MaxTCPFakePayload, true
+	}
+	if builtinOnly {
+		return 0, false
 	}
 	b, ok := lookupExtraFake(name)
 	return len(b), ok

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fitting-1c/evasion/internal/strategy"
 )
 
 const binaryReleasePublicKey = "95b21520bbe32c7b006d06e5fafc2c35f64803185d6f1a1a4494a09f25b14d6f"
@@ -142,6 +144,35 @@ func TestParseAndValidateRejectsScriptsAndMalformedData(t *testing.T) {
 	validOverlap := `{"schema_version":1,"version":2,"issued_at":"` + base + `","ttl_seconds":3600,"starter_strategies":[{"name":"cover-overlap","strategy":{"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":{"kind":"tcp_overlap","params":{"preset":"tls_cover_568_vk","offset":1}}}]}}]}`
 	if _, err := ParseAndValidate([]byte(validOverlap)); err != nil {
 		t.Fatalf("valid tcp_overlap strategy rejected: %v", err)
+	}
+}
+
+func TestParseAndValidateRejectsLocalPresets(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "fake-payloads.json")
+	t.Cleanup(func() { _, _, _ = strategy.LoadFakePresetFile(filepath.Join(dir, "absent.json")) })
+	if err := os.WriteFile(path, []byte(`{"payloads":[{"name":"user_test","hex":"0102"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n, skipped, err := strategy.LoadFakePresetFile(path); err != nil || n != 1 {
+		t.Fatalf("load local preset: n = %d, skipped = %v, err = %v", n, skipped, err)
+	}
+	for _, action := range []string{
+		`{"kind":"tcp_overlap","params":{"preset":"user_test","offset":1}}`,
+		`{"kind":"tamper","params":{"field":"payload","mode":"replace","preset":"user_test"},"left":{"kind":"send"}}`,
+	} {
+		wire := json.RawMessage(`{"rules":[{"direction":"outbound","trigger":{"match":"client_hello"},"action":` + action + `}]}`)
+		if _, err := strategy.Unmarshal(wire, strategy.DefaultLimits()); err != nil {
+			t.Fatalf("standalone strategy should resolve a local preset: %v", err)
+		}
+		b, err := DefaultBootstrap()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.StarterStrategies = []StarterStrategy{{Name: "local", Strategy: wire}}
+		if err := b.validate(); err == nil || !strings.Contains(err.Error(), "user_test") {
+			t.Errorf("bundle validation should reject the local preset: %v", err)
+		}
 	}
 }
 
