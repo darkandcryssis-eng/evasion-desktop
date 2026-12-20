@@ -51,8 +51,8 @@ const (
 	maxUpdateSize         = 256 << 20
 	updatedFromFlag       = "--updated-from="
 	resumeFlag            = "--resume="
-	// Старая копия останавливает игровой фильтр и движок, до stopTimeout каждый.
-	oldCopyExitWait = 2*stopTimeout + 15*time.Second
+	// Старая копия останавливает игровой фильтр и движок.
+	oldCopyExitWait = 2*(stopTimeout+stopKillTimeout) + 15*time.Second
 )
 
 // UpdateState — что оболочка знает о новых версиях.

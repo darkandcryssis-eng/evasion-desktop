@@ -33,7 +33,8 @@ const (
 	// stopTimeout — сколько ждать штатной остановки после закрытия stdin,
 	// прежде чем убить процесс. Движку нужно закрыть WinDivert, сбросить
 	// rtctrack и журналы; обычно это доли секунды.
-	stopTimeout = 15 * time.Second
+	stopTimeout     = 15 * time.Second
+	stopKillTimeout = 2 * time.Second
 	// readyTimeout — сколько ждать строки запуска (JSON на stdout) перед
 	// перезапуском Discord.
 	readyTimeout = 30 * time.Second
@@ -139,6 +140,7 @@ type engineManager struct {
 	phase           string
 	cmd             *exec.Cmd
 	stdin           io.WriteCloser
+	stdout, stderr  io.ReadCloser
 	done            chan struct{}
 	startedAt       time.Time
 	opts            StartOptions
@@ -274,7 +276,7 @@ func (m *engineManager) start(l layout, opts StartOptions, gameFlags ...string) 
 	}
 	assignEngineJob(cmd)
 
-	m.cmd, m.stdin = cmd, stdin
+	m.cmd, m.stdin, m.stdout, m.stderr = cmd, stdin, stdout, stderr
 	m.phase = phaseStarting
 	m.startedAt = time.Now()
 	m.opts = opts
@@ -337,7 +339,7 @@ func (m *engineManager) wait(cmd *exec.Cmd, readers *sync.WaitGroup) {
 			m.crashedAt = time.Now()
 		}
 	}
-	m.cmd, m.stdin = nil, nil
+	m.cmd, m.stdin, m.stdout, m.stderr = nil, nil, nil, nil
 	select {
 	case <-m.ready:
 	default:
@@ -359,6 +361,10 @@ func (m *engineManager) takeExpiredStartup(now time.Time) *exec.Cmd {
 
 // stop просит движок остановиться (закрытие stdin = Ctrl+C для движка) и ждёт.
 func (m *engineManager) stop() error {
+	return m.stopWithin(stopTimeout, stopKillTimeout)
+}
+
+func (m *engineManager) stopWithin(grace, afterKill time.Duration) error {
 	m.mu.Lock()
 	m.crashedAt = time.Time{}
 	if m.cmd == nil {
@@ -367,17 +373,30 @@ func (m *engineManager) stop() error {
 	}
 	m.stopAsked = true
 	m.phase = phaseStopping
-	cmd, stdin, done := m.cmd, m.stdin, m.done
+	cmd, stdin, stdout, stderr, done := m.cmd, m.stdin, m.stdout, m.stderr, m.done
 	m.mu.Unlock()
 
 	_ = stdin.Close()
 	select {
 	case <-done:
 		return nil
-	case <-time.After(stopTimeout):
-		_ = cmd.Process.Kill()
-		<-done
-		return errors.New("движок не остановился за 15 с и был завершён принудительно")
+	case <-time.After(grace):
+	}
+
+	killErr := cmd.Process.Kill()
+	if killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+		m.note("Не удалось принудительно завершить движок: " + killErr.Error())
+	}
+	// Потомок может удерживать пишущий конец, даже если сам движок уже вышел.
+	go func() {
+		_ = stdout.Close()
+		_ = stderr.Close()
+	}()
+	select {
+	case <-done:
+		return errors.New("движок не остановился штатно")
+	case <-time.After(afterKill):
+		return errors.New("движок не подтвердил остановку после принудительного завершения")
 	}
 }
 
