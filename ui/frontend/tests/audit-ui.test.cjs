@@ -88,7 +88,7 @@ for (const [statuses, label, tone] of [
 test("a failed repeat clears old diagnostics and disables stale report actions", async () => {
   let reject, attempts = 0, hint;
   const f = fixture("screens/Pages.tsx", {
-    "../api": { api: { getDiagnostics: async () => [], getErrorReports: async () => ({ available: true }),
+    "../api": { api: { getDiagnostics: async () => [{ name: "System snapshot", tone: "success", status: "Available", detail: "Admin" }], getErrorReports: async () => ({ available: true }),
       runProblemCheck: () => ++attempts === 1 ? Promise.resolve([{ id: "one", name: "One", status: "ok", text: "old" }])
         : new Promise((_, fail) => { reject = fail; }) } },
     "../logFlow": { connectionLogs: () => [] },
@@ -111,6 +111,7 @@ test("a failed repeat clears old diagnostics and disables stale report actions",
   assert.ok(byType(view, "Note").children.join("").includes("check failed"));
   for (const icon of ["download", "copy"]) assert.equal(find(view, n => n.props.icon === icon).props.disabled, true);
   assert.equal(find(view, n => n.props.icon === "up"), undefined);
+  assert.ok(find(view, n => n.props.className?.startsWith("diag")), "system diagnostics remain available after rejected connection check");
 });
 
 test("failed IP save retains the exact draft and returns focus to its editable field", async () => {

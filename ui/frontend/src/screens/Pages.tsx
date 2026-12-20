@@ -620,7 +620,7 @@ export function DiagnosticsScreen({ state, onHint }: { state: AppState | null; o
   const run = async (kind: "check" | "save" | "copy" | "send", fn: () => Promise<void>) => {
     setBusy(kind);
     setNotice("");
-    if (kind === "check") { setVerdicts(null); setItems([]); setAttempt("running"); }
+    if (kind === "check") { setVerdicts(null); setAttempt("running"); }
     try {
       await fn();
       if (kind === "check") setAttempt("complete");
