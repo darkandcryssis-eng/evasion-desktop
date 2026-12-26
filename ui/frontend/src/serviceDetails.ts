@@ -3,6 +3,22 @@ import type { NetworkTuningView, TargetGroup, TelegramState } from "./api";
 type Health = NetworkTuningView["health"];
 const checks = ["media_transport", "image", "site"] as const;
 
+// Describe the last completed probe without claiming playback or throughput.
+export function youtubeProbeStatus(health: Health, now = Date.now()) {
+  if (!health?.fresh || !health.mediaObserved) return;
+  const { phase, checkedAt } = health;
+  if (phase !== "checking" && phase !== "degraded") return;
+  const age = now - Date.parse(checkedAt);
+  if (age >= 0 && age < 30000) {
+    const [media, image, site] = youtubeChecks(health, true).map(row => row.check);
+    if (site?.ok && image?.ok && media) {
+      if (phase === "checking" && media.ok && !health.failures) return { status: "Видеосервер ответил", tone: "ok" } as const;
+      if (!media.ok && media.reason === "timeout") return { status: "Видеосервер не ответил", tone: "fail" } as const;
+    }
+  }
+  if (phase === "checking") return { status: "Проверяем видеосервер", tone: "busy" } as const;
+}
+
 export function youtubeChecks(health: Health, enabled: boolean) {
   // The engine may return a partial set in any order, or the previous session.
   const current = enabled && health?.fresh && health.phase !== "mobile_allowlist" ? health : undefined;

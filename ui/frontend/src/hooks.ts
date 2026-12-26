@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { startVisibleLoop } from "./windowActivity";
+import { startVisibleLoop, watchWindowFocus } from "./windowActivity";
 
 // Периодический опрос Go-API: без наложения запросов и без работы в скрытом окне.
 export function usePoll<T>(load: () => Promise<T>, ms: number, enabled = true) {
@@ -14,7 +14,7 @@ export function usePoll<T>(load: () => Promise<T>, ms: number, enabled = true) {
     const loop = startVisibleLoop(async () => {
       try { const next = await fn.current(); if (alive) { setValue(next); setError(""); } }
       catch (e) { if (alive) setError(String(e)); }
-    }, ms);
+    }, ms, watchWindowFocus);
     tick.current = loop.run;
     return () => { alive = false; loop.stop(); };
   }, [ms, enabled]);
@@ -26,7 +26,7 @@ export function useElapsed(startedAt: string | undefined, active: boolean) {
   const [, force] = useState(0);
   useEffect(() => {
     if (!active) return;
-    return startVisibleLoop(() => force((n) => n + 1), 1000).stop;
+    return startVisibleLoop(() => force((n) => n + 1), 1000, watchWindowFocus).stop;
   }, [active]);
   const start = startedAt ? Date.parse(startedAt) : NaN;
   if (!active || !Number.isFinite(start)) return "00:00:00";

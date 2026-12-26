@@ -306,6 +306,7 @@ func (s *Server) switchChannel(ctx context.Context, h handshake, avoid string, r
 			err = upstream.WritePacket(bytes.NewReader(init), int64(len(init)))
 		}
 		var firstHeader []byte
+		probeFailed := false
 		if err == nil && len(replayFrames) > 0 {
 			for _, frame := range replayFrames {
 				if len(frame) == 0 {
@@ -325,6 +326,7 @@ func (s *Server) switchChannel(ctx context.Context, h handshake, avoid string, r
 			// responds on this route so failover never lands on a silent blackhole.
 			s.router.probeFailoverRoute(switchCtx, candidate, 3*time.Second)
 			if !s.router.isVerified(candidate.id) {
+				probeFailed = true // The probe already accounted for this failure.
 				err = errors.New("replacement route did not answer Telegram probe")
 			}
 		}
@@ -334,7 +336,7 @@ func (s *Server) switchChannel(ctx context.Context, h handshake, avoid string, r
 		if err != nil {
 			stopClose()
 			_ = upstream.Close()
-			if switchCtx.Err() == nil {
+			if switchCtx.Err() == nil && !probeFailed {
 				s.router.failure(candidate.id, err)
 			}
 			release()

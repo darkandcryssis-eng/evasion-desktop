@@ -22,6 +22,18 @@ func TestGamesRunningMatchByFullPath(t *testing.T) {
 	}
 }
 
+func TestGameProcessMatcherSkipsUnrelatedPaths(t *testing.T) {
+	match := gameProcessMatcher([]string{`D:\Games\Game.exe`, `E:/Other/Hidden.exe`})
+	for name, want := range map[string]bool{
+		"GAME.EXE": true, "game.exe": true, "hidden.exe": true,
+		"other.exe": false, "game.exe.bak": false, "mygame.exe": false,
+	} {
+		if match(name) != want {
+			t.Errorf("path lookup for %q: want %t", name, want)
+		}
+	}
+}
+
 func TestGameWatchStep(t *testing.T) {
 	now := time.Unix(1000, 0)
 	cases := []struct {

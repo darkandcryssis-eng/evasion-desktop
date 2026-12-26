@@ -3,6 +3,13 @@ const exportsObject={};const source=readFileSync(path.join(__dirname,"../src/gam
 const base={engineRunning:true,activeMode:"balanced",fresh:true,targets:["custom"],error:"",adaptive:{helping:0,responsive:0}};
 test("network replies never promise a launched game",()=>assert.equal(gameStatus({...base,adaptive:{helping:0,responsive:8}},false),"Обнаружен сетевой обмен"));
 test("a driver error overrides previous traffic",()=>assert.equal(gameStatus({...base,error:"WinDivert — код 1058",adaptive:{helping:1,responsive:8}},false),"Нужна проверка"));
+test("armed mode waits for a game, but errors take precedence",()=>{
+  const armed={...base,armed:true,engineRunning:false};
+  assert.equal(gameStatus(armed,false),"Ждёт запуска игры");
+  assert.equal(gameStatus({...armed,error:"driver"},false),"Нужна проверка");
+  assert.equal(gameStatus(armed,false,"offline"),"Нужна проверка");
+  assert.equal(gameStatus({...base,armed:true},false),"Игра / лаунчер обнаружены");
+});
 test("stale traffic is not reported as current",()=>assert.equal(gameStatus({...base,fresh:false,adaptive:{responsive:8}},false),"Ожидаем движок"));
 test("launcher discovery and stopped engine stay distinct",()=>{assert.equal(gameStatus(base,false),"Игра / лаунчер обнаружены");assert.equal(gameStatus({...base,engineRunning:false},false),"Выключен");});
 

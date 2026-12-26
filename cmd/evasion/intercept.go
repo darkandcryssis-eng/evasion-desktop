@@ -753,8 +753,8 @@ func runIntercept(opts interceptOptions) error {
 			// Сторонний VPN: проверки и сам YouTube идут мимо туннеля, под
 			// обход; VPN остаётся запасным путём.
 			physical := dnsshield.DialFunc(netbind.Dialer(route.Physical.Index))
-			youtube.dial = dnsshield.New(physical, dnsshield.DialReserve).Dial(physical)
-			yb, err := startYouTubeBypass(ctx, route, youtube, gateway, defaultYouTubeTunnelListen, defaultStateDir, logger)
+			youtube.dial = youtubePhysicalDial(dnsshield.New(physical, dnsshield.DialReserve).Dial(physical))
+			yb, err := startYouTubeBypass(ctx, youtube, gateway, defaultYouTubeTunnelListen, defaultStateDir, logger)
 			if err != nil {
 				logger.Error("YouTube мимо VPN недоступен, он останется в VPN", "err", err)
 			} else {

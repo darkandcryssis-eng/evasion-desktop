@@ -1,7 +1,8 @@
 import type { GameFilterView } from "./api";
-export function gameStatus(view: GameFilterView | undefined, busy: boolean): string {
+export function gameStatus(view: GameFilterView | undefined, busy: boolean, pollError = ""): string {
  if (busy) return "Применение…";
- if (view?.error) return "Нужна проверка";
+ if (pollError || view?.error) return "Нужна проверка";
+ if (view?.armed && (!view.engineRunning || view.activeMode === "off")) return "Ждёт запуска игры";
  if (!view?.engineRunning || view.activeMode === "off") return "Выключен";
  if (!view.fresh) return "Ожидаем движок";
  const transportStatus: Record<string,string> = { tcp_unanswered: "Нет ответа на TCP-подключение", tls_unanswered: "Нет ответа на TLS-запрос", tls_closed: "TLS-соединение прервано", tcp_closed: "TCP-соединение прервано" };

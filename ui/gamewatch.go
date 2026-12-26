@@ -46,17 +46,32 @@ func gamesRunning(s GameFilterSettings, names, paths []string) []string {
 	return out
 }
 
+// Отсеиваем посторонние процессы до запроса полного пути у Windows.
+func gameProcessMatcher(executables []string) func(string) bool {
+	names := make(map[string]bool, len(executables))
+	for _, exe := range executables {
+		key := gamePathKey(exe)
+		names[key[strings.LastIndex(key, "/")+1:]] = true
+	}
+	return func(name string) bool { return names[strings.ToLower(name)] }
+}
+
 // runningGames читает процессы Windows и возвращает запущенные игры из списка.
 func runningGames(s GameFilterSettings) ([]string, error) {
 	if len(s.Executables) == 0 {
 		return nil, nil
 	}
-	names, err := runningProcessNames()
+	names, paths, err := runningProcesses(gameProcessMatcher(s.Executables))
 	if err != nil {
 		return nil, err
 	}
-	paths, _ := runningProcessPaths()
 	return gamesRunning(s, names, paths), nil
+}
+
+// Для ручного выбора игры нужны пути всех доступных процессов.
+func runningProcessPaths() ([]string, error) {
+	_, paths, err := runningProcesses(nil)
+	return paths, err
 }
 
 // gameWatchStep — чистое решение сторожа: start — поднять фильтр, stop — снять.

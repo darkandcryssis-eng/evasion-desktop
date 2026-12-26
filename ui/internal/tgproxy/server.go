@@ -284,9 +284,40 @@ type clientFrameMsg struct {
 
 type upstreamChunkMsg struct {
 	data     []byte
+	block    *[32 << 10]byte
 	midFrame bool
 	payload  bool
 	err      error
+}
+
+var downloadBlocks = sync.Pool{New: func() any { return new([32 << 10]byte) }}
+
+func (m upstreamChunkMsg) release() {
+	if m.block != nil {
+		downloadBlocks.Put(m.block)
+	}
+}
+
+// Bound only a blocked read inside a frame. Waiting for the next message
+// or for the local client to consume a chunk must not time out the relay.
+type frameBodyReader struct {
+	src   io.Reader
+	peer  peer
+	timer *time.Timer
+}
+
+func (r *frameBodyReader) Read(b []byte) (int, error) {
+	const idle = 15 * time.Second
+	if r.timer == nil {
+		r.timer = time.AfterFunc(idle, func() { _ = r.peer.Close() })
+	} else {
+		r.timer.Reset(idle)
+	}
+	n, err := r.src.Read(b)
+	if !r.timer.Stop() {
+		return n, context.DeadlineExceeded
+	}
+	return n, err
 }
 
 func startUpstreamReader(ctx context.Context, upstream peer, firstHeader []byte, dec cipher.Stream, protocol byte) (<-chan upstreamChunkMsg, <-chan struct{}, <-chan struct{}) {
@@ -308,6 +339,7 @@ func startUpstreamReader(ctx context.Context, upstream peer, firstHeader []byte,
 		if len(firstHeader) > 0 {
 			decReader = io.MultiReader(bytes.NewReader(firstHeader), decReader)
 		}
+		body := frameBodyReader{src: decReader, peer: upstream}
 		for {
 			header, size, err := readUpstreamPacketHeader(decReader, protocol)
 			if err != nil {
@@ -326,7 +358,7 @@ func startUpstreamReader(ctx context.Context, upstream peer, firstHeader []byte,
 			if size <= bufferedDownFrameMax {
 				frame := make([]byte, len(header)+int(size))
 				copy(frame, header)
-				if _, err := io.ReadFull(decReader, frame[len(header):]); err != nil {
+				if _, err := io.ReadFull(&body, frame[len(header):]); err != nil {
 					report(err, false)
 					return
 				}
@@ -345,15 +377,18 @@ func startUpstreamReader(ctx context.Context, upstream peer, firstHeader []byte,
 			}
 			remaining := size
 			for remaining > 0 {
-				buf := make([]byte, min(remaining, 32<<10))
-				n, err := decReader.Read(buf)
+				block := downloadBlocks.Get().(*[32 << 10]byte)
+				n, err := body.Read(block[:min(remaining, int64(len(block)))])
 				if n > 0 {
 					remaining -= int64(n)
 					select {
-					case ch <- upstreamChunkMsg{data: buf[:n], midFrame: remaining > 0, payload: true}:
+					case ch <- upstreamChunkMsg{data: block[:n], block: block, midFrame: remaining > 0, payload: true}:
 					case <-ctx.Done():
+						downloadBlocks.Put(block)
 						return
 					}
+				} else {
+					downloadBlocks.Put(block)
 				}
 				if err != nil {
 					report(err, remaining > 0)
@@ -490,6 +525,9 @@ func (s *Server) serve(client net.Conn) {
 		upCancel()
 		_ = upstream.Close()
 		<-upDone
+		for msg := range upCh {
+			msg.release()
+		}
 		if releaseRoute != nil {
 			releaseRoute()
 			releaseRoute = nil
@@ -695,10 +733,11 @@ func (s *Server) serve(client net.Conn) {
 				if !msg.midFrame {
 					popPending()
 				}
-				out := make([]byte, len(msg.data))
-				h.encrypt.XORKeyStream(out, msg.data)
+				// The reader hands exclusive ownership of the chunk to this writer.
+				h.encrypt.XORKeyStream(msg.data, msg.data)
 				_ = client.SetWriteDeadline(time.Now().Add(30 * time.Second))
-				written, writeErr := writeAll(client, out)
+				written, writeErr := writeAll(client, msg.data)
+				msg.release()
 				connDown += uint64(written)
 				if h.media && written > 0 {
 					if rate := mediaRate.observe(time.Now(), written); rate > 0 {

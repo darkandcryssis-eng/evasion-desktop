@@ -77,6 +77,7 @@ const (
 	youtubeRetryTimeout     = 4 * time.Second
 	youtubeActivityInterval = 5 * time.Second
 	youtubeActiveInterval   = 10 * time.Second
+	youtubeStatusMaxAge     = 3 * youtubeActiveInterval
 	// youtubeFallbackRescan — как часто перебираются профили прямого пути,
 	// пока YouTube идёт через WARP.
 	youtubeFallbackRescan = 10 * time.Minute
@@ -1075,6 +1076,7 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		a.tunnelCheckedAt = time.Time{}
 	}
 	a.state.MediaObserved = observed
+	previousProfile := a.state.Profile
 	a.state.Profile = a.p.current()
 	if a.allowlist != nil && a.allowlist() {
 		a.state.Phase = "mobile_allowlist"
@@ -1092,8 +1094,12 @@ func (a *youtubeRecovery) round(ctx context.Context) time.Duration {
 		a.emit()
 		return 10 * time.Second
 	}
+	// Фоновый замер не должен затирать свежий результат или причину сбоя.
+	keepStatus := previousProfile == a.state.Profile && a.keepDirectStatus(time.Now())
 	a.state.Phase = "checking"
-	a.emit()
+	if !keepStatus {
+		a.emit()
+	}
 	shape := 0
 	if a.nextShort {
 		shape = 1
@@ -1448,6 +1454,24 @@ func (a *youtubeRecovery) adopt(ctx context.Context, name, id, media string, obs
 	return true, false, false
 }
 
+func (a *youtubeRecovery) keepDirectStatus(now time.Time) bool {
+	s := a.state
+	if a.fallback || (s.Route != "" && s.Route != "direct") || !recentYouTubeCheck(s.CheckedAt, now) || len(s.Checks) == 0 {
+		return false
+	}
+	switch s.Phase {
+	case "healthy", "recovered", "awaiting_media":
+		return s.Failures == 0 && a.checkedShape == [2]bool{true, true} && youtubeHealthy(s.Checks)
+	case "degraded", "dns_error", "inconclusive", "unavailable", "network_down":
+		return true
+	}
+	return false
+}
+
+func recentYouTubeCheck(checked, now time.Time) bool {
+	return !checked.After(now) && now.Sub(checked) < youtubeStatusMaxAge
+}
+
 func (a *youtubeRecovery) emit() {
 	usingFallback := a.fallback && (a.tunnelActive == nil || a.tunnelActive())
 	if a.route != nil {
@@ -1462,7 +1486,10 @@ func (a *youtubeRecovery) emit() {
 	a.state.PID = enginePID()
 	a.state.At = time.Now().UTC()
 	state := a.state
-	if usingFallback && a.tunnelMeasure != nil && !a.tunnelCheckedAt.IsZero() && state.Phase != "stopped" && state.Phase != "network_down" && state.Phase != "mobile_allowlist" {
+	if usingFallback && a.tunnelMeasure != nil && state.Phase == "checking" && !recentYouTubeCheck(a.tunnelCheckedAt, state.At) {
+		state.Checks = nil
+		state.CheckedAt = time.Time{}
+	} else if usingFallback && a.tunnelMeasure != nil && !a.tunnelCheckedAt.IsZero() && state.Phase != "stopped" && state.Phase != "network_down" && state.Phase != "mobile_allowlist" {
 		state.Checks = a.tunnelChecks
 		state.CheckedAt = a.tunnelCheckedAt
 		if youtubeHealthy(state.Checks) {

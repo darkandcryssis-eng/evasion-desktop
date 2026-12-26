@@ -10,7 +10,24 @@ const { outputText } = ts.transpileModule(source, {
 });
 const helpers = {};
 new Function("exports", outputText)(helpers);
-const { youtubeChecks, domainInfo, telegramActivity } = helpers;
+const { youtubeChecks, youtubeProbeStatus, domainInfo, telegramActivity } = helpers;
+
+test("YouTube distinguishes a recent video reply from a media timeout or server change", () => {
+  const now = Date.parse("2026-04-04T10:00:00Z");
+  const health = { fresh: true, phase: "checking", mediaObserved: true, failures: 0,
+    checkedAt: "2026-04-04T09:59:55Z", checks: [
+      { target: "site", ok: true }, { target: "image", ok: true }, { target: "media_transport", ok: true },
+    ] };
+  assert.deepEqual(youtubeProbeStatus(health, now), { status: "Видеосервер ответил", tone: "ok" });
+  for (const patch of [{ checks: [] }, { checkedAt: "" }, { failures: 1 }, { checkedAt: "2026-04-04T09:59:30Z" }])
+    assert.deepEqual(youtubeProbeStatus({ ...health, ...patch }, now), { status: "Проверяем видеосервер", tone: "busy" });
+  for (const patch of [{ fresh: false }, { mediaObserved: false }, { phase: "recovering" }, { phase: "network_down" }])
+    assert.equal(youtubeProbeStatus({ ...health, ...patch }, now), undefined);
+  health.phase = "degraded";
+  health.checks[2] = { target: "media_transport", ok: false, reason: "timeout" };
+  assert.deepEqual(youtubeProbeStatus(health, now), { status: "Видеосервер не ответил", tone: "fail" });
+  assert.equal(youtubeProbeStatus(health, now + 31000), undefined);
+});
 
 test("YouTube keeps three ordered slots even for partial or reordered probes", () => {
   const health = { fresh: true, phase: "healthy", mediaObserved: true, checks: [

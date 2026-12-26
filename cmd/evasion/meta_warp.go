@@ -165,7 +165,7 @@ type metaDialer interface {
 }
 
 type metaReserve struct {
-	ctx          context.Context
+	ctx            context.Context
 	domains        []string          // домены группы, только они могут уйти в туннель
 	youtube        []string          // домены YouTube: уходят в туннель только по решению автоподбора
 	discord        []string          // домены Discord: уходят в туннель, когда все прямые адреса заморожены
@@ -863,12 +863,20 @@ func (r *metaReserve) Dial(ctx context.Context, network, addr string) (net.Conn,
 		return r.direct(ctx, network, addr)
 	}
 	youtube := r.youtubeDomain(host)
+	reserveCtx := ctx
 	if youtube {
 		r.mu.Lock()
 		selected, gateway := r.youtubeOn && r.youtubeGateway, r.gateway
+		active := r.youtubeOn
 		r.mu.Unlock()
+		// В Windows все попытки делят один дедлайн. Оставляем время на прямой путь.
+		if end, ok := ctx.Deadline(); ok && active {
+			var cancel context.CancelFunc
+			reserveCtx, cancel = context.WithDeadline(ctx, end.Add(-min(2*time.Second, time.Until(end)/5)))
+			defer cancel()
+		}
 		if selected {
-			dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			dctx, cancel := context.WithTimeout(reserveCtx, 5*time.Second)
 			conn, err := gateway.DialContext(dctx, network, addr)
 			cancel()
 			if err == nil {
@@ -878,7 +886,7 @@ func (r *metaReserve) Dial(ctx context.Context, network, addr string) (net.Conn,
 		}
 	}
 	if tn := r.routed(host); tn != nil {
-		if conn, err := r.viaTunnel(ctx, tn, network, addr, youtube); err == nil {
+		if conn, err := r.viaTunnel(reserveCtx, tn, network, addr, youtube); err == nil {
 			r.noteYouTube(host)
 			return conn, nil
 		}
@@ -969,9 +977,9 @@ func (r *metaReserve) viaTunnel(ctx context.Context, tn metaDialer, network, add
 		}
 		return conn, nil
 	}
-	// One unavailable YouTube CDN can cause many failed dials while the
-	// shared tunnel is still serving other streams. Let check verify WARP.
-	if youtube || ctx.Err() != nil || r.tunnel != tn {
+	// A single destination (including Discord) can fail while YouTube is
+	// still streaming over this tunnel. Let check verify the shared tunnel.
+	if youtube || r.youtubeOn || ctx.Err() != nil || r.tunnel != tn {
 		return nil, err
 	}
 	r.broken++

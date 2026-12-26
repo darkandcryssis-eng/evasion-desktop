@@ -3,9 +3,26 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
+
+func TestWindowsPreviewUsesSeparateData(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows data directory")
+	}
+	dir := t.TempDir()
+	t.Setenv("LOCALAPPDATA", dir)
+	old := appVersion
+	t.Cleanup(func() { appVersion = old })
+	for version, folder := range map[string]string{"2.0.113": "Evasion", "2.0.113-test.1": "Evasion-Test"} {
+		appVersion = version
+		if got := dataDir(); got != filepath.Join(dir, folder) {
+			t.Errorf("dataDir for %s: %s", version, got)
+		}
+	}
+}
 
 func TestCleanDataAfterUpdateKeepsSettings(t *testing.T) {
 	dir := t.TempDir()

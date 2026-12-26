@@ -21,7 +21,8 @@ export function ToolsScreen({ state, onOpen }: { state: AppState | null; onOpen:
   const count = games.value?.settings?.executables?.length ?? 0;
   const tgOn = Boolean(tg?.running);
   const ms = musicStatus(music.value);
-  const gameOn = Boolean(games.value?.engineRunning && games.value.activeMode !== "off") || Boolean(games.value?.armed);
+  const gameOn = Boolean(games.value?.engineRunning && games.value.activeMode !== "off");
+  const gameTone = games.error || games.value?.error ? "warning" : gameOn ? "success" : games.value?.armed ? "accent" : "neutral";
 
   const quick = async (id: string, fn: () => Promise<unknown>, ok: (r: unknown) => string) => {
     setBusy(id); setNotice("");
@@ -37,7 +38,7 @@ export function ToolsScreen({ state, onOpen }: { state: AppState | null; onOpen:
           onOpen={() => onOpen("telegram")} className="t0">{plane}</Tool>
         <Tool title="Музыка" sub="Яндекс Музыка" badge={ms.badge} tone={ms.tone}
           onOpen={() => onOpen("music")} className="t1">{notes}</Tool>
-        <Tool title="Игры" sub={count ? `Выбрано игр · ${count}` : "Только выбранные игры"} badge={gameOn ? gameStatus(games.value, false) : "Выключен"} tone={gameOn ? "success" : "neutral"}
+        <Tool title="Игры" sub={count ? `Выбрано игр · ${count}` : "Только выбранные игры"} badge={gameStatus(games.value, false, games.error)} tone={gameTone}
           onOpen={() => onOpen("games")} className="t2">{keys}</Tool>
         <Tool title="Проверка связи" sub="Журнал и отчёт" badge="4 сервиса" tone="neutral"
           onOpen={() => onOpen("diagnostics")} className="t3">{relay}</Tool>

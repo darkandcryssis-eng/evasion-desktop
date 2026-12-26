@@ -181,14 +181,14 @@ func (r *router) warm(dc int, media bool, candidates ...route) {
 	go func() {
 		defer pool.wg.Done()
 		defer func() { pool.mu.Lock(); pool.filling[key] = false; pool.mu.Unlock() }()
-		for _, candidate := range plan {
+		fill := func(candidate route) {
 			select {
 			case pool.workers <- struct{}{}:
 			case <-pool.ctx.Done():
 				pool.mu.Lock()
 				pool.count--
 				pool.mu.Unlock()
-				continue
+				return
 			}
 			ctx, cancel := context.WithTimeout(pool.ctx, 4*time.Second)
 			p, err := r.dialBackground(ctx, candidate)
@@ -201,13 +201,35 @@ func (r *router) warm(dc int, media bool, candidates ...route) {
 				if p != nil {
 					_ = p.Close()
 				}
-				continue
+				return
 			}
 			item := &warmPeer{p: p, route: candidate, created: time.Now()}
 			pool.idle[key] = append(pool.idle[key], item)
 			item.expiry = time.AfterFunc(warmTTL, func() { pool.expire(key, item) })
 			pool.mu.Unlock()
 		}
+		if !media || len(plan) == 1 {
+			for _, candidate := range plan {
+				fill(candidate)
+			}
+			return
+		}
+		// Два фоновых подключения на медиапул, чтобы одно медленное
+		// соединение не задерживало весь план. Общие лимиты остаются в силе.
+		jobs := make(chan route, len(plan))
+		for _, candidate := range plan {
+			jobs <- candidate
+		}
+		close(jobs)
+		worker := func() {
+			for candidate := range jobs {
+				fill(candidate)
+			}
+		}
+		var wg sync.WaitGroup
+		wg.Go(worker)
+		worker()
+		wg.Wait()
 	}()
 }
 

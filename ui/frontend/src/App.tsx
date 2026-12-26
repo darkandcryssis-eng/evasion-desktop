@@ -15,7 +15,7 @@ import { ToolPage, ToolsScreen, toolPages } from "./screens/ToolsScreen";
 import type { Page, Theme } from "./types";
 import { Companion } from "./Companion";
 import { revealTheme, endReveal, canMove } from "./Prism";
-import { setTrayHidden, watchWindowFocus, watchMinimise, setMinimised } from "./windowActivity";
+import { setTrayHidden, watchWindowMotion, watchMinimise, setMinimised } from "./windowActivity";
 
 const pages: { id: Page; title: string; icon: IconName }[] = [
   { id: "home", title: "Главная", icon: "home" }, { id: "services", title: "Сервисы", icon: "layers" },
@@ -66,7 +66,7 @@ export default function App() {
       if (state === "hidden" || state === "shown") setTrayHidden(state === "hidden");
     });
     // Все CSS-анимации (живой фон, орбита, плитки) замирают, когда окно не в фокусе.
-    const unwatch = watchWindowFocus((active) => {
+    const unwatch = watchWindowMotion((active) => {
       if (!active) {
         endReveal();
         setBooting(false);
@@ -350,7 +350,7 @@ function useSessionPhase(engine: ReturnType<typeof useEngine>, motion: boolean):
     }
   }, [engine.busy, engine.error, engine.reconnecting, phase, motion]);
   useLayoutEffect(() => {
-    const off = watchWindowFocus(on => {
+    const off = watchWindowMotion(on => {
       if (!on) { window.clearTimeout(timer.current); setCycle(null); }
     });
     return () => { off(); window.clearTimeout(timer.current); };

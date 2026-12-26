@@ -3,11 +3,51 @@
 package gamefilter
 
 import (
+	"errors"
 	"net"
 	"os"
+	"slices"
 	"testing"
 	"time"
 )
+
+func TestReadSocketTablesByProtocol(t *testing.T) {
+	for _, tc := range []struct {
+		mode, protocol string
+		want           []string
+	}{
+		{"strong", "udp", []string{"udp4", "udp6"}},
+		{"auto", "tcp", []string{"tcp4", "tcp6"}},
+		{"balanced", "both", []string{"tcp4", "tcp6", "udp4", "udp6"}},
+		{"off", "both", nil},
+	} {
+		var got []string
+		rows, err := readSocketTables(Options{Mode: tc.mode, Protocol: tc.protocol}, func(protocol string, ipv6 bool) ([]socketRow, error) {
+			family := "4"
+			if ipv6 {
+				family = "6"
+			}
+			got = append(got, protocol+family)
+			return []socketRow{{protocol: protocol}}, nil
+		})
+		if err != nil || !slices.Equal(got, tc.want) || len(rows) != len(tc.want) {
+			t.Fatalf("%s/%s: tables %v, rows %d, error %v", tc.mode, tc.protocol, got, len(rows), err)
+		}
+	}
+}
+
+func TestReadSocketTablesDropsPartialSnapshot(t *testing.T) {
+	failed := errors.New("unavailable")
+	rows, err := readSocketTables(Options{Mode: "strong", Protocol: "udp"}, func(protocol string, ipv6 bool) ([]socketRow, error) {
+		if ipv6 {
+			return nil, failed
+		}
+		return []socketRow{{protocol: protocol}}, nil
+	})
+	if !errors.Is(err, failed) || len(rows) != 0 {
+		t.Fatalf("rows %v, error %v", rows, err)
+	}
+}
 
 func TestNativeOwnershipUsesActualSocketPID(t *testing.T) {
 	self, err := os.Executable()

@@ -2,6 +2,6 @@
 
 package main
 
-func runningProcessNames() ([]string, error) { return nil, errWindowsOnly }
-
-func runningProcessPaths() ([]string, error) { return nil, errWindowsOnly }
+func runningProcesses(func(string) bool) ([]string, []string, error) {
+	return nil, nil, errWindowsOnly
+}

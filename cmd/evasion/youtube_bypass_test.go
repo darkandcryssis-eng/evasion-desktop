@@ -13,6 +13,21 @@ import (
 	"time"
 )
 
+func TestYouTubePhysicalDialChoosesFamilyBeforeDNS(t *testing.T) {
+	const addr = "media.googlevideo.com:443"
+	for network, want := range map[string]string{"tcp": "tcp4", "tcp4": "tcp4", "tcp6": "tcp6", "udp": "udp"} {
+		dial := youtubePhysicalDial(func(_ context.Context, got, dest string) (net.Conn, error) {
+			if got != want || dest != addr {
+				t.Errorf("physical %s: got %s %s, want %s %s", network, got, dest, want, addr)
+			}
+			return nil, errMetaDirect
+		})
+		if _, err := dial(t.Context(), network, addr); !errors.Is(err, errMetaDirect) {
+			t.Errorf("physical %s: %v", network, err)
+		}
+	}
+}
+
 func TestYouTubeVPNModeProbesAndSelectsGateway(t *testing.T) {
 	a, _ := recoveryFixture(t)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

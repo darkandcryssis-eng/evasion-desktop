@@ -53,6 +53,77 @@ func TestYouTubeCanaryDoesNotConfirmPlaybackOrSaveProfile(t *testing.T) {
 	}
 }
 
+func TestYouTubeBackgroundCheckKeepsLastResultUntilCompletion(t *testing.T) {
+	a, _ := recoveryFixture(t)
+	var published youtubeHealth
+	a.publish = func(s youtubeHealth) { published = s }
+	probe := func(want string, ok bool) {
+		t.Helper()
+		before := published
+		a.measure = func(context.Context, string, bool) []youtubeCheck {
+			if published.Phase != want {
+				t.Fatalf("during probe: got %q, want %q", published.Phase, want)
+			}
+			if want != "checking" && (!published.At.Equal(before.At) || !published.CheckedAt.Equal(before.CheckedAt)) {
+				t.Fatal("a pending probe refreshed the previous sample")
+			}
+			checks := goodYouTubeChecks(true)
+			if !ok {
+				checks[2] = youtubeCheck{Target: "media_transport", Stage: "tls", Reason: "timeout"}
+			}
+			return checks
+		}
+		a.round(t.Context())
+	}
+	probe("checking", true)
+	probe("checking", true)
+	probe("healthy", false)
+	if published.Phase != "degraded" || published.Failures != 1 || published.Checks[2].Reason != "timeout" {
+		t.Fatalf("media timeout hidden by earlier success: %+v", published)
+	}
+	probe("degraded", true)
+	probe("degraded", true)
+	if published.Phase != "healthy" {
+		t.Fatalf("completed recovery not published: %+v", published)
+	}
+	a.p.NoteTunneledMedia("rr2---example.googlevideo.com")
+	probe("checking", true)
+	probe("checking", true)
+	if published.Phase != "healthy" {
+		t.Fatal("new media node did not finish verification")
+	}
+}
+
+func TestYouTubeBackgroundCheckRequiresRecentMatchingEvidence(t *testing.T) {
+	a, _ := recoveryFixture(t)
+	now := time.Now()
+	a.checkedShape = [2]bool{true, true}
+	a.state = youtubeHealth{Phase: "healthy", CheckedAt: now, Checks: goodYouTubeChecks(true)}
+	if !a.keepDirectStatus(now) || a.keepDirectStatus(now.Add(youtubeStatusMaxAge)) || a.keepDirectStatus(now.Add(-time.Second)) {
+		t.Fatal("incorrect freshness window")
+	}
+	a.state.Checks[2].OK = false
+	if a.keepDirectStatus(now) {
+		t.Fatal("kept a successful status despite a failed check")
+	}
+	a.state.Checks[2].OK = true
+	a.state.Route = "warp"
+	if a.keepDirectStatus(now) {
+		t.Fatal("reused a result from another route")
+	}
+	a.route = func(bool) {}
+	a.fallback = true
+	a.tunnelMeasure = func(context.Context, string, bool) []youtubeCheck { return goodYouTubeChecks(true) }
+	a.tunnelCheckedAt, a.tunnelChecks = now.Add(-youtubeStatusMaxAge), goodYouTubeChecks(true)
+	a.state.Phase = "checking"
+	var published youtubeHealth
+	a.publish = func(s youtubeHealth) { published = s }
+	a.emit()
+	if published.Phase != "checking" || !published.CheckedAt.IsZero() || len(published.Checks) != 0 {
+		t.Fatalf("stale fallback described as current: %+v", published)
+	}
+}
+
 func TestYouTubeProbeDistinguishesDNSFromOtherDialErrors(t *testing.T) {
 	a, _ := recoveryFixture(t)
 	for _, tt := range []struct {

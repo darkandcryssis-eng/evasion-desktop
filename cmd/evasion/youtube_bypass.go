@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/fitting-1c/evasion/dnsshield"
-	"github.com/fitting-1c/evasion/internal/netbind"
 	"github.com/fitting-1c/evasion/internal/tunnel"
 	"github.com/fitting-1c/evasion/internal/youtubeproxy"
 )
@@ -33,15 +32,26 @@ type youtubeBypass struct {
 	restore func()
 }
 
-func startYouTubeBypass(parent context.Context, route netbind.Route, mux *youtubeMux, gateway tunnel.TunnelDialer, listen, stateDir string, logger *slog.Logger) (*youtubeBypass, error) {
+// netbind.Dialer выбирает IPv4 для tcp. Уточняем семейство до DNS, чтобы
+// не ждать AAAA, который этот адаптер всё равно не сможет использовать.
+func youtubePhysicalDial(dial dnsshield.DialFunc) dnsshield.DialFunc {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if network == "tcp" {
+			network = "tcp4"
+		}
+		return dial(ctx, network, addr)
+	}
+}
+
+func startYouTubeBypass(parent context.Context, mux *youtubeMux, gateway tunnel.TunnelDialer, listen, stateDir string, logger *slog.Logger) (*youtubeBypass, error) {
 	ln, err := net.Listen("tcp4", listen)
 	if err != nil {
 		return nil, fmt.Errorf("не удалось открыть локальный прокси YouTube: %w", err)
 	}
 	ctx, cancel := context.WithCancel(parent)
 	dialTunnel := (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
-	physical := dnsshield.DialFunc(netbind.Dialer(route.Physical.Index))
-	b := newYouTubeBypass(mux, youtubeproxy.DialContextFunc(dnsshield.New(physical, dnsshield.DialReserve).Dial(physical)), dialTunnel, gateway)
+	// Прокси и проверки используют один адаптер и один кэш DNS.
+	b := newYouTubeBypass(mux, mux.dial, dialTunnel, gateway)
 	b.Listen, b.cancel, b.done = ln.Addr().String(), cancel, make(chan struct{})
 	b.restore, err = installYouTubePAC(windowsPACSettings{}, filepath.Join(stateDir, "youtube-pac-backup.json"), "http://"+b.Listen+"/proxy.pac")
 	if err != nil {

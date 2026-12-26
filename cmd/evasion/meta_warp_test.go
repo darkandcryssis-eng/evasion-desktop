@@ -557,6 +557,60 @@ func TestYouTubeCDNFailuresKeepSharedWARP(t *testing.T) {
 	}
 }
 
+func TestDiscordFailuresDoNotInterruptYouTube(t *testing.T) {
+	const addr = "gateway.discord.gg:443"
+	r, _ := newTestMeta(t, &fakePAC{}, &fakeMetaTunnel{})
+	r.allowYouTube([]string{"googlevideo.com"})
+	r.allowDiscord([]string{"discord.gg"})
+	live := &selectiveMetaTunnel{fakeMetaTunnel: &fakeMetaTunnel{}, blocked: addr}
+	r.mu.Lock()
+	r.tunnel, r.discordOn = live, true
+	r.mu.Unlock()
+	r.SetYouTube(true)
+	waitMeta(t, r.YouTubePACActive)
+	dial := r.dialDiscord(r.direct)
+	for range metaBrokenDials {
+		if _, err := dial(t.Context(), "tcp", addr); !errors.Is(err, errMetaDirect) {
+			t.Fatalf("Discord fallback: %v", err)
+		}
+	}
+	r.check()
+	if live.dials != metaBrokenDials || !metaTunnelIs(r, live) || live.isClosed() {
+		t.Fatal("Discord failures interrupted a healthy YouTube tunnel")
+	}
+}
+
+type stalledYouTubeTunnel struct{ *fakeMetaTunnel }
+
+func (tn *stalledYouTubeTunnel) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if addr != "media.googlevideo.com:443" {
+		return tn.fakeMetaTunnel.DialContext(ctx, network, addr)
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestYouTubeReserveLeavesTimeForDirect(t *testing.T) {
+	r, _ := newTestMeta(t, &fakePAC{}, &fakeMetaTunnel{})
+	r.allowYouTube([]string{"googlevideo.com"})
+	r.mu.Lock()
+	r.tunnel = &stalledYouTubeTunnel{&fakeMetaTunnel{}}
+	r.direct = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		if err := ctx.Err(); err != nil {
+			t.Errorf("direct fallback out of time: %v", err)
+		}
+		return nil, errMetaDirect
+	}
+	r.mu.Unlock()
+	r.SetYouTube(true)
+	waitMeta(t, r.YouTubePACActive)
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	if _, err := r.Dial(ctx, "tcp", "media.googlevideo.com:443"); !errors.Is(err, errMetaDirect) {
+		t.Fatalf("direct fallback: %v", err)
+	}
+}
+
 // Без доменов в резерве туннель не проверяется и не поднимается.
 func TestMetaReserveCheckIdleWithoutDomains(t *testing.T) {
 	r, _ := newTestMeta(t, &fakePAC{}, &fakeMetaTunnel{})

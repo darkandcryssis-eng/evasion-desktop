@@ -366,6 +366,10 @@ func dataDir() string {
 	if base == "" {
 		base = filepath.Join(os.Getenv("USERPROFILE"), "AppData", "Local")
 	}
+	// Не очищаем настройки релиза при первом запуске тестовой версии.
+	if strings.Contains(appVersion, "-test.") {
+		return filepath.Join(base, "Evasion-Test")
+	}
 	return filepath.Join(base, "Evasion")
 }
 

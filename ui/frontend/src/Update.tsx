@@ -46,7 +46,7 @@ export function UpdateBanner() {
 // Плитка «Обновления» на экране настроек: крупный номер версии на живом фоне.
 export function UpdateTile() {
   const { state, error, install, check } = useUpdate();
-  const dev = state?.current === "dev";
+  const dev = state?.current === "dev" || state?.current?.includes("-test.");
   const note = !state ? "Проверяем…" : error || (dev ? "Тестовая сборка · без обновлений"
     : state.available ? `Доступна версия ${state.latest}`
     : state.checkedAt ? "Последняя версия"

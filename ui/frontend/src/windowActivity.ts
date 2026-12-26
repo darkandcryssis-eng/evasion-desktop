@@ -39,8 +39,8 @@ export function watchWindowActivity(change: (active: boolean) => void) {
 // переключился в игру или другое приложение, окно Evasion часто остаётся
 // открытым за ней или на втором мониторе — и без этой проверки продолжало бы
 // перерисовывать кольцо и живой фон каждый кадр, отнимая видеокарту у игры.
-// Опросы данных идут по watchWindowActivity: они лёгкие и нужны свежими.
-export function watchWindowFocus(change: (active: boolean) => void) {
+// Статус движка отслеживаем и без фокуса, второстепенные панели ждут возврата.
+export function watchWindowFocus(change: (active: boolean) => void, reduceMotion?: MediaQueryList) {
   let active: boolean | undefined;
   // Окно, показанное из трея, может получить системный фокус без фокуса
   // страницы: мышь над окном тоже считается, иначе живой взгляд на кольцо
@@ -48,7 +48,7 @@ export function watchWindowFocus(change: (active: boolean) => void) {
   let hovered = false;
   const sync = () => {
     if (!visible()) hovered = false;
-    const next = visible() && (document.hasFocus() || hovered);
+    const next = visible() && !reduceMotion?.matches && (document.hasFocus() || hovered);
     if (next === active) return;
     active = next;
     change(next);
@@ -62,6 +62,7 @@ export function watchWindowFocus(change: (active: boolean) => void) {
   window.addEventListener("blur", out);
   root.addEventListener("pointermove", over);
   root.addEventListener("pointerleave", out);
+  reduceMotion?.addEventListener("change", sync);
   sync();
   return () => {
     trayChanges.removeEventListener("change", sync);
@@ -70,10 +71,15 @@ export function watchWindowFocus(change: (active: boolean) => void) {
     window.removeEventListener("blur", out);
     root.removeEventListener("pointermove", over);
     root.removeEventListener("pointerleave", out);
+    reduceMotion?.removeEventListener("change", sync);
   };
 }
 
-export function startVisibleLoop(task: () => void | Promise<void>, delay: number | (() => number)) {
+export function watchWindowMotion(change: (active: boolean) => void) {
+  return watchWindowFocus(change, matchMedia("(prefers-reduced-motion: reduce)"));
+}
+
+export function startVisibleLoop(task: () => void | Promise<void>, delay: number | (() => number), watch = watchWindowActivity) {
   let active = false, pending = false, resumed = false;
   let timer: number | undefined;
   const run = async () => {
@@ -94,7 +100,7 @@ export function startVisibleLoop(task: () => void | Promise<void>, delay: number
       }
     }
   };
-  const unwatch = watchWindowActivity((visible) => {
+  const unwatch = watch((visible) => {
     active = visible;
     window.clearTimeout(timer);
     resumed = visible && pending;

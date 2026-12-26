@@ -131,14 +131,15 @@
 .pr-power .phrase{width:100%;text-align:center}
 button .phrase,.powerGlyph{pointer-events:none}
 .pr-power .phrase>[aria-hidden]{right:0}
-.pr-power[aria-disabled=true]{cursor:progress;background:color-mix(in srgb,var(--ink) 83%,var(--paper));filter:none;box-shadow:none}
+.pr-power[aria-disabled=true]{cursor:not-allowed;background:color-mix(in srgb,var(--ink) 83%,var(--paper));filter:none;box-shadow:none}
+.pr-power[aria-busy=true]{cursor:progress}
 .dashboard .pr-power:active{transform:scale(.982)}
 .dashboard .pr-power[aria-disabled=true]:active{transform:none}
 .dashboard[data-phase=starting]{--cycle:1430ms}
 .dashboard[data-phase=stopping]{--cycle:1180ms}
-.pr-power[aria-disabled=true] .powerGlyph{animation:windDial var(--cycle) cubic-bezier(.28,.02,.32,1) both}
-.pr-power[aria-disabled=true] .powerGlyph circle{animation:ringLength var(--cycle) ease-in-out both}
-.pr-power[aria-disabled=true] .powerGlyph path{animation:powerStem var(--cycle) ease-in-out both;transform-origin:12px 7px}
+.pr-power[aria-busy=true] .powerGlyph{animation:windDial var(--cycle) cubic-bezier(.28,.02,.32,1) both}
+.pr-power[aria-busy=true] .powerGlyph circle{animation:ringLength var(--cycle) ease-in-out both}
+.pr-power[aria-busy=true] .powerGlyph path{animation:powerStem var(--cycle) ease-in-out both;transform-origin:12px 7px}
 @keyframes windDial{0%{transform:rotate(0)}100%{transform:rotate(360deg)}}
 @keyframes ringLength{0%,100%{stroke-dasharray:78 22;stroke-dashoffset:-11}26%{stroke-dasharray:27 73;stroke-dashoffset:-32}66%{stroke-dasharray:64 36;stroke-dashoffset:-19}}
 @keyframes powerStem{0%,100%{transform:scaleY(1);opacity:1}14%,82%{transform:scaleY(.36);opacity:0}}

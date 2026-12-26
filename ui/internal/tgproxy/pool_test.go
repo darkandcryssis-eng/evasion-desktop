@@ -200,6 +200,52 @@ func TestWarmPoolRejectsClosedExpiredAndFailedRoutes(t *testing.T) {
 	}
 }
 
+func TestWarmMediaCheckoutWhileFirstDialIsBlocked(t *testing.T) {
+	var calls, active atomic.Int32
+	ready := &trackedPeer{}
+	r := newRouter(func(ctx context.Context, _ route) (peer, error) {
+		if active.Add(1) > 2 {
+			t.Error("more than two concurrent media dials")
+		}
+		defer active.Add(-1)
+		if calls.Add(1) == 2 {
+			return ready, nil
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	defer r.pool.cancel()
+	c := routesFor(2, true)[0]
+	r.success(c.id, time.Millisecond)
+	start := time.Now()
+	r.warm(2, true, c)
+	for {
+		if p, candidate, ok := r.takeWarm(context.Background(), 2, true, nil); ok {
+			defer p.Close()
+			if p != ready || !candidate.fromPool {
+				t.Error("expected second connection from the warm pool")
+			}
+			break
+		}
+		if time.Since(start) > time.Second {
+			r.pool.close()
+			t.Fatal("first dial blocked the media pool")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Logf("first checkout after %v", time.Since(start))
+	done := make(chan struct{})
+	go func() { r.pool.close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("warm dial blocked shutdown")
+	}
+	if !ready.Alive() || active.Load() != 0 || r.pool.count != 0 || r.pool.filling[poolKey{2, true}] {
+		t.Fatal("shutdown leaked a reservation or closed a checked-out socket")
+	}
+}
+
 func TestWarmRefillCancellationDoesNotHangShutdown(t *testing.T) {
 	started := make(chan struct{}, 1)
 	r := newRouter(func(ctx context.Context, _ route) (peer, error) {

@@ -47,6 +47,15 @@ test("home polls and connects with the latest service choices, including on retr
   }
 });
 
+test("missing permissions disable the button without announcing a pending operation", () => {
+  const { button } = fixture("stopped", { elevated: false });
+  assert.equal(button["aria-disabled"], true);
+  assert.equal(button["aria-busy"], false);
+  for (const phase of [null, "starting", "stopping"]) {
+    assert.equal(fixture(phase).button["aria-busy"], true);
+  }
+});
+
 test("home stops a running session and ignores clicks in transitional or unavailable states", () => {
   const running = fixture("running");
   running.button.onClick();

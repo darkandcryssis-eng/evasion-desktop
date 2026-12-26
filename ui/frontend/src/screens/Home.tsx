@@ -9,7 +9,7 @@ import { useElapsed, usePoll } from "../hooks";
 import { ServicesScreen } from "./Pages";
 import type { Page } from "../types";
 import { Picker, Phrase } from "../Prism";
-import { startVisibleLoop } from "../windowActivity";
+import { startVisibleLoop, watchWindowFocus } from "../windowActivity";
 import { Button, Dialog, Feed, Note, Row, Toggle } from "../ui";
 
 const voiceOptions = [
@@ -54,7 +54,8 @@ export function HomeScreen({ engine, onConnect, onOpen, presentation, edits, app
   const running = phase === "running";
   const active = running || phase === "starting" || phase === "stopping";
   const ready = !!state && state.elevated && state.payload.engine && (state.payload.config || state.userConfig);
-  const locked = busy || phase === "starting" || phase === "stopping" || (!active && !ready);
+  const waiting = busy || phase === "starting" || phase === "stopping" || (!state && !error);
+  const locked = waiting || (!active && !ready);
   const network = usePoll<NetworkTuningView>(() => api.getNetworkTuning(loadOptions()), 3000);
   const tuning = network.value;
   const hello = state?.engine.hello;
@@ -71,7 +72,7 @@ export function HomeScreen({ engine, onConnect, onOpen, presentation, edits, app
     <div className="home-heading">
       <h1 aria-live="polite"><Phrase value={state ? phase==="starting" && applying ? "Переподключаемся" : titles[phase] : "Загрузка…"} /></h1>
       <button type="button" className="pr-power" data-tip="Ctrl + Enter" aria-pressed={running}
-        aria-disabled={locked} onClick={press}>
+        aria-disabled={locked} aria-busy={waiting} onClick={press}>
         <svg className="powerGlyph" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" aria-hidden="true"><g transform="rotate(-90 12 12)"><circle cx="12" cy="12" r="8.6" pathLength="100" strokeDasharray="78 22" strokeDashoffset="-11"/></g><path d="M12 2.3V11"/></svg><Phrase value={label} />
       </button>
       <button type="button" className="params" data-tip="Параметры подключения" aria-label="Параметры подключения"
@@ -145,7 +146,7 @@ function Journal({ state, running }: { state: EngineController["state"]; running
         if (!stopped) setGames(gameEvents(executables, live, round));
       } catch { /* the feed just says nothing about games */ }
     };
-    const loop = startVisibleLoop(check, 5000);
+    const loop = startVisibleLoop(check, 5000, watchWindowFocus);
     return () => { stopped = true; loop.stop(); };
   }, [running]);
 
@@ -173,8 +174,9 @@ function SessionReadout({ startedAt, running, holding, connections, switches }: 
     if (!holding) last.current = { elapsed, connections, switches };
   }, [holding, elapsed, connections, switches]);
   const sample = holding ? last.current : { elapsed, connections, switches };
+  const clock = useMemo(() => <SessionTimer elapsed={sample.elapsed} />, [sample.elapsed]);
   return <>
-    <SessionTimer elapsed={sample.elapsed} />
+    {clock}
     <div className="totals">
       <span className="total"><b><Phrase value={String(sample.connections)} /></b> соединений</span>
       <span className="total"><b><Phrase value={String(sample.switches)} /></b> переключений</span>

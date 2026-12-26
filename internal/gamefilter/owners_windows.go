@@ -280,18 +280,12 @@ func computeOwners(options Options, kept map[uint32]keptProcess) ownersState {
 		o.targets = []string{}
 		return o
 	}
-	var rows []socketRow
-	for _, protocol := range []string{"tcp", "udp"} {
-		for _, ipv6 := range []bool{false, true} {
-			r, e := table(protocol, ipv6)
-			if e != nil {
-				o.lastError = "не удалось прочитать игровые подключения"
-				o.ports = map[string]owner{}
-				o.targets = nil
-				return o
-			}
-			rows = append(rows, r...)
-		}
+	rows, err := readSocketTables(options, table)
+	if err != nil {
+		o.lastError = "не удалось прочитать игровые подключения"
+		o.ports = map[string]owner{}
+		o.targets = nil
+		return o
 	}
 	o.ports = resolveRows(rows, selected)
 	seen := map[string]bool{}
@@ -303,6 +297,23 @@ func computeOwners(options Options, kept map[uint32]keptProcess) ownersState {
 		}
 	}
 	return o
+}
+
+func readSocketTables(options Options, read func(string, bool) ([]socketRow, error)) ([]socketRow, error) {
+	var rows []socketRow
+	for _, protocol := range []string{"tcp", "udp"} {
+		if (protocol == "tcp" && !options.TCP()) || (protocol == "udp" && !options.UDP()) {
+			continue
+		}
+		for _, ipv6 := range []bool{false, true} {
+			r, err := read(protocol, ipv6)
+			if err != nil {
+				return nil, err
+			}
+			rows = append(rows, r...)
+		}
+	}
+	return rows, nil
 }
 
 // Capture is the WinDivert filter for the sockets of the selected applications.

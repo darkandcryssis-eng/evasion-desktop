@@ -438,6 +438,39 @@ func TestPlainWSFallbackIncludedOnColdConnect(t *testing.T) {
 	}
 }
 
+func TestIdleSwitchCountsEachFailedProbeOnce(t *testing.T) {
+	s, err := New(Options{
+		Secret: unhex(t, vectors(t)[0].Secret),
+		Dial: func(context.Context, route) (peer, error) {
+			// Accept writes, then report EOF while waiting for the probe reply.
+			return &trackedPeer{}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.router.pool.close()
+	h := handshake{dc: 2, protocol: 0xee}
+	if ch, err := s.switchChannel(t.Context(), h, "", nil); err == nil {
+		_ = ch.upstream.Close()
+		t.Fatal("accepted EOF as a verified response")
+	}
+	s.router.mu.Lock()
+	defer s.router.mu.Unlock()
+	checked := 0
+	for _, status := range s.router.health {
+		if status.failures > 0 {
+			checked++
+			if status.failures != 1 || status.code != "mtproto_error" {
+				t.Fatalf("single probe counted %d times, code %s", status.failures, status.code)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no failed probe recorded")
+	}
+}
+
 func TestIdleSwitchRejectsSilentUnverifiedRoute(t *testing.T) {
 	v := vectors(t)[0]
 	s, err := New(Options{

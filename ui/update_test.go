@@ -31,6 +31,7 @@ func TestVersionNewer(t *testing.T) {
 		{"v0.1.1", "0.1.1", false},
 		{"v0.1.0", "0.1.1", false},
 		{"v0.1.2", "dev", false},
+		{"v2.0.114", "2.0.113-test.1", false},
 		{"latest", "0.1.1", false},
 	}
 	for _, c := range cases {

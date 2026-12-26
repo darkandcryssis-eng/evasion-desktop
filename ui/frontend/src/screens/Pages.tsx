@@ -1,7 +1,7 @@
 import type { SessionEdits } from "../SessionEdits";
 import { keys, plane } from "../toolArt";
 import { speedChart } from "../speedChart";
-import { domainInfo, telegramActivity, youtubeChecks } from "../serviceDetails";
+import { domainInfo, telegramActivity, youtubeChecks, youtubeProbeStatus } from "../serviceDetails";
 import { canMove, Phrase } from "../Prism";
 // Остальные разделы: сервисы, игры, Telegram, диагностика, настройки.
 import { Picker } from "../Prism";
@@ -232,8 +232,9 @@ export function ServicesScreen({ state, onOpen, compact = false, journal, tuning
       return <ServiceLive status={ytPhases.mobile_allowlist} tone="fail" />;
     }
     if (x.kind === "youtube") {
-      const h = health;
-      const phase = h?.phase ?? "waiting";
+      const probe = youtubeProbeStatus(health);
+      if (probe) return <ServiceLive {...probe} />;
+      const phase = health?.phase ?? "waiting";
       const tone = phase === "healthy" || phase === "recovered" ? "ok" : phase === "checking" || phase === "recovering" ? "busy" : phase === "unavailable" || phase === "network_down" || phase === "dns_error" || phase === "degraded" ? "fail" : "idle";
       return <ServiceLive status={phase === "awaiting_media" ? "Ждём видео" : ytPhases[phase] ?? "Проверка недоступна"} tone={tone} />;
     }
@@ -383,8 +384,8 @@ export function GamesScreen({ onNavigate, onHint }: { onHint?: (text:string)=>vo
   const active = Boolean(view?.engineRunning && view.activeMode !== "off");
   const armed = Boolean(view?.armed);
   const on = active || armed;
-  const status = armed && !active ? "Ждёт запуска игры" : gameStatus(view, busy);
-  const note = gameConnectionNote(view);
+  const status = gameStatus(view, busy, poll.error);
+  const note = poll.error ? "" : gameConnectionNote(view);
   const anyGame = settings.executables.length > 0;
   useEffect(() => {
     onHint?.(!anyGame ? "" : on ? "Игровой режим включён" : "Можно включить обход");
@@ -420,7 +421,7 @@ export function GamesScreen({ onNavigate, onHint }: { onHint?: (text:string)=>vo
   };
   const found = (procs ?? []).filter((p) => !settings.executables.some((e) => e.toLowerCase() === p.path.toLowerCase())
     && (p.name + " " + p.path).toLowerCase().includes(query.trim().toLowerCase()));
-  const shown = error || view?.error || "";
+  const shown = error || poll.error || view?.error || "";
 
   return (
     <div className="page-body">
@@ -456,7 +457,7 @@ export function GamesScreen({ onNavigate, onHint }: { onHint?: (text:string)=>vo
       <Glass className="card motif playzone">
         <div className="art" aria-hidden="true">{keys}</div>
         <header className="card-head" data-tip={active && note ? note : settings.onDemand ? "Включается с игрой, выключается после выхода" : "Работает до выключения"}>
-          <span className="kicker">Активность</span><Badge tone={active ? "success" : armed ? "accent" : "neutral"}>{status}</Badge>
+          <span className="kicker">Активность</span><Badge tone={poll.error || view?.error ? "warning" : active ? "success" : armed ? "accent" : "neutral"}>{status}</Badge>
         </header>
         <div className="hello">
           <div><strong><Ticker value={view?.stats.connections ?? 0} /></strong><span>{view?.stats.tunnel ? "через маршрут" : "соединений"}</span></div>
@@ -687,6 +688,7 @@ const ytStages: Record<string, string> = { dns: "ошибка DNS", tcp: "нет
 const ytDNS: Record<string, string> = { not_found: "адрес не найден", timeout: "DNS не ответил", error: "ошибка DNS" };
 function ytCheckDetail(c: {stage: string; dns?: string; outcome?: string; reason?: string}) {
   if (c.reason === "strategy_not_applied") return "стратегия не применена";
+  if (c.reason === "timeout" && c.stage !== "dns") return "истекло время ожидания";
   return ytDNS[c.dns ?? ""] ?? ytStages[c.stage] ?? (c.outcome === "inconclusive" ? "не проверено" : "сбой");
 }
 
@@ -753,7 +755,8 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, 
   useEffect(() => { let alive = true; void api.getAutoStart().then((v) => { if (alive) setAuto(v); }).catch((e) => { if (alive) setError(String(e)); }).finally(() => { if (alive) setBusy(false); }); return () => { alive = false; }; }, []);
   const change = async (fn: () => Promise<void>) => { setBusy(true); setError(""); try { await fn(); } catch (e) { setError(String(e)); } finally { setBusy(false); } };
   const health = tuning.value?.health;
-  const phase = health?.phase ?? "waiting";
+  const probe = youtubeProbeStatus(health);
+  const phase = probe?.tone === "ok" ? "healthy" : probe?.tone === "fail" ? "degraded" : health?.phase ?? "waiting";
   const tone: Tone = phase === "healthy" || phase === "recovered" ? "success" : phase === "unavailable" || phase === "network_down" || phase === "dns_error" || phase === "degraded" || phase === "mobile_allowlist" ? "warning" : "neutral";
   const themes: { id: Theme; label: string }[] = [{ id: "light", label: "Светлая" }, { id: "black", label: "Тёмная" }];
   return (
@@ -795,7 +798,7 @@ export function SettingsScreen({ motion, startup, onMotion, onStartup, baseDir, 
           <strong className="settile__lead" tabIndex={0} data-tip={health?.fresh && phase !== "mobile_allowlist" ? [
             health.checkedAt ? `Проверено в ${new Date(health.checkedAt).toLocaleTimeString("ru", { hour:"2-digit", minute:"2-digit" })}` : "Проверяем…",
             ytProfileName(health.profile) ?? "Способ проверяется", `Замен: ${health.switches ?? 0}`, `Откатов: ${health.rollbacks ?? 0}`,
-          ].join(" · ") : undefined}>{ytPhases[phase] ?? "Проверка недоступна"}</strong>
+          ].join(" · ") : undefined}>{probe?.status ?? ytPhases[phase] ?? "Проверка недоступна"}</strong>
           {health?.fresh && health.checks.length > 0 && <div className="checks">{health.checks.map((c) => {
             const waitingMedia = c.target === "media_transport" && !health.mediaObserved;
             return <span key={c.target} className={`check check--${waitingMedia || c.outcome === "inconclusive" ? "idle" : c.ok ? "ok" : "fail"}`}><strong><Sig kind={waitingMedia ? "wait" : c.ok ? "done" : "danger"} />{ytTargets[c.target] ?? "Проверка"}</strong><small>{waitingMedia ? "ждём видео" : c.ok ? `${c.ms} мс` : ytCheckDetail(c)}</small></span>;

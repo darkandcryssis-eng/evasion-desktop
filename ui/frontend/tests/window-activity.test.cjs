@@ -12,17 +12,74 @@ const settled = () => new Promise(setImmediate);
 function fixture() {
   const exports = {}, document = new EventTarget(), timers = new Map();
   let id = 0;
-  const window = {
+  document.documentElement = new EventTarget();
+  let focused = true;
+  document.hasFocus = () => focused;
+  const window = Object.assign(new EventTarget(), {
     setTimeout(fn, ms) { timers.set(++id, { fn, ms }); return id; },
     clearTimeout(key) { timers.delete(key); },
+  });
+  const reduce = new EventTarget();
+  vm.runInNewContext(code, { exports, document, window, EventTarget, Event, matchMedia: () => reduce });
+  const focus = (next) => {
+    focused = next;
+    window.dispatchEvent(new Event(next ? "focus" : "blur"));
   };
-  vm.runInNewContext(code, { exports, document, window, EventTarget, Event });
   const hideDocument = (hidden) => {
     document.hidden = hidden;
     document.dispatchEvent(new Event("visibilitychange"));
   };
-  return { ...exports, hideDocument, timers };
+  return { ...exports, hideDocument, timers, focus, reduce };
 }
+
+test("switching to a game pauses secondary polls only and refocus refreshes once", async () => {
+  const { startVisibleLoop, watchWindowFocus, focus, timers, setTrayHidden } = fixture();
+  let calls = 0;
+  const status = startVisibleLoop(() => {}, 2000);
+  const panel = startVisibleLoop(() => { calls++; }, 1500, watchWindowFocus);
+  await settled();
+  assert.equal(timers.size, 2);
+  focus(false);
+  assert.deepEqual([...timers.values()].map(t => t.ms), [2000]);
+  setTrayHidden(true);
+  focus(true);
+  assert.equal(calls, 1);
+  assert.equal(timers.size, 0);
+  setTrayHidden(false);
+  focus(true);
+  await settled();
+  assert.equal(calls, 2);
+  assert.equal(timers.size, 2);
+  panel.stop();
+  status.stop();
+  focus(false);
+  focus(true);
+  assert.equal(timers.size, 0);
+  assert.equal(calls, 2);
+});
+
+test("changing reduced motion settles animations while keeping the data panel active", async () => {
+  const { watchWindowMotion, startVisibleLoop, watchWindowFocus, reduce, timers, focus } = fixture();
+  const seen = [];
+  const stop = watchWindowMotion(value => seen.push(value));
+  const panel = startVisibleLoop(() => {}, 1500, watchWindowFocus);
+  await settled();
+  reduce.matches = true;
+  reduce.dispatchEvent(new Event("change"));
+  assert.deepEqual(seen, [true, false]);
+  assert.equal(timers.size, 1);
+  focus(false);
+  reduce.matches = false;
+  reduce.dispatchEvent(new Event("change"));
+  assert.deepEqual(seen, [true, false]);
+  focus(true);
+  assert.deepEqual(seen, [true, false, true]);
+  stop();
+  panel.stop();
+  reduce.matches = true;
+  reduce.dispatchEvent(new Event("change"));
+  assert.equal(seen.length, 3);
+});
 
 test("hiding either window surface stops timers; showing starts work immediately", async () => {
   const { startVisibleLoop, setTrayHidden, hideDocument, timers } = fixture();
